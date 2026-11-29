@@ -20,6 +20,7 @@ import java.nio.ByteOrder
  */
 object WireProtocol {
     const val PROTOCOL_VERSION: Int = 1
+    const val DEFAULT_HOST_PORT = 19420
     const val MAGIC_0: Byte = 0x52 // 'R'
     const val MAGIC_1: Byte = 0x44 // 'D'
     const val BINARY_HEADER_SIZE: Int = 16

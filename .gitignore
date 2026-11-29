@@ -4,7 +4,7 @@ node_modules/
 apps/web/test-results/
 *.tsbuildinfo
 out/
-dist/
+/dist/
 build/
 target/
 *.apk
