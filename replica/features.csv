@@ -1,0 +1,39 @@
+feature,area,priority,original,clone,notes
+Pair Windows host with Android device via LAN QR code scan,pairing,must,yes,no,
+Discover and connect to Windows host over local LAN without account,pairing,must,yes,no,
+Stream Windows desktop screen with hardware-accelerated H.264/HEVC up to 1080p 30fps,streaming,must,yes,no,Free tier baseline
+Recover automatically from display mode changes or UAC desktop switches during streaming,streaming,must,yes,no,
+Stream low-latency PC system audio to Android client,audio,must,yes,no,
+Control remote cursor via direct touch and virtual trackpad mode,input,must,yes,no,
+Hold 320ms to drag windows or lift for right-click plus two-finger drag,input,must,yes,no,
+Toggle pinned on-screen keyboard shortcut bar without breaking viewport layout,input,must,yes,no,
+Blank host physical screen with privacy screen mode during remote control,privacy,must,yes,no,
+Switch between connected physical monitors on Windows host,display,must,yes,no,
+Spin up HiDPI virtual extended display on Windows host,display,must,yes,no,
+Sign up and sign in via email or Google OAuth on web portal,account,must,yes,no,
+Connect Android client to host over E2EE 4G/5G cloud relay,relay,must,yes,no,Pro+ tier gate
+Manage Free Pro Premium and Ultra subscription checkout via Stripe,billing,must,yes,no,
+Manage linked PCs and paired mobile devices from account dashboard,account,must,yes,no,Enforce tier PC caps (1/2/5/10 PCs)
+Rotate pairing keys and permanently delete user account and personal data,privacy,must,yes,no,GDPR compliance
+Stream Remote Desktop and Extended Display up to 2K 60fps,streaming,should,yes,no,Pro tier gate
+Stream Remote Desktop and Extended Display up to 4K 60fps,streaming,should,yes,no,Premium tier gate
+Pin and configure Windows Host auto-start and optional elevated UAC/lock-screen service mode,host,should,yes,no,
+Sync account profile and host list across up to 2 5 or 10 PCs by tier,account,should,yes,no,
+Enforce hardware-bound Device Lock with per-device keys and instant revocation,security,should,yes,no,Premium+ tier gate
+Support 2-way mouse and keyboard sharing across 2 Windows PCs on same OS,kvm,should,yes,no,Pro tier gate
+Support transient in-memory cross-device clipboard sync between active peers,kvm,should,yes,no,
+Subscribe to Pro and Premium tiers via Google Play in-app billing on Android,billing,should,yes,no,
+Prioritize cloud relay routing by subscription tier,relay,should,yes,no,
+Cache offline-grace cryptographic entitlement tickets signed with Ed25519,security,should,yes,no,
+Stream Remote Desktop and Extended Display up to 4K 120fps with 4:4:4 chroma color,streaming,could,yes,no,Ultra tier gate
+Forward Wacom and stylus pen pressure and tilt input to host,input,could,yes,no,Ultra tier gate
+Share mouse and keyboard across up to 10 PCs and all 4 screen edges,kvm,could,yes,no,Ultra tier gate
+Stitch mixed-DPI multi-monitor layouts without cursor gaps,display,could,yes,no,
+Export and manage marketing landing page and store listing compliance,commercial,could,yes,no,
+Track referral activations and payouts on web portal,commercial,could,yes,no,Optional post-launch
+Local Speech-to-Text (Whisper) and neural Text-to-Speech voices,voice,could,yes,skip,Out of scope: Slice B focuses on Remote Desktop and Extended Display only
+Local Personal Voice cloning and speaker embeddings,voice,could,yes,skip,Out of scope: Voice suite excluded from Slice B
+AI Agent MCP server and IDE/CLI hook bridge,agent-bridge,could,yes,skip,Out of scope: AI Agent bridge excluded from Slice B
+macOS and Linux desktop hosts,platforms,should,yes,skip,Out of scope: Initial release targets Windows Host + Android Client only
+iOS mobile client (.IPA / App Store),platforms,should,yes,skip,Out of scope: Initial release targets Android Client only
+Original brand identity assets playbooks and existing user network,assets,could,yes,skip,Clean-room rule: brand name palette assets and user base cannot be copied
