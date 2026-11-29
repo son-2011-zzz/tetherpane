@@ -1,7 +1,7 @@
 use axum::{
     body::Bytes,
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade},
         Query, State,
     },
     http::{HeaderMap, StatusCode},
@@ -14,13 +14,14 @@ use ed25519_dalek::VerifyingKey;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tetherpane_protocol::{
-    verify_hmac_sha256, ProtocolError, RelayClaims, RelayRole, SignedRelayTicket,
-};
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex, RwLock,
+};
+use std::time::Duration;
+use tetherpane_protocol::{
+    verify_hmac_sha256, ProtocolError, RelayClaims, RelayRole, SignedRelayTicket,
 };
 use tokio::sync::{mpsc, watch};
 use tower_http::cors::{Any, CorsLayer};
@@ -40,12 +41,12 @@ struct SessionSlot {
     client_tx: Option<mpsc::Sender<Message>>,
     pending_for_host: Vec<Message>,
     pending_for_client: Vec<Message>,
-    kill_tx: watch::Sender<bool>,
+    close_tx: watch::Sender<Option<&'static str>>,
 }
 
 impl SessionSlot {
     fn new(priority: u8) -> Self {
-        let (kill_tx, _) = watch::channel(false);
+        let (close_tx, _) = watch::channel(None);
         Self {
             priority,
             device_ids: HashSet::new(),
@@ -53,7 +54,7 @@ impl SessionSlot {
             client_tx: None,
             pending_for_host: Vec::new(),
             pending_for_client: Vec::new(),
-            kill_tx,
+            close_tx,
         }
     }
 }
@@ -198,59 +199,62 @@ async fn run_tunnel(socket: WebSocket, state: Arc<RelayState>, claims: RelayClai
     };
     let (peer_in_tx, mut peer_in_rx) = mpsc::channel::<Message>(queue_cap);
 
-    let (mut kill_rx, initial_pending) = {
+    let registration = {
         let mut map = state.sessions.lock().unwrap();
-        let slot = map
-            .entry(claims.session_id.clone())
-            .or_insert_with(|| SessionSlot::new(claims.priority));
-        slot.priority = slot.priority.max(claims.priority);
-        slot.device_ids.insert(claims.device_id.clone());
-        let kill_rx = slot.kill_tx.subscribe();
-        let drained = match claims.role {
-            RelayRole::Host => {
-                slot.host_tx = Some(peer_in_tx);
-                std::mem::take(&mut slot.pending_for_host)
+        if state.is_revoked(&claims.session_id, &claims.device_id) {
+            Err("revoked")
+        } else {
+            let slot = map
+                .entry(claims.session_id.clone())
+                .or_insert_with(|| SessionSlot::new(claims.priority));
+            let (peer_tx, pending) = match claims.role {
+                RelayRole::Host => (&mut slot.host_tx, &mut slot.pending_for_host),
+                RelayRole::Client => (&mut slot.client_tx, &mut slot.pending_for_client),
+            };
+            if peer_tx.is_some() {
+                Err("peer_already_attached")
+            } else {
+                slot.priority = slot.priority.max(claims.priority);
+                slot.device_ids.insert(claims.device_id.clone());
+                *peer_tx = Some(peer_in_tx.clone());
+                Ok((
+                    slot.close_tx.subscribe(),
+                    std::mem::take(pending).into_iter(),
+                ))
             }
-            RelayRole::Client => {
-                slot.client_tx = Some(peer_in_tx);
-                std::mem::take(&mut slot.pending_for_client)
-            }
-        };
-        (kill_rx, drained)
+        }
     };
-
-    // Flush any opaque messages queued while waiting for this peer to attach.
-    for msg in initial_pending {
-        if ws_tx.send(msg).await.is_err() {
-            cleanup_peer(&state, &claims);
+    let (mut close_rx, mut pending) = match registration {
+        Ok(registered) => registered,
+        Err(reason) => {
+            send_tunnel_message(&mut ws_tx, close_message(reason)).await;
             return;
         }
-    }
+    };
 
-    // Re-check revocation right after registration to close any race window.
-    if state.is_revoked(&claims.session_id, &claims.device_id) || *kill_rx.borrow() {
-        let _ = ws_tx.send(Message::Close(None)).await;
-        cleanup_peer(&state, &claims);
-        return;
-    }
-
-    loop {
+    let peer_sent_close = loop {
         tokio::select! {
             biased;
-            changed = kill_rx.changed() => {
-                if changed.is_ok() && *kill_rx.borrow() {
-                    let _ = ws_tx.send(Message::Close(None)).await;
-                    break;
+            _ = close_rx.changed() => {
+                let reason = *close_rx.borrow();
+                if let Some(reason) = reason {
+                    send_tunnel_message(&mut ws_tx, close_message(reason)).await;
                 }
+                break false;
             }
-            outbound = peer_in_rx.recv() => {
+            outbound = async {
+                match pending.next() {
+                    Some(message) => Some(message),
+                    None => peer_in_rx.recv().await,
+                }
+            } => {
                 match outbound {
                     Some(msg) => {
-                        if ws_tx.send(msg).await.is_err() {
-                            break;
+                        if !send_tunnel_message(&mut ws_tx, msg).await {
+                            break false;
                         }
                     }
-                    None => break,
+                    None => break false,
                 }
             }
             inbound = ws_rx.next() => {
@@ -261,30 +265,67 @@ async fn run_tunnel(socket: WebSocket, state: Arc<RelayState>, claims: RelayClai
                             Message::Text(t) => t.len() as u64,
                             _ => 0,
                         };
-                        forward_opaque(&state, &claims, msg);
+                        forward_opaque(&state, &claims, &peer_in_tx, msg);
                         state.forwarded_frames.fetch_add(1, Ordering::Relaxed);
                         state.forwarded_bytes.fetch_add(byte_len, Ordering::Relaxed);
                     }
                     Some(Ok(Message::Ping(p))) => {
-                        let _ = ws_tx.send(Message::Pong(p)).await;
+                        if !send_tunnel_message(&mut ws_tx, Message::Pong(p)).await {
+                            break false;
+                        }
                     }
                     Some(Ok(Message::Pong(_))) => {}
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) => break true,
+                    None | Some(Err(_)) => break false,
                 }
             }
         }
-    }
+    };
 
-    cleanup_peer(&state, &claims);
+    cleanup_peer(&state, &claims, &peer_in_tx);
+    if peer_sent_close {
+        // Flush Tungstenite's automatic close response after releasing the slot.
+        let _ = tokio::time::timeout(Duration::from_millis(250), ws_tx.flush()).await;
+    }
+}
+
+fn close_message(reason: &'static str) -> Message {
+    let code = if reason == "peer_disconnected" {
+        close_code::NORMAL
+    } else {
+        close_code::POLICY
+    };
+    Message::Close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }))
+}
+
+async fn send_tunnel_message(
+    tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    message: Message,
+) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), tx.send(message)).await,
+        Ok(Ok(()))
+    )
 }
 
 /// Forward opaque bytes to the opposite peer with zero inspection or decryption.
-fn forward_opaque(state: &Arc<RelayState>, claims: &RelayClaims, msg: Message) {
+fn forward_opaque(
+    state: &RelayState,
+    claims: &RelayClaims,
+    source: &mpsc::Sender<Message>,
+    msg: Message,
+) {
     let target_tx = {
         let mut map = state.sessions.lock().unwrap();
         let Some(slot) = map.get_mut(&claims.session_id) else {
             return;
         };
+        if !is_current_peer(slot, claims.role, source) {
+            return;
+        }
         match claims.role {
             RelayRole::Host => {
                 if let Some(tx) = &slot.client_tx {
@@ -315,14 +356,21 @@ fn forward_opaque(state: &Arc<RelayState>, claims: &RelayClaims, msg: Message) {
     }
 }
 
-fn cleanup_peer(state: &Arc<RelayState>, claims: &RelayClaims) {
+fn is_current_peer(slot: &SessionSlot, role: RelayRole, source: &mpsc::Sender<Message>) -> bool {
+    let current = match role {
+        RelayRole::Host => &slot.host_tx,
+        RelayRole::Client => &slot.client_tx,
+    };
+    current.as_ref().is_some_and(|tx| tx.same_channel(source))
+}
+
+fn cleanup_peer(state: &RelayState, claims: &RelayClaims, source: &mpsc::Sender<Message>) {
     let mut map = state.sessions.lock().unwrap();
     if let Some(slot) = map.get_mut(&claims.session_id) {
-        match claims.role {
-            RelayRole::Host => slot.host_tx = None,
-            RelayRole::Client => slot.client_tx = None,
-        }
-        if slot.host_tx.is_none() && slot.client_tx.is_none() {
+        if is_current_peer(slot, claims.role, source) {
+            // Each host attachment negotiates a single stream. Tear down the
+            // opposite socket too so a departed viewer releases Host state.
+            let _ = slot.close_tx.send(Some("peer_disconnected"));
             map.remove(&claims.session_id);
         }
     }
@@ -388,7 +436,11 @@ async fn kill_session_handler(
             .into_response();
     }
 
-    state.revoked_sessions.write().unwrap().extend(requested_sessions.iter().cloned());
+    state
+        .revoked_sessions
+        .write()
+        .unwrap()
+        .extend(requested_sessions.iter().cloned());
     if let Some(did) = &req.device_id {
         state.revoked_devices.write().unwrap().insert(did.clone());
     }
@@ -404,7 +456,7 @@ async fn kill_session_handler(
                 .map(|did| slot.device_ids.contains(did))
                 .unwrap_or(false);
             if match_session || match_device {
-                let _ = slot.kill_tx.send(true);
+                let _ = slot.close_tx.send(Some("revoked"));
                 terminated_sessions += 1;
                 false
             } else {

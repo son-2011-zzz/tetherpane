@@ -1,4 +1,4 @@
-"""Exercise the Windows Host, Relay, and voice bridge over local HTTP and WebSocket."""
+"""Exercise the Windows Host, Relay, and voice bridge with the bridge's crypto extra."""
 
 import base64
 import hashlib
@@ -20,6 +20,11 @@ import urllib.error
 import urllib.request
 from uuid import uuid4
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "apps" / "voice-agent-bridge"
 sys.path.insert(0, str(BRIDGE))
@@ -32,6 +37,8 @@ TIMEOUT = 5
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LOCAL = "/local/v1"
 RELAY = "/relay/v1/tunnel"
+RD_HEADER = struct.Struct("!2sBBIQ")
+STREAM_HKDF_INFO = bytes.fromhex("73746167656465736b") + b"-e2ee-v1-aes256gcm"
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -222,7 +229,7 @@ def check_host(port, seed):
         welcome = stream.receive_json("welcome")
         assert welcome["protocol_version"] == 1 and welcome["session_id"] and welcome["displays"]
         opcode, encrypted_frame = stream.receive()
-        magic, frame_type, flags, sequence, timestamp = struct.unpack("!2sBBIQ", encrypted_frame[:16])
+        magic, frame_type, flags, sequence, timestamp = RD_HEADER.unpack_from(encrypted_frame)
         assert opcode == 2 and magic == b"RD" and frame_type == 4 and flags == 0
         assert sequence > 0 and timestamp > 0 and len(encrypted_frame) > 44
         stream.send_json({
@@ -249,38 +256,114 @@ def check_host(port, seed):
     assert inventory["active_display_id"] == baseline["active_display_id"]
     assert inventory["displays"] == baseline["displays"]
     print("PASS host WebSocket hello/welcome, UTF-8 input, pong, RD frame, and disconnect rollback")
-    return encrypted_frame
+    return status, device
 
 
-def check_relay(port, seed, secret, encrypted_frame):
-    assert json_request(port, "/health")["status"] == "ok"
+def check_relay(host, relay, seed, secret, host_status, device):
+    assert json_request(relay, "/health")["status"] == "ok"
+    json_request(host, f"{LOCAL}/privacy-curtain", {"enabled": False})
+    baseline = json_request(host, f"{LOCAL}/displays")
     session = str(uuid4())
     now = int(time.time())
     claims = {
-        "session_id": session, "user_id": "smoke-user", "host_id": "smoke-host",
-        "tier": "premium", "priority": 2, "region": "smoke",
+        "session_id": session, "user_id": "smoke-user", "host_id": host_status["host_id"],
+        "tier": "ultra", "priority": 3, "region": "smoke",
         "issued_at_unix": now - 1, "expires_at_unix": now + 120,
     }
-    host_ticket = sign_ticket(seed, {**claims, "role": "host", "device_id": "smoke-host"})
-    client_ticket = sign_ticket(seed, {**claims, "role": "client", "device_id": "smoke-tablet"})
-    with (
-        WebSocket(port, RELAY, "X-Relay-Ticket", host_ticket) as host,
-        WebSocket(port, RELAY, "X-Relay-Ticket", client_ticket) as client,
-    ):
-        host.send(2, encrypted_frame)
-        assert client.receive() == (2, encrypted_frame)
+    host_ticket = sign_ticket(seed, {**claims, "role": "host", "device_id": host_status["host_id"]})
+    client_ticket = sign_ticket(seed, {**claims, "role": "client", "device_id": device["device_id"]})
+    status_path = f"{LOCAL}/relay/status"
+    attachment = json_request(host, f"{LOCAL}/relay/attach", {
+        "relay_url": f"ws://{LOOPBACK}:{relay}{RELAY}", "relay_ticket": host_ticket,
+    }, expected=202)
+    assert attachment["session_id"] == session and "relay_ticket" not in attachment
+    wait_until(lambda: json_request(host, status_path)["attached"], "Host did not attach to Relay")
+
+    with WebSocket(relay, RELAY, "X-Relay-Ticket", client_ticket) as client:
+        ephemeral = X25519PrivateKey.generate()
+        client.send_json({
+            "type": "hello", "protocol_version": 1, "device_id": device["device_id"],
+            "client_ephemeral_pub_b64": base64.b64encode(ephemeral.public_key().public_bytes_raw()).decode(),
+            "capabilities": {"codecs": ["mjpeg"], "max_w": 320, "max_h": 180, "max_fps": 10, "audio": True},
+        })
+        welcome = client.receive_json("welcome")
+        assert welcome["session_id"] == session and welcome["negotiated"]["codec"] == "mjpeg"
+        public = X25519PublicKey.from_public_bytes(base64.b64decode(welcome["host_ephemeral_pub_b64"]))
+        cipher = AESGCM(HKDF(hashes.SHA256(), 32, session.encode(), STREAM_HKDF_INFO)
+                        .derive(ephemeral.exchange(public)))
+        media = {}
+        for _ in range(60):
+            opcode, payload = client.receive()
+            assert opcode == 2 and RD_HEADER.unpack_from(payload)[:3] == (b"RD", 4, 0)
+            offset = RD_HEADER.size
+            inner = cipher.decrypt(payload[offset:offset + 12], payload[offset + 12:], None)
+            magic, frame_type, flags, seq, timestamp = RD_HEADER.unpack_from(inner)
+            assert magic == b"RD" and seq > 0 and timestamp > 0
+            media[frame_type] = flags, inner[offset:]
+            if 1 in media and 3 in media:
+                break
+        assert media[1][0] & 2 and media[1][1].startswith(b"\xff\xd8"), "missing decrypted MJPEG"
+        assert media[3][0] & 8 and media[3][1], "missing decrypted PCM audio"
+        client.send_json({"type": "input", "seq": 1, "event": {"kind": "text", "text": "Xin chào 世界"}})
+        client.send_json({"type": "control", "action": "toggle_privacy", "enabled": True})
+        client.send_json({
+            "type": "control", "action": "virtual_display", "enabled": True,
+            "width": 1600, "height": 2560, "refresh_hz": 60, "dpi_scale": 200,
+        })
+        client.send_json({"type": "control", "action": "switch_monitor", "display_id": "vdd-1"})
         client.send_json({"type": "ping", "ts_ms": 531})
-        assert host.receive_json("ping")["ts_ms"] == 531
-        print("PASS relay authenticated peers and byte-for-byte E2EE forwarding")
+        assert client.receive_json("pong")["ts_ms"] == 531
+        active = json_request(host, f"{LOCAL}/displays")
+        assert active["rollback_guard_armed"] and active["active_display_id"] == "vdd-1"
+        assert any(d["id"] == "vdd-1" and (d["width"], d["height"]) == (1600, 2560) for d in active["displays"])
+        assert json_request(host, f"{LOCAL}/status")["privacy_active"]
+        assert json_request(host, status_path)["frames_forwarded"] >= 2
+        print("PASS outbound Host and Relay stream, decrypted MJPEG/PCM, UTF-8 input, and display controls")
+
         kill = {"session_ids": [session], "reason": "gdpr_account_deleted"}
         signature = hmac.new(secret.encode(), json_bytes(kill), hashlib.sha256).hexdigest()
-        result = json_request(port, "/internal/v1/kill-session", kill,
+        result = json_request(relay, "/internal/v1/kill-session", kill,
                               headers={"X-Internal-Signature": signature})
         assert result["killed"] and result["terminated_sessions"] == 1
-        assert client.receive()[0] == 8 and host.receive()[0] == 8
-    with WebSocket(port, RELAY, "X-Relay-Ticket", client_ticket, expected=403):
-        assert json_request(port, "/health")["active_sessions"] == 0
-    print("PASS relay signed kill closes both peers and rejects reconnect with 403")
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            opcode, payload = client.receive()
+            if opcode == 8:
+                assert payload[2:] == b"revoked"
+                break
+        else:
+            raise AssertionError("Relay did not close client after kill")
+    wait_until(lambda: not json_request(host, status_path)["attached"], "Relay did not close Host after kill")
+    stopped = json_request(host, status_path)
+    assert stopped["last_close_reason"] == "revoked" and stopped["last_error"] is None
+    restored = json_request(host, f"{LOCAL}/displays")
+    assert restored["topology_rollbacks"] > baseline["topology_rollbacks"]
+    assert not restored["rollback_guard_armed"] and restored["displays"] == baseline["displays"]
+    with WebSocket(relay, RELAY, "X-Relay-Ticket", client_ticket, expected=403):
+        assert json_request(relay, "/health")["active_sessions"] == 0
+    print("PASS signed Relay kill closes both sides, rolls back Host topology, and rejects reconnect with 403")
+
+
+def check_discovery(host, host_status):
+    path = f"{LOCAL}/discovery"
+    before = json_request(host, path)
+    bind_host, port = before["bind_addr"].rsplit(":", 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.settimeout(TIMEOUT)
+        probe.sendto(b"TETHERPANE_DISCOVER_V1", (bind_host, int(port)))
+        payload, sender = probe.recvfrom(2048)
+    assert sender == (bind_host, int(port))
+    assert json.loads(payload) == {
+        "service": "_tetherpane._tcp.local", "host_id": host_status["host_id"],
+        "host_name": host_status["host_name"], "port": host, "protocol_version": 1,
+    }
+    def updated_stats():
+        status = json_request(host, path)
+        return status if status["replies_sent"] > before["replies_sent"] else None
+
+    stats = wait_until(updated_stats, "UDP discovery counters did not update")
+    assert stats["packets_received"] > before["packets_received"]
+    print("PASS UDP LAN discovery advertises the live Host HTTP port and tracks replies")
 
 
 def check_bridge(port, data_dir):
@@ -331,8 +414,9 @@ def main():
         host = processes.enter_context(daemon(
             [str(debug / f"tetherpane-host{extension}"), "--synthetic"], temp / "host.log",
             r"daemon listening addr=127\.0\.0\.1:(\d+)",
-            env={"TETHERPANE_BIND": f"{LOOPBACK}:0", "ENTITLEMENT_ED25519_PUBLIC_KEY_B64": public_key,
-                 "RUST_LOG": "info"},
+            env={"TETHERPANE_BIND": f"{LOOPBACK}:0", "TETHERPANE_DISCOVERY_ADDR": f"{LOOPBACK}:0",
+                 "TETHERPANE_RELAY_URL": "", "TETHERPANE_RELAY_TICKET": "",
+                 "ENTITLEMENT_ED25519_PUBLIC_KEY_B64": public_key, "RUST_LOG": "info"},
         ))
         relay = processes.enter_context(daemon(
             [str(debug / f"tetherpane-relay{extension}")], temp / "relay.log",
@@ -345,10 +429,11 @@ def main():
             [sys.executable, "-m", "tetherpane_bridge", "--port", "0", "--data-dir", str(data_dir)],
             temp / "bridge.log", r"listening on http://127\.0\.0\.1:(\d+)", cwd=BRIDGE,
         ))
-        encrypted_frame = check_host(host, seed)
-        check_relay(relay, seed, relay_secret, encrypted_frame)
+        status, device = check_host(host, seed)
+        check_relay(host, relay, seed, relay_secret, status, device)
+        check_discovery(host, status)
         check_bridge(bridge, data_dir)
-    print("Cross-stack smoke: 7/7 checks passed; all 3 loopback processes stopped")
+    print("Cross-stack smoke: 8/8 checks passed; all 3 loopback processes stopped")
 
 
 if __name__ == "__main__":

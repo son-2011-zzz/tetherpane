@@ -19,6 +19,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tetherpane-protocol.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
@@ -49,4 +50,4 @@ windows = { version = "0.58", features = [
 
 [dev-dependencies]
 reqwest.workspace = true
-tokio-tungstenite.workspace = true
+tetherpane-relay = { path = "../relay" }

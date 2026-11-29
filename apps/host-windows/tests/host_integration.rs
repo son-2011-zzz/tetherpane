@@ -615,3 +615,418 @@ async fn virtual_display_presets_and_ws_disconnect_topology_rollback() {
         "host must automatically roll back display topology on WS disconnect"
     );
 }
+
+async fn start_test_host(state: &std::sync::Arc<HostState>) -> std::net::SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    *state.bind_addr.write().unwrap() = addr.to_string();
+    let app = build_router(state.clone());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    addr
+}
+
+#[tokio::test]
+async fn outbound_host_relay_stream_rolls_back_when_revoked() {
+    use tetherpane_protocol::{sign_hmac_sha256, RelayClaims, RelayRole, SignedRelayTicket};
+    use tetherpane_relay::{RelayConfig, RelayState};
+
+    let state = HostState::new(HostConfig {
+        capture_mode: CaptureMode::SyntheticOnly,
+        input_dry_run: true,
+        privacy_software_only: true,
+        audio_synthetic_only: true,
+        ..HostConfig::default()
+    });
+    let now = chrono::Utc::now().timestamp();
+    *state.entitlement.write().unwrap() = EntitlementClaims::for_tier(
+        "test-entitlement",
+        "relay-user",
+        &state.host_id,
+        &state.hardware_fp_hash,
+        Tier::Ultra,
+        now - 1,
+        now + 60,
+    );
+    let host_addr = start_test_host(&state).await;
+    let baseline = state.all_displays();
+
+    let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay_listener.local_addr().unwrap();
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let relay_secret = b"local-test-relay-signature-secret";
+    let relay = tetherpane_relay::build_router(RelayState::new(RelayConfig {
+        region: "test".into(),
+        ticket_verifying_key: signing_key.verifying_key(),
+        internal_hmac_secret: relay_secret.to_vec(),
+    }));
+    tokio::spawn(async move { axum::serve(relay_listener, relay).await.unwrap() });
+
+    let relay_url = format!("ws://{relay_addr}/relay/v1/tunnel");
+    let mut claims = RelayClaims {
+        session_id: "test-cloud-stream".into(),
+        user_id: "relay-user".into(),
+        host_id: state.host_id.clone(),
+        device_id: state.host_id.clone(),
+        role: RelayRole::Host,
+        tier: Tier::Ultra,
+        priority: 3,
+        region: "test".into(),
+        issued_at_unix: now - 1,
+        expires_at_unix: now + 60,
+    };
+    let host_ticket = SignedRelayTicket::sign(&signing_key, &claims)
+        .unwrap()
+        .encode_token();
+    claims.device_id = "remote-android-tablet".into();
+    claims.role = RelayRole::Client;
+    let client_ticket = SignedRelayTicket::sign(&signing_key, &claims)
+        .unwrap()
+        .encode_token();
+
+    let http = reqwest::Client::new();
+    let admin_url = format!("http://{host_addr}/local/v1");
+    let attach_url = format!("{admin_url}/relay/attach");
+    let status_url = format!("{admin_url}/relay/status");
+    let attach_body = serde_json::json!({ "relay_url": relay_url, "relay_ticket": host_ticket });
+    let response = http
+        .post(&attach_url)
+        .header("Origin", "https://remote.invalid")
+        .json(&attach_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    let response = http
+        .post(&attach_url)
+        .json(&attach_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let status: Value = response.json().await.unwrap();
+    assert_eq!(status["session_id"], claims.session_id);
+    assert!(status.get("relay_ticket").is_none());
+
+    let client_request = || {
+        let mut req = relay_url.as_str().into_client_request().unwrap();
+        req.headers_mut().insert(
+            "X-Relay-Ticket",
+            HeaderValue::from_str(&client_ticket).unwrap(),
+        );
+        req
+    };
+    let (mut ws, _) = connect_async(client_request()).await.unwrap();
+    let ephemeral = EphemeralKeyPair::generate();
+    let hello = ControlMessage::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        client_ephemeral_pub_b64: ephemeral.public_key_b64(),
+        device_id: claims.device_id.clone(),
+        capabilities: ClientCapabilities {
+            codecs: vec!["mjpeg".into()],
+            max_w: 320,
+            max_h: 180,
+            max_fps: 20,
+            chroma_444: false,
+            stylus: false,
+            audio: true,
+        },
+    };
+    ws.send(Message::Text(hello.to_json().unwrap()))
+        .await
+        .unwrap();
+
+    let watchdog = Duration::from_secs(5);
+    let welcome = tokio::time::timeout(watchdog, ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ControlMessage::Welcome {
+        host_ephemeral_pub_b64,
+        session_id,
+        negotiated,
+        ..
+    } = ControlMessage::from_json(welcome.to_text().unwrap()).unwrap()
+    else {
+        panic!("expected host welcome")
+    };
+    assert_eq!(session_id, claims.session_id);
+    assert_eq!(negotiated.codec, "mjpeg");
+    let cipher = ephemeral
+        .derive_session_cipher(&host_ephemeral_pub_b64, session_id.as_bytes())
+        .unwrap();
+
+    tokio::time::timeout(watchdog, async {
+        let (mut video, mut audio) = (false, false);
+        while !(video && audio) {
+            let message = ws.next().await.unwrap().unwrap();
+            let outer = BinaryFrame::decode(&message.into_data()).unwrap();
+            assert_eq!(outer.frame_type, FrameType::E2eeWrapped);
+            let frame = cipher.unwrap_frame(&outer).unwrap();
+            match frame.frame_type {
+                FrameType::VideoKey => {
+                    assert!(frame.payload.starts_with(&[0xff, 0xd8]));
+                    video = true;
+                }
+                FrameType::Audio => {
+                    assert!(!frame.payload.is_empty());
+                    audio = true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("encrypted live video and audio");
+
+    let text = "Xin chào Thế giới 你好";
+    for message in [
+        ControlMessage::Input {
+            seq: 1,
+            event: InputEvent::Text { text: text.into() },
+        },
+        ControlMessage::Control {
+            action: ControlAction::TogglePrivacy { enabled: true },
+        },
+        ControlMessage::Control {
+            action: ControlAction::VirtualDisplay {
+                enabled: true,
+                width: 1600,
+                height: 2560,
+                refresh_hz: 60,
+                dpi_scale: 200,
+            },
+        },
+        ControlMessage::Control {
+            action: ControlAction::SwitchMonitor {
+                display_id: "vdd-1".into(),
+            },
+        },
+        ControlMessage::Ping { ts_ms: 531 },
+    ] {
+        ws.send(Message::Text(message.to_json().unwrap()))
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(watchdog, async {
+        loop {
+            if let Message::Text(text) = ws.next().await.unwrap().unwrap() {
+                assert_eq!(
+                    ControlMessage::from_json(&text).unwrap(),
+                    ControlMessage::Pong { ts_ms: 531 }
+                );
+                break;
+            }
+        }
+    })
+    .await
+    .expect("relay control messages handled");
+    assert!(state
+        .input
+        .recorded_actions()
+        .iter()
+        .any(|action| action.kind == "text"
+            && action.detail == format!("len={}", text.chars().count())));
+    assert!(state.privacy.is_active());
+    assert_eq!(state.active_display_id.read().unwrap().as_str(), "vdd-1");
+    let profile = state.virtual_display.read().unwrap().clone().unwrap();
+    assert_eq!(profile.preset.as_deref(), Some("portrait-tablet"));
+    assert_eq!((profile.width, profile.height), (1600, 2560));
+
+    let raw =
+        serde_json::to_vec(&serde_json::json!({ "session_ids": [&claims.session_id] })).unwrap();
+    let killed: Value = http
+        .post(format!("http://{relay_addr}/internal/v1/kill-session"))
+        .header("X-Internal-Signature", sign_hmac_sha256(relay_secret, &raw))
+        .body(raw)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(killed["terminated_sessions"], 1);
+    tokio::time::timeout(watchdog, async {
+        loop {
+            if let Message::Close(Some(frame)) = ws.next().await.unwrap().unwrap() {
+                assert_eq!(frame.reason, "revoked");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("signed kill closes the Android peer");
+
+    let stopped = tokio::time::timeout(watchdog, async {
+        loop {
+            let status: Value = http
+                .get(&status_url)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if status["attached"] == false {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("signed kill closes the Host attachment");
+    assert_eq!(stopped["last_close_reason"], "revoked");
+    assert!(stopped["last_error"].is_null());
+    assert!(stopped["frames_forwarded"].as_u64().unwrap() >= 2);
+    assert!(state.active_sessions.lock().unwrap().is_empty());
+    assert!(state.virtual_display.read().unwrap().is_none());
+    assert_eq!(state.all_displays(), baseline);
+    assert_eq!(
+        state
+            .topology_rollbacks_count
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+
+    let error = connect_async(client_request())
+        .await
+        .expect_err("revoked session must refuse reconnect");
+    assert!(
+        matches!(error, tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 403)
+    );
+
+    let detached: Value = http
+        .post(format!("{admin_url}/relay/detach"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detached["attached"], false);
+    assert_eq!(detached["last_close_reason"], "revoked");
+
+    // A fresh ticket can start a new stream after revocation. Explicit detach
+    // must wait for its display guard to restore the baseline.
+    claims.session_id = "test-explicit-detach".into();
+    let new_client = SignedRelayTicket::sign(&signing_key, &claims)
+        .unwrap()
+        .encode_token();
+    claims.role = RelayRole::Host;
+    claims.device_id.clone_from(&state.host_id);
+    let new_host = SignedRelayTicket::sign(&signing_key, &claims)
+        .unwrap()
+        .encode_token();
+    let response = http
+        .post(&attach_url)
+        .json(&serde_json::json!({ "relay_url": relay_url, "relay_ticket": new_host }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let mut request = relay_url.as_str().into_client_request().unwrap();
+    request.headers_mut().insert(
+        "X-Relay-Ticket",
+        HeaderValue::from_str(&new_client).unwrap(),
+    );
+    let (mut ws, _) = connect_async(request).await.unwrap();
+    ws.send(Message::Text(hello.to_json().unwrap()))
+        .await
+        .unwrap();
+    let welcome = tokio::time::timeout(watchdog, ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ControlMessage::from_json(welcome.to_text().unwrap()).unwrap(),
+        ControlMessage::Welcome { session_id, .. } if session_id == claims.session_id
+    ));
+    http.post(format!("{admin_url}/displays/virtual"))
+        .json(&serde_json::json!({ "enabled": true, "preset": "portrait-tablet" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(state.virtual_display.read().unwrap().is_some());
+    let detached: Value = http
+        .post(format!("{admin_url}/relay/detach"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detached["attached"], false);
+    assert_eq!(detached["last_close_reason"], "detached");
+    assert_eq!(state.all_displays(), baseline);
+    assert!(state.active_sessions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn udp_discovery_responds_with_host_http_port() {
+    let state = HostState::new(HostConfig::default());
+    let host_addr = start_test_host(&state).await;
+    let bind_addr = state
+        .discovery
+        .start(
+            "127.0.0.1:0".parse().unwrap(),
+            host_addr.port(),
+            &state.host_id,
+            &state.host_name,
+        )
+        .await
+        .unwrap();
+    let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    probe
+        .send_to(b"TETHERPANE_DISCOVER_V1-invalid", bind_addr)
+        .await
+        .unwrap();
+    probe
+        .send_to(b"TETHERPANE_DISCOVER_V1", bind_addr)
+        .await
+        .unwrap();
+    let mut response = [0; 2048];
+    let (size, source) =
+        tokio::time::timeout(Duration::from_secs(5), probe.recv_from(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(source, bind_addr);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&response[..size]).unwrap(),
+        serde_json::json!({
+            "service": "_tetherpane._tcp.local",
+            "host_id": state.host_id,
+            "host_name": state.host_name,
+            "port": host_addr.port(),
+            "protocol_version": 1,
+        })
+    );
+    let url = format!("http://{host_addr}/local/v1/discovery");
+    let stats: Value = reqwest::Client::new()
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stats["bind_addr"], bind_addr.to_string());
+    assert_eq!(stats["packets_received"], 2);
+    assert_eq!(stats["replies_sent"], 1);
+}

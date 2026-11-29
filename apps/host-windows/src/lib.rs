@@ -1,10 +1,12 @@
 pub mod api;
 pub mod audio;
 pub mod capture;
+pub mod discovery;
 pub mod displays;
 pub mod input;
 pub mod kvm;
 pub mod privacy;
+pub mod relay_client;
 pub mod state;
 pub mod ui;
 
@@ -37,6 +39,10 @@ pub fn build_router(state: Arc<HostState>) -> Router {
         .route("/local/v1/pairing/invite", post(api::create_pairing_invite))
         // Local UI management endpoints (S01-S06)
         .route("/local/v1/status", get(api::get_status))
+        .route("/local/v1/relay/attach", post(api::attach_relay))
+        .route("/local/v1/relay/detach", post(api::detach_relay))
+        .route("/local/v1/relay/status", get(api::relay_status))
+        .route("/local/v1/discovery", get(api::discovery_status))
         .route("/local/v1/devices", get(api::list_devices))
         .route(
             "/local/v1/devices/:deviceId/lock",

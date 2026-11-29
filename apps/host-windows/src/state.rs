@@ -247,6 +247,8 @@ pub struct HostState {
     pub input: InputInjector,
     pub kvm: RwLock<KvmManager>,
     pub settings: RwLock<HostSettings>,
+    pub relay: crate::relay_client::RelayAttachment,
+    pub discovery: crate::discovery::DiscoveryResponder,
 
     pub frames_sent: AtomicU64,
     pub bytes_sent: AtomicU64,
@@ -303,6 +305,8 @@ impl HostState {
             input: InputInjector::new(config.input_dry_run),
             kvm: RwLock::new(KvmManager::new(host_id)),
             settings: RwLock::new(HostSettings::default()),
+            relay: crate::relay_client::RelayAttachment::default(),
+            discovery: crate::discovery::DiscoveryResponder::default(),
             frames_sent: AtomicU64::new(0),
             bytes_sent: AtomicU64::new(0),
             current_fps: AtomicU64::new(0),
