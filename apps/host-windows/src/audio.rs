@@ -21,7 +21,7 @@ pub fn spawn_audio_capture(
     let (tx, rx) = mpsc::channel(32);
 
     std::thread::Builder::new()
-        .name("stagedesk-wasapi-loopback".into())
+        .name("tetherpane-wasapi-loopback".into())
         .spawn(move || {
             if !synthetic_only {
                 #[cfg(windows)]

@@ -12,15 +12,15 @@ use futures_util::{SinkExt, StreamExt};
 use qrcode::{render::svg, QrCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use stagedesk_protocol::{
-    frame_flags, BinaryFrame, ControlAction, ControlMessage, EphemeralKeyPair, FrameType,
-    NegotiatedStream, PROTOCOL_VERSION,
-};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tetherpane_protocol::{
+    frame_flags, BinaryFrame, ControlAction, ControlMessage, EphemeralKeyPair, FrameType,
+    NegotiatedStream, PROTOCOL_VERSION,
+};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -28,13 +28,13 @@ use crate::{
     audio::spawn_audio_capture,
     capture::CaptureEngine,
     displays::{
-        detect_vdd_readiness, DisplayBounds, DisplayInventory, VirtualDisplayRequest,
-        VirtualDisplayResponse,
+        detect_vdd_readiness, virtual_display_presets, DisplayBounds, DisplayInventory,
+        VirtualDisplayRequest, VirtualDisplayResponse,
     },
     kvm::{KvmPeerLink, MAX_CLIPBOARD_BYTES},
     state::{
-        fingerprint_pubkey, ActiveSessionHandle, ActiveSessionSummary, DeviceStatus, HostSettings,
-        HostState, PairedDeviceRecord,
+        fingerprint_pubkey, ActiveSessionHandle, ActiveSessionSummary, DeviceStatus,
+        DisplayTopologyGuard, HostSettings, HostState, PairedDeviceRecord,
     },
 };
 
@@ -71,7 +71,7 @@ pub async fn create_pairing_invite(
 
     let qr_obj = json!({
         "v": PROTOCOL_VERSION,
-        "app": "StageDesk",
+        "app": "TetherPane",
         "invite_id": invite.invite_id,
         "nonce": invite.nonce,
         "host_id": state.host_id,
@@ -182,11 +182,7 @@ pub async fn redeem_pairing_invite(
                 .into_response();
         }
         if Utc::now() >= inv.expires_at {
-            return (
-                StatusCode::GONE,
-                Json(json!({ "error": "invite_expired" })),
-            )
-                .into_response();
+            return (StatusCode::GONE, Json(json!({ "error": "invite_expired" }))).into_response();
         }
         if inv.nonce != req.nonce {
             return (
@@ -199,8 +195,8 @@ pub async fn redeem_pairing_invite(
     }
 
     let now = Utc::now();
-    let device_lock_default = state.settings.read().unwrap().device_lock_default
-        && state.tier_caps().allow_device_lock;
+    let device_lock_default =
+        state.settings.read().unwrap().device_lock_default && state.tier_caps().allow_device_lock;
 
     let device_id = {
         let mut devices = state.devices.write().unwrap();
@@ -252,13 +248,8 @@ pub async fn redeem_pairing_invite(
 
 /// `GET /local/v1/devices`
 pub async fn list_devices(State(state): State<Arc<HostState>>) -> impl IntoResponse {
-    let mut devices: Vec<PairedDeviceRecord> = state
-        .devices
-        .read()
-        .unwrap()
-        .values()
-        .cloned()
-        .collect();
+    let mut devices: Vec<PairedDeviceRecord> =
+        state.devices.read().unwrap().values().cloned().collect();
     devices.sort_by(|a, b| b.paired_at.cmp(&a.paired_at));
     Json(json!({
         "devices": devices,
@@ -281,11 +272,7 @@ pub async fn revoke_device(
             })),
         )
             .into_response(),
-        Err(msg) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": msg })),
-        )
-            .into_response(),
+        Err(msg) => (StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response(),
     }
 }
 
@@ -327,12 +314,17 @@ pub async fn get_displays(State(state): State<Arc<HostState>>) -> impl IntoRespo
     let (vdd_ready, vdd_driver_note) = detect_vdd_readiness();
     let displays = state.all_displays();
     let active_display_id = state.active_display_id.read().unwrap().clone();
+    let rollback_guard_armed = state.rollback_guard_armed();
+    let topology_rollbacks = state.topology_rollbacks_count.load(Ordering::Relaxed);
     Json(DisplayInventory {
         displays,
         active_display_id,
         vdd_ready,
         vdd_driver_note,
         max_tier_caps: state.tier_caps(),
+        presets: virtual_display_presets(),
+        rollback_guard_armed,
+        topology_rollbacks,
     })
 }
 
@@ -341,14 +333,7 @@ pub async fn configure_virtual_display(
     State(state): State<Arc<HostState>>,
     Json(req): Json<VirtualDisplayRequest>,
 ) -> impl IntoResponse {
-    match state.configure_virtual_display(
-        req.enabled,
-        req.width,
-        req.height,
-        req.refresh_hz,
-        req.dpi_scale,
-        req.label,
-    ) {
+    match state.configure_virtual_display_request(&req) {
         Ok((profile, vdd_ready)) => {
             let active_bounds = if profile.enabled {
                 Some(DisplayBounds {
@@ -372,11 +357,18 @@ pub async fn configure_virtual_display(
             )
                 .into_response()
         }
-        Err((code, message)) => (
-            StatusCode::from_u16(code).unwrap_or(StatusCode::FORBIDDEN),
-            Json(json!({ "error": "plan_gated", "message": message })),
-        )
-            .into_response(),
+        Err((code, message)) => {
+            let err_code = if code == 400 {
+                "invalid_preset"
+            } else {
+                "plan_gated"
+            };
+            (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::FORBIDDEN),
+                Json(json!({ "error": err_code, "message": message })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -431,7 +423,7 @@ pub async fn get_status(State(state): State<Arc<HostState>>) -> impl IntoRespons
     let ent = state.entitlement.read().unwrap().clone();
 
     Json(json!({
-        "service": "StageDesk Host",
+        "service": "TetherPane Host",
         "host_id": state.host_id,
         "host_name": state.host_name,
         "hardware_fp_hash": state.hardware_fp_hash,
@@ -469,10 +461,17 @@ pub async fn disconnect_session(
     Path(session_id): Path<String>,
 ) -> impl IntoResponse {
     if state.disconnect_session(&session_id) {
-        (StatusCode::OK, Json(json!({ "disconnected": true, "session_id": session_id })))
+        (
+            StatusCode::OK,
+            Json(json!({ "disconnected": true, "session_id": session_id })),
+        )
             .into_response()
     } else {
-        (StatusCode::NOT_FOUND, Json(json!({ "error": "session_not_found" }))).into_response()
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "session_not_found" })),
+        )
+            .into_response()
     }
 }
 
@@ -502,7 +501,12 @@ pub async fn update_kvm(
 ) -> impl IntoResponse {
     let allowed_mode = state.tier_caps().kvm_mode;
     let mut kvm = state.kvm.write().unwrap();
-    match kvm.update_mesh(req.enabled, req.clipboard_sync_enabled, req.peers, allowed_mode) {
+    match kvm.update_mesh(
+        req.enabled,
+        req.clipboard_sync_enabled,
+        req.peers,
+        allowed_mode,
+    ) {
         Ok(mesh) => (StatusCode::OK, Json(json!({ "mesh": mesh }))).into_response(),
         Err(msg) => (
             StatusCode::FORBIDDEN,
@@ -689,9 +693,17 @@ async fn handle_stream_session(
     };
 
     let caps = state.tier_caps();
-    let codec = if client_caps.codecs.iter().any(|c| c.eq_ignore_ascii_case("mjpeg")) {
+    let codec = if client_caps
+        .codecs
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case("mjpeg"))
+    {
         "mjpeg".to_string()
-    } else if client_caps.codecs.iter().any(|c| c.eq_ignore_ascii_case("h264")) {
+    } else if client_caps
+        .codecs
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case("h264"))
+    {
         "h264".to_string()
     } else {
         "mjpeg".to_string()
@@ -703,6 +715,28 @@ async fn handle_stream_session(
         fps: client_caps.max_fps.min(caps.max_fps).clamp(5, 120),
         chroma_444: client_caps.chroma_444 && caps.allow_444_stylus,
     };
+
+    // 3. Register active session handle so revocation / UI disconnect terminates immediately.
+    let (kill_tx, mut kill_rx) = watch::channel(false);
+    let audio_stop = Arc::new(AtomicBool::new(false));
+    let topology_guard = DisplayTopologyGuard::register(
+        state.clone(),
+        ActiveSessionHandle {
+            summary: ActiveSessionSummary {
+                session_id: session_id.clone(),
+                device_id: device.device_id.clone(),
+                device_name: device.device_name.clone(),
+                transport: "lan".to_string(),
+                codec: negotiated.codec.clone(),
+                width: negotiated.w,
+                height: negotiated.h,
+                fps: negotiated.fps,
+                started_at: Utc::now(),
+            },
+            kill_tx,
+        },
+        audio_stop.clone(),
+    );
 
     let welcome = ControlMessage::Welcome {
         protocol_version: PROTOCOL_VERSION,
@@ -717,29 +751,6 @@ async fn handle_stream_session(
         }
     }
 
-    // 3. Register active session handle so revocation / UI disconnect terminates immediately.
-    let (kill_tx, mut kill_rx) = watch::channel(false);
-    {
-        let mut sessions = state.active_sessions.lock().unwrap();
-        sessions.insert(
-            session_id.clone(),
-            ActiveSessionHandle {
-                summary: ActiveSessionSummary {
-                    session_id: session_id.clone(),
-                    device_id: device.device_id.clone(),
-                    device_name: device.device_name.clone(),
-                    transport: "lan".to_string(),
-                    codec: negotiated.codec.clone(),
-                    width: negotiated.w,
-                    height: negotiated.h,
-                    fps: negotiated.fps,
-                    started_at: Utc::now(),
-                },
-                kill_tx,
-            },
-        );
-    }
-
     // Auto-enable privacy blanking if host configured default privacy mode.
     if state.settings.read().unwrap().default_privacy_blanking {
         let _ = state.privacy.set_enabled(true);
@@ -752,7 +763,6 @@ async fn handle_stream_session(
         force_idr.clone(),
     );
 
-    let audio_stop = Arc::new(AtomicBool::new(false));
     let mut audio_rx = spawn_audio_capture(state.audio_synthetic_only, audio_stop.clone());
     let mut audio_enabled = client_caps.audio;
 
@@ -760,7 +770,9 @@ async fn handle_stream_session(
     let mut video_tick = tokio::time::interval(Duration::from_millis(frame_period_ms));
     let mut inner_seq: u32 = 0;
     let mut outer_seq: u32 = 0;
-    state.current_fps.store(negotiated.fps as u64, Ordering::Relaxed);
+    state
+        .current_fps
+        .store(negotiated.fps as u64, Ordering::Relaxed);
 
     loop {
         tokio::select! {
@@ -902,11 +914,9 @@ async fn handle_stream_session(
         }
     }
 
-    audio_stop.store(true, Ordering::Relaxed);
-    state.active_sessions.lock().unwrap().remove(&session_id);
-    if state.active_sessions.lock().unwrap().is_empty() {
-        state.current_fps.store(0, Ordering::Relaxed);
-    }
+    // Explicit drop guarantees audio shutdown, session deregistration, and
+    // display-topology rollback even if the loop exited via error or unwind.
+    drop(topology_guard);
 }
 
 async fn send_ws_error(

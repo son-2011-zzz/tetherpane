@@ -25,9 +25,9 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.StageDesk">
+        android:theme="@style/Theme.TetherPane">
         <activity
-            android:name=".MainActivity"
+            android:name="dev.tetherpane.client.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden"
             android:exported="true"
             android:windowSoftInputMode="adjustNothing">

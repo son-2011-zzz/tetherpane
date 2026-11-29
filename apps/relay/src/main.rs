@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine};
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use stagedesk_relay::{build_router, RelayConfig, RelayState};
+use tetherpane_relay::{build_router, RelayConfig, RelayState};
 use std::net::SocketAddr;
 use tracing_subscriber::EnvFilter;
 
@@ -15,7 +15,7 @@ async fn main() {
     let bind_addr = std::env::var("RELAY_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
     let region = std::env::var("FLY_REGION").unwrap_or_else(|_| "local".to_string());
     let internal_hmac_secret = std::env::var("RELAY_INTERNAL_HMAC_SECRET")
-        .unwrap_or_else(|_| "stagedesk-dev-internal-hmac-secret".to_string())
+        .unwrap_or_else(|_| "dev-relay-internal-hmac-secret".to_string())
         .into_bytes();
 
     let ticket_verifying_key = match std::env::var("RELAY_ED25519_PUBLIC_KEY_B64") {
@@ -49,10 +49,10 @@ async fn main() {
         .expect("RELAY_BIND must be a valid socket address");
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("failed to bind StageDesk Relay listener");
+        .expect("failed to bind TetherPane Relay listener");
 
-    tracing::info!(addr = %addr, region = %region, "StageDesk E2EE Cloud Relay listening");
+    tracing::info!(addr = %addr, region = %region, "TetherPane E2EE Cloud Relay listening");
     axum::serve(listener, app)
         .await
-        .expect("StageDesk Relay server exited unexpectedly");
+        .expect("TetherPane Relay server exited unexpectedly");
 }

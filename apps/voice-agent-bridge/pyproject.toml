@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "stagedesk-bridge"
+name = "tetherpane-bridge"
 version = "0.1.0"
-description = "StageDesk local-first multilingual voice, voice cloning, synced chat, chunked media, 13-tool MCP, Zero-Steal UIA/CDP, Ed25519 playbooks, Multi-IDE linker, and DAG workflow bridge."
+description = "TetherPane local-first multilingual voice, voice cloning, synced chat, chunked media, 13-tool MCP, Zero-Steal UIA/CDP, Ed25519 playbooks, Multi-IDE linker, and DAG workflow bridge."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
@@ -16,8 +16,8 @@ tts = ["onnxruntime>=1.18"]
 crypto = ["cryptography>=42.0"]
 
 [project.scripts]
-stagedesk-bridge = "stagedesk_bridge.__main__:main"
+tetherpane-bridge = "tetherpane_bridge.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["stagedesk_bridge*"]
+include = ["tetherpane_bridge*"]

@@ -9,18 +9,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stagedesk_bridge.stt import (
+from tetherpane_bridge.stt import (
     SUPPORTED_LANGUAGES,
     AudioValidationError,
     LocalSTTEngine,
     build_pcm_wav,
 )
-from stagedesk_bridge.tts import (
+from tetherpane_bridge.tts import (
     VOICE_CATALOG,
     LocalTTSEngine,
     redact_credentials_for_speech,
 )
-from stagedesk_bridge.voice_cloning import PlanGatedError, VoiceCloningManager
+from tetherpane_bridge.voice_cloning import PlanGatedError, VoiceCloningManager
 
 
 class TestVoiceSubsystems(unittest.TestCase):
@@ -60,11 +60,11 @@ class TestVoiceSubsystems(unittest.TestCase):
         duck_events: list[bool] = []
         with tempfile.TemporaryDirectory() as tmp:
             tts = LocalTTSEngine(cache_dir=Path(tmp), duck_callback=duck_events.append)
-            tts.set_wake_state(True, phrase="hey stagedesk")
-            self.assertTrue(tts.check_hotword("Hey StageDesk open notes"))
+            tts.set_wake_state(True, phrase="hey tetherpane")
+            self.assertTrue(tts.check_hotword("Hey TetherPane open notes"))
             self.assertFalse(tts.check_hotword("just a normal sentence"))
 
-            res = tts.speak("Hello from StageDesk", lang="vi", voice_id="vi_claire")
+            res = tts.speak("Hello from TetherPane", lang="vi", voice_id="vi_claire")
             self.assertEqual(res.lang, "vi")
             self.assertEqual(res.voice_id, "vi_claire")
             self.assertTrue(res.ducked)

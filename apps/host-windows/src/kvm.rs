@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use stagedesk_protocol::KvmMode;
+use tetherpane_protocol::KvmMode;
 use std::collections::HashSet;
 
 /// Strict 2 MB in-memory cap for transient KVM clipboard payloads (zero disk persistence).

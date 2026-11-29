@@ -1,11 +1,236 @@
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use stagedesk_protocol::{DisplayDescriptor, TierCapabilities};
+use tetherpane_protocol::{DisplayDescriptor, TierCapabilities};
+
+/// One-click Virtual Extended Display preset definition (Entrepreneur Fix #3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualDisplayPreset {
+    pub id: String,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub dpi_scale: u32,
+    pub orientation: String,
+    pub min_tier: String,
+}
+
+/// Canonical 1-click Virtual Display presets: `1080p`, `2K`, `4K`, and `portrait-tablet`.
+pub fn virtual_display_presets() -> Vec<VirtualDisplayPreset> {
+    vec![
+        VirtualDisplayPreset {
+            id: "1080p".to_string(),
+            label: "1080p Full HD".to_string(),
+            width: 1920,
+            height: 1080,
+            refresh_hz: 30,
+            dpi_scale: 125,
+            orientation: "landscape".to_string(),
+            min_tier: "free".to_string(),
+        },
+        VirtualDisplayPreset {
+            id: "2K".to_string(),
+            label: "2K QHD".to_string(),
+            width: 2560,
+            height: 1440,
+            refresh_hz: 60,
+            dpi_scale: 150,
+            orientation: "landscape".to_string(),
+            min_tier: "pro".to_string(),
+        },
+        VirtualDisplayPreset {
+            id: "4K".to_string(),
+            label: "4K UHD HiDPI".to_string(),
+            width: 3840,
+            height: 2160,
+            refresh_hz: 60,
+            dpi_scale: 200,
+            orientation: "landscape".to_string(),
+            min_tier: "premium".to_string(),
+        },
+        VirtualDisplayPreset {
+            id: "portrait-tablet".to_string(),
+            label: "Portrait Tablet".to_string(),
+            width: 1600,
+            height: 2560,
+            refresh_hz: 60,
+            dpi_scale: 200,
+            orientation: "portrait".to_string(),
+            min_tier: "premium".to_string(),
+        },
+    ]
+}
+
+/// Resolve a preset identifier (case-insensitive) to its canonical `VirtualDisplayPreset`.
+pub fn resolve_virtual_display_preset(name: &str) -> Option<VirtualDisplayPreset> {
+    let normalized = name.trim().to_ascii_lowercase().replace('_', "-");
+    let canonical_id = match normalized.as_str() {
+        "1080p" | "fhd" | "full-hd" => "1080p",
+        "2k" | "1440p" | "qhd" => "2K",
+        "4k" | "2160p" | "uhd" => "4K",
+        "portrait-tablet" | "portrait" | "tablet-portrait" => "portrait-tablet",
+        _ => return None,
+    };
+    virtual_display_presets()
+        .into_iter()
+        .find(|p| p.id == canonical_id)
+}
+
+/// Snapshot of physical & virtual display topology used by the Safe Display-Topology
+/// Rollback Guard (Entrepreneur Fix #2) so disconnects, errors, or panics never strand windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayTopologySnapshot {
+    pub physical_displays: Vec<DisplayDescriptor>,
+    pub virtual_display: Option<VirtualDisplayProfile>,
+    pub active_display_id: String,
+    pub active_output_index: usize,
+    pub captured_at_unix: i64,
+    pub reason: String,
+}
+
+impl DisplayTopologySnapshot {
+    pub fn capture(
+        physical_displays: Vec<DisplayDescriptor>,
+        virtual_display: Option<VirtualDisplayProfile>,
+        active_display_id: String,
+        active_output_index: usize,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            physical_displays,
+            virtual_display,
+            active_display_id,
+            active_output_index,
+            captured_at_unix: Utc::now().timestamp(),
+            reason: reason.into(),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use native_topology::NativeDisplayTopology;
+
+#[cfg(windows)]
+mod native_topology {
+    use windows::Win32::{
+        Devices::Display::{
+            GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig,
+            DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO,
+            QDC_ONLY_ACTIVE_PATHS, SDC_APPLY, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE,
+        },
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, WIN32_ERROR},
+    };
+
+    pub(crate) struct NativeDisplayTopology {
+        paths: Vec<DISPLAYCONFIG_PATH_INFO>,
+        modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+    }
+
+    impl NativeDisplayTopology {
+        pub(crate) fn capture() -> Result<Self, WIN32_ERROR> {
+            for _ in 0..3 {
+                let (mut paths_len, mut modes_len) = (0, 0);
+                let status = unsafe {
+                    GetDisplayConfigBufferSizes(
+                        QDC_ONLY_ACTIVE_PATHS,
+                        &mut paths_len,
+                        &mut modes_len,
+                    )
+                };
+                if status != ERROR_SUCCESS {
+                    return Err(status);
+                }
+                let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); paths_len as usize];
+                let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); modes_len as usize];
+                let status = unsafe {
+                    QueryDisplayConfig(
+                        QDC_ONLY_ACTIVE_PATHS,
+                        &mut paths_len,
+                        paths.as_mut_ptr(),
+                        &mut modes_len,
+                        modes.as_mut_ptr(),
+                        None,
+                    )
+                };
+                if status == ERROR_INSUFFICIENT_BUFFER {
+                    continue; // Windows changed the topology between sizing and querying.
+                }
+                if status != ERROR_SUCCESS {
+                    return Err(status);
+                }
+                paths.truncate(paths_len as usize);
+                modes.truncate(modes_len as usize);
+                return Ok(Self { paths, modes });
+            }
+            Err(ERROR_INSUFFICIENT_BUFFER)
+        }
+
+        fn source_mode(&self, path: &DISPLAYCONFIG_PATH_INFO) -> Option<(u32, u32, i32, i32, i32)> {
+            // Legacy query flags expose modeInfoIdx as a u32. Check the mode tag before
+            // reading the sourceMode union variant.
+            let mode = self
+                .modes
+                .get(unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize)?;
+            if mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                return None;
+            }
+            let source = unsafe { mode.Anonymous.sourceMode };
+            Some((
+                source.width,
+                source.height,
+                source.position.x,
+                source.position.y,
+                source.pixelFormat.0,
+            ))
+        }
+
+        fn matches(&self, current: &Self) -> bool {
+            self.paths.len() == current.paths.len()
+                && self.paths.iter().zip(&current.paths).all(|(saved, live)| {
+                    let a = saved.targetInfo;
+                    let b = live.targetInfo;
+                    saved.sourceInfo.adapterId == live.sourceInfo.adapterId
+                        && saved.sourceInfo.id == live.sourceInfo.id
+                        && a.adapterId == b.adapterId
+                        && a.id == b.id
+                        && a.rotation == b.rotation
+                        && a.scaling == b.scaling
+                        && a.refreshRate.Numerator == b.refreshRate.Numerator
+                        && a.refreshRate.Denominator == b.refreshRate.Denominator
+                        && self.source_mode(saved) == current.source_mode(live)
+                })
+        }
+
+        pub(crate) fn restore_if_changed(&self) -> Result<bool, WIN32_ERROR> {
+            if self.paths.is_empty() || self.matches(&Self::capture()?) {
+                return Ok(false);
+            }
+            // Validate first so a disconnected monitor or stale driver leaves the live
+            // layout intact. Apply only for the running Windows session.
+            for flags in [SDC_VALIDATE, SDC_APPLY] {
+                let status = unsafe {
+                    SetDisplayConfig(
+                        Some(&self.paths),
+                        Some(&self.modes),
+                        SDC_USE_SUPPLIED_DISPLAY_CONFIG | flags,
+                    )
+                };
+                if status != 0 {
+                    return Err(WIN32_ERROR(status as u32));
+                }
+            }
+            Ok(true)
+        }
+    }
+}
 
 /// Configured Virtual Extended Display profile.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VirtualDisplayProfile {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub preset: Option<String>,
     pub width: u32,
     pub height: u32,
     pub refresh_hz: u32,
@@ -23,35 +248,72 @@ pub struct DisplayInventory {
     pub vdd_ready: bool,
     pub vdd_driver_note: String,
     pub max_tier_caps: TierCapabilities,
+    pub presets: Vec<VirtualDisplayPreset>,
+    pub rollback_guard_armed: bool,
+    pub topology_rollbacks: u64,
 }
 
 /// Request payload for `POST /local/v1/displays/virtual`.
+/// Supports either explicit dimensions or 1-click `preset` (`1080p`, `2K`, `4K`, `portrait-tablet`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VirtualDisplayRequest {
     pub enabled: bool,
-    #[serde(default = "default_vd_width")]
-    pub width: u32,
-    #[serde(default = "default_vd_height")]
-    pub height: u32,
-    #[serde(default = "default_vd_hz")]
-    pub refresh_hz: u32,
-    #[serde(default = "default_vd_dpi")]
-    pub dpi_scale: u32,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub refresh_hz: Option<u32>,
+    #[serde(default)]
+    pub dpi_scale: Option<u32>,
     #[serde(default)]
     pub label: Option<String>,
 }
 
-fn default_vd_width() -> u32 {
-    1920
+/// Resolved virtual display parameters after expanding any 1-click preset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedVirtualDisplayParams {
+    pub preset: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub dpi_scale: u32,
+    pub label: Option<String>,
 }
-fn default_vd_height() -> u32 {
-    1080
-}
-fn default_vd_hz() -> u32 {
-    60
-}
-fn default_vd_dpi() -> u32 {
-    150
+
+impl VirtualDisplayRequest {
+    pub fn resolve(&self) -> Result<ResolvedVirtualDisplayParams, String> {
+        if let Some(ref preset_name) = self.preset {
+            let preset = resolve_virtual_display_preset(preset_name).ok_or_else(|| {
+                format!(
+                    "Unknown virtual display preset '{}'. Supported presets: 1080p, 2K, 4K, portrait-tablet.",
+                    preset_name
+                )
+            })?;
+            return Ok(ResolvedVirtualDisplayParams {
+                preset: Some(preset.id.clone()),
+                width: self.width.unwrap_or(preset.width),
+                height: self.height.unwrap_or(preset.height),
+                refresh_hz: self.refresh_hz.unwrap_or(preset.refresh_hz),
+                dpi_scale: self.dpi_scale.unwrap_or(preset.dpi_scale),
+                label: self
+                    .label
+                    .clone()
+                    .or_else(|| Some(format!("TetherPane Virtual ({})", preset.label))),
+            });
+        }
+
+        Ok(ResolvedVirtualDisplayParams {
+            preset: None,
+            width: self.width.unwrap_or(1920),
+            height: self.height.unwrap_or(1080),
+            refresh_hz: self.refresh_hz.unwrap_or(60),
+            dpi_scale: self.dpi_scale.unwrap_or(150),
+            label: self.label.clone(),
+        })
+    }
 }
 
 /// Response payload for `POST /local/v1/displays/virtual`.
@@ -104,7 +366,7 @@ pub fn detect_vdd_readiness() -> (bool, String) {
     #[cfg(windows)]
     {
         use std::path::Path;
-        let known_pipe = Path::new(r"\\.\pipe\StageDeskVddControl");
+        let known_pipe = Path::new(r"\\.\pipe\TetherPaneVddControl");
         let idd_dir = Path::new(r"C:\IddSampleDriver");
         let vdd_dir = Path::new(r"C:\VirtualDisplayDriver");
         if known_pipe.exists() || idd_dir.exists() || vdd_dir.exists() {
@@ -197,7 +459,10 @@ fn enumerate_win32_monitors() -> Vec<DisplayDescriptor> {
             let is_primary = (info.monitorInfo.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
 
             let raw_name = &info.szDevice;
-            let end = raw_name.iter().position(|&c| c == 0).unwrap_or(raw_name.len());
+            let end = raw_name
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(raw_name.len());
             let device_name = String::from_utf16_lossy(&raw_name[..end]);
 
             let mut devmode = DEVMODEW {
@@ -309,5 +574,44 @@ mod tests {
 
         let (vx, vy) = compute_virtual_display_origin(&displays[..1]);
         assert_eq!((vx, vy), (3840, 0));
+    }
+
+    #[test]
+    fn resolves_all_four_virtual_display_presets() {
+        let presets = virtual_display_presets();
+        assert_eq!(presets.len(), 4);
+
+        let p1080 = resolve_virtual_display_preset("1080p").expect("1080p preset");
+        assert_eq!((p1080.width, p1080.height), (1920, 1080));
+        assert_eq!(p1080.orientation, "landscape");
+
+        let p2k = resolve_virtual_display_preset("2K").expect("2K preset");
+        assert_eq!((p2k.width, p2k.height), (2560, 1440));
+        assert_eq!(resolve_virtual_display_preset("2k").unwrap().id, "2K");
+
+        let p4k = resolve_virtual_display_preset("4K").expect("4K preset");
+        assert_eq!((p4k.width, p4k.height), (3840, 2160));
+        assert_eq!(resolve_virtual_display_preset("4k").unwrap().id, "4K");
+
+        let portrait =
+            resolve_virtual_display_preset("portrait-tablet").expect("portrait-tablet preset");
+        assert_eq!((portrait.width, portrait.height), (1600, 2560));
+        assert_eq!(portrait.orientation, "portrait");
+
+        assert!(resolve_virtual_display_preset("8K-unknown").is_none());
+
+        let req = VirtualDisplayRequest {
+            enabled: true,
+            preset: Some("portrait-tablet".into()),
+            width: None,
+            height: None,
+            refresh_hz: None,
+            dpi_scale: None,
+            label: None,
+        };
+        let resolved = req.resolve().expect("resolve preset request");
+        assert_eq!(resolved.preset.as_deref(), Some("portrait-tablet"));
+        assert_eq!((resolved.width, resolved.height), (1600, 2560));
+        assert_eq!(resolved.dpi_scale, 200);
     }
 }

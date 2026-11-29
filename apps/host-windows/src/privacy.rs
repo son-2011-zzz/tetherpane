@@ -146,7 +146,7 @@ fn spawn_win32_blackout_overlay() -> Result<std::sync::mpsc::Sender<()>, String>
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
     std::thread::Builder::new()
-        .name("stagedesk-privacy-curtain".into())
+        .name("tetherpane-privacy-curtain".into())
         .spawn(move || unsafe {
             unsafe extern "system" fn wnd_proc(
                 hwnd: HWND,
@@ -165,7 +165,7 @@ fn spawn_win32_blackout_overlay() -> Result<std::sync::mpsc::Sender<()>, String>
                 }
             };
 
-            let class_name = w!("StageDeskPrivacyCurtainClass");
+            let class_name = w!("TetherPanePrivacyCurtainClass");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: hinstance.into(),
@@ -189,7 +189,7 @@ fn spawn_win32_blackout_overlay() -> Result<std::sync::mpsc::Sender<()>, String>
             let hwnd = match CreateWindowExW(
                 ex_style,
                 class_name,
-                w!("StageDesk Privacy Curtain"),
+                w!("TetherPane Privacy Curtain"),
                 WS_POPUP,
                 vx,
                 vy,

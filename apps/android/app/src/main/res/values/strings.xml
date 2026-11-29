@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">StageDesk</string>
+    <string name="app_name">TetherPane</string>
     <string name="app_tagline">Low-latency Remote Desktop &amp; Extended Display</string>
     <string name="permission_camera_title">Camera (QR Pairing)</string>
     <string name="permission_camera_desc">Scan your Windows host QR code for instant zero-account LAN pairing.</string>

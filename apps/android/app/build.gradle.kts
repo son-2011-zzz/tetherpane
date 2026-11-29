@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.stagedesk.client"
+    namespace = "dev.tetherpane.client"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.stagedesk.client"
+        applicationId = "dev.tetherpane.client"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

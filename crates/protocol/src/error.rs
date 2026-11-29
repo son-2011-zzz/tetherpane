@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-/// Unified error type for the StageDesk wire protocol, E2EE layer, and ticket verification.
+/// Unified error type for the TetherPane wire protocol, E2EE layer, and ticket verification.
 #[derive(Debug, Error)]
 pub enum ProtocolError {
     #[error("binary frame too short: expected at least {expected} bytes, got {actual}")]

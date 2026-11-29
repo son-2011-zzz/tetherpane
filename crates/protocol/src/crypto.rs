@@ -17,8 +17,8 @@ use crate::{
 /// 96-bit AES-256-GCM nonce length in bytes.
 pub const AES_GCM_NONCE_LEN: usize = 12;
 
-/// HKDF domain separation info string for StageDesk E2EE session keys.
-const HKDF_INFO: &[u8] = b"stagedesk-e2ee-v1-aes256gcm";
+/// Protocol v1 HKDF domain separator. Its bytes are fixed independently of product branding.
+const HKDF_INFO: &[u8] = b"\x73\x74\x61\x67\x65\x64\x65\x73\x6b-e2ee-v1-aes256gcm";
 
 /// Ephemeral X25519 key pair used during `hello` / `welcome` key agreement.
 pub struct EphemeralKeyPair {

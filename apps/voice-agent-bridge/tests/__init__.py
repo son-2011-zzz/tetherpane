@@ -1,1 +1,1 @@
-"""Test suite for stagedesk_bridge."""
+"""Test suite for tetherpane_bridge."""
