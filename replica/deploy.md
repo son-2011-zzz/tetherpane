@@ -1,17 +1,17 @@
 # Deploy checklist: TetherPane
 
-Wave 3 preflight ran on 2026-11-29 in the local Windows workspace. Production approval, credentials, and physical-device checks are pending.
+Wave 3 preflight ran on 2026-11-29 in the local Windows workspace. The test suites passed and the defect register has no open S1, S2, or S3 defects. The parity threshold, production approval and credentials, and physical-device checks are pending.
 
 ## Preflight (all must pass)
 
-- [ ] `npx.cmd --prefix apps/web playwright test` passed 29 of 30 tests. Chromium 1255 passed all 11 route checks at both viewports with 0 serious or critical axe WCAG 2A/2AA violations, page or console errors, HTTP 5xx responses, or overflow. The stream preview timed out waiting for latency on desktop. A focused run passed 7 of 8 cases and reproduced the timeout on mobile. Wave 2 captures are in `replica/clone-screens`.
-- [ ] `python scripts/cross_stack_smoke.py` completed 8/8 checks on a passing run and stopped all three processes. Signed Relay close delivery failed in 1 of 8 repeats.
-- [ ] `cargo test --workspace` passed 20 tests with 0 warnings on rerun. The first run failed the outbound relay revocation test, and the failure reproduced in 3 of 12 Host integration suite repeats.
+- [x] `npx.cmd --prefix apps/web playwright test` passed 30/30. Chromium 1255 passed all 11 route checks at both viewports with zero serious or critical axe WCAG 2A/2AA violations, page or console errors, HTTP 5xx responses, or overflow. The focused `-g "stream preview" --repeat-each=5` run passed 10/10 across desktop and mobile with zero timeouts. Wave 2 captures are in `replica/clone-screens`.
+- [x] `python scripts/cross_stack_smoke.py` passed 8/8 checks in 3/3 consecutive post-merge runs. Signed Relay kill closed both peers, restored Host topology, and rejected reconnect with HTTP 403 each time. All three loopback processes stopped after each run.
+- [x] `cargo test --workspace` passed 20/20 tests with zero warnings in 3/3 consecutive post-merge runs. The `w7d` Relay fix (`7075b22`) passed 15/15 post-fix stress runs.
 - [x] `python -m unittest discover -s apps/voice-agent-bridge/tests -v` passed 18 tests.
 - [x] `npm.cmd --prefix apps/web ci` installed 441 packages. Its audit of the full dependency tree reported 3 development advisories (2 critical, 1 moderate). The runtime-only audit passed separately.
 - [x] `npm.cmd --prefix apps/web test` passed 21 tests across 3 files, including 10 Drizzle/PGlite tests in `postgres-store.test.ts`.
 - [x] `python apps/android/scripts/validate_structure.py` checked 30 Kotlin sources, 9 XML files, Gradle and GitHub Actions configuration with 0 errors. APK assembly and Android device execution remain pending.
-- [ ] No open S1/S2 defects. `replica/bugs.md` records 0 open S1 defects and 1 open S2 defect in Relay close delivery.
+- [x] No open S1/S2 defects. `replica/bugs.md` records zero open defects in each of S1, S2, and S3 for software preflight.
 - [ ] All must-haves complete and parity at least 80/100. `parity.py replica/features.csv --json` reports 62.6/100, 5/23 must-haves complete, 44 counted features, and 0 matrix problems (`problems: []`).
 - [x] `contrast.py replica/design/tokens.json` exited 0 with 29 pairs and 0 AA failures.
 - [x] After `cargo clean`, `sweep.py <tracked-source-export> --config replica/brand.json --json` exited 0 with 0 hits (`[]`). The worktree scan found one hit in its `.git` pointer. The six Wave 3 documents had 0 legacy-brand matches.

@@ -30,6 +30,7 @@ import {
 type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'loopback' | 'error';
 
 export default function PreviewStreamPage() {
+  const [hydrated, setHydrated] = useState(false);
   const [wsUrl, setWsUrl] = useState('ws://127.0.0.1:48200/local/v1/stream');
   const [peerTicket, setPeerTicket] = useState('dev-local-peer-ticket');
   const [connState, setConnState] = useState<ConnectionState>('disconnected');
@@ -70,6 +71,10 @@ export default function PreviewStreamPage() {
   const composingRef = useRef(false);
   const loopbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loopbackSettingsRef = useRef({ textSharp, activeDisplayId, privacyOn, audioOn });
+
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
 
   useEffect(() => {
     loopbackSettingsRef.current = { textSharp, activeDisplayId, privacyOn, audioOn };
@@ -521,7 +526,7 @@ export default function PreviewStreamPage() {
     : connState === 'connected' && textSharp ? 'Standard (4:4:4 unavailable)' : 'Standard';
 
   return (
-    <div className="mx-auto max-w-container px-4 py-8 sm:px-6 space-y-6">
+    <div className="mx-auto max-w-container px-4 py-8 sm:px-6 space-y-6" data-hydrated={hydrated ? 'true' : 'false'}>
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-border pb-5">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -567,11 +572,16 @@ export default function PreviewStreamPage() {
         <div className="flex flex-wrap items-center gap-2">
           {!isLive && connState !== 'connecting' ? (
             <>
-              <Button variant="primary" size="sm" onClick={() => void handleConnect(textSharp)}>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!hydrated}
+                onClick={() => void handleConnect(textSharp)}
+              >
                 <PlugZap className="h-4 w-4 inline mr-1" aria-hidden="true" />
                 Connect Host
               </Button>
-              <Button variant="secondary" size="sm" onClick={handleStartLoopback}>
+              <Button variant="secondary" size="sm" disabled={!hydrated} onClick={handleStartLoopback}>
                 <Play className="h-4 w-4 inline mr-1" aria-hidden="true" />
                 Local E2EE Loopback
               </Button>
@@ -649,7 +659,7 @@ export default function PreviewStreamPage() {
             <button
               type="button"
               aria-pressed={textSharp}
-              disabled={connState === 'connecting'}
+              disabled={!hydrated || connState === 'connecting'}
               onClick={() => {
                 const next = !textSharp;
                 setTextSharp(next);
