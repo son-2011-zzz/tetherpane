@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">StageDesk</string>
+    <string name="app_tagline">Low-latency Remote Desktop &amp; Extended Display</string>
+    <string name="permission_camera_title">Camera (QR Pairing)</string>
+    <string name="permission_camera_desc">Scan your Windows host QR code for instant zero-account LAN pairing.</string>
+    <string name="permission_network_title">Local Network Discovery</string>
+    <string name="permission_network_desc">Automatically find Windows hosts on your Wi-Fi or local Ethernet network.</string>
+    <string name="permission_audio_title">Audio Routing (Optional)</string>
+    <string name="permission_audio_desc">Optional audio permission for low-latency PC sound playback and routing.</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_skip">Skip for now</string>
+    <string name="action_grant">Grant</string>
+    <string name="action_granted">Granted</string>
+    <string name="action_open_settings">Open Settings</string>
+</resources>
