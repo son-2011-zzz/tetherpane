@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { handleRouteError, parseJsonBody } from '@/lib/http';
 import { getStore } from '@/lib/store';
+import { updateWebhookSubscription } from '@/lib/store-rules';
 import { mapGooglePlayProductToTier } from '@/lib/tiers';
 
 const rtdnEnvelopeSchema = z.object({
@@ -50,41 +51,41 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'invalid_rtdn_payload' }, { status: 400 });
     }
 
-    const store = getStore();
-    const ledger = await store.recordWebhookEventIfNew({
+    const ledger = await getStore().processWebhookEvent({
       provider: 'google_play',
       external_event_id: messageId,
       event_type: `rtdn_${notif.data.subscriptionNotification?.notificationType ?? 'unknown'}`,
-      payload: decoded as Record<string, unknown>,
+    }, async (store) => {
+      const subNotif = notif.data.subscriptionNotification;
+      if (subNotif) {
+        const existing = await store.findSubscriptionByProviderSub(
+          'google_play',
+          subNotif.purchaseToken,
+        );
+        if (existing) {
+          // 3=CANCELED, 12=REVOKED, 13=EXPIRED
+          if ([3, 12, 13].includes(subNotif.notificationType)) {
+            await updateWebhookSubscription(
+              store,
+              existing.user_id,
+              { tier: 'free', status: 'canceled', price_cents: 0 },
+              { revokeStaleEntitlements: true },
+            );
+          } else {
+            const tier = mapGooglePlayProductToTier(subNotif.subscriptionId) ?? existing.tier;
+            await updateWebhookSubscription(
+              store,
+              existing.user_id,
+              { tier, status: 'active' },
+              { revokeStaleEntitlements: true },
+            );
+          }
+        }
+      }
     });
 
     if (!ledger.inserted) {
       return NextResponse.json({ received: true, duplicate: true, message_id: messageId });
-    }
-
-    const subNotif = notif.data.subscriptionNotification;
-    if (subNotif) {
-      const existing = await store.findSubscriptionByProviderSub(
-        'google_play',
-        subNotif.purchaseToken,
-      );
-      if (existing) {
-        // 3=CANCELED, 12=REVOKED, 13=EXPIRED
-        if ([3, 12, 13].includes(subNotif.notificationType)) {
-          await store.updateSubscription(
-            existing.user_id,
-            { tier: 'free', status: 'canceled', price_cents: 0 },
-            { revokeStaleEntitlements: true },
-          );
-        } else {
-          const tier = mapGooglePlayProductToTier(subNotif.subscriptionId) ?? existing.tier;
-          await store.updateSubscription(
-            existing.user_id,
-            { tier, status: 'active' },
-            { revokeStaleEntitlements: true },
-          );
-        }
-      }
     }
 
     return NextResponse.json({ received: true, duplicate: false, message_id: messageId });

@@ -4,11 +4,11 @@ import { resolveAuthenticatedUser, unauthorizedResponse } from '@/lib/auth';
 import { getEd25519KeyPair, signRelayTicket, type RelayTicketPayload } from '@/lib/crypto';
 import { handleRouteError, parseJsonBody } from '@/lib/http';
 import { getStore } from '@/lib/store';
-import { TIER_SPECS } from '@/lib/tiers';
+import { relayPriority } from '@/lib/store-rules';
 
 const relaySessionSchema = z.object({
-  host_id: z.string().uuid(),
-  client_device_id: z.string().uuid(),
+  host_id: z.guid(),
+  client_device_id: z.guid(),
   preferred_region: z.enum(['sin', 'iad', 'fra', 'nrt', 'sjc']).default('sin'),
   client_public_key_fp: z.string().trim().min(6).max(256).optional(),
 });
@@ -22,16 +22,8 @@ export async function POST(req: NextRequest) {
     if ('response' in parsed) return parsed.response;
 
     const { session, tier } = await getStore().createRelaySession(user.id, parsed.data);
-    const tierSpec = TIER_SPECS[tier];
     const issuedAt = new Date();
     const expiresAt = new Date(issuedAt.getTime() + 15 * 60 * 1000);
-
-    const priority =
-      tierSpec.relayPriority === 'priority'
-        ? 3
-        : tierSpec.relayPriority === 'high'
-          ? 2
-          : 1;
 
     const claims: Omit<RelayTicketPayload, 'role' | 'device_id'> = {
       session_id: session.id,
@@ -39,7 +31,7 @@ export async function POST(req: NextRequest) {
       host_id: session.host_id,
       region: session.region,
       tier,
-      priority,
+      priority: relayPriority(tier),
       issued_at_unix: Math.floor(issuedAt.getTime() / 1000),
       expires_at_unix: Math.floor(expiresAt.getTime() / 1000),
     };
