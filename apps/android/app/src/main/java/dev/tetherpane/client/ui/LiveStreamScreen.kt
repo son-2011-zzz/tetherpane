@@ -25,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Keyboard
@@ -33,8 +35,6 @@ import androidx.compose.material.icons.rounded.Monitor
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -439,7 +439,11 @@ private fun FloatingControlBar(
                 }
                 IconButton(onClick = onToggleAudio, modifier = Modifier.size(38.dp)) {
                     Icon(
-                        imageVector = if (audioEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        imageVector = if (audioEnabled) {
+                            Icons.AutoMirrored.Rounded.VolumeUp
+                        } else {
+                            Icons.AutoMirrored.Rounded.VolumeOff
+                        },
                         contentDescription = "Toggle PC audio",
                         tint = if (audioEnabled) TetherPaneColors.Secondary else TetherPaneColors.TextSecondary,
                     )

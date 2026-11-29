@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "dev.tetherpane.client"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "dev.tetherpane.client"
