@@ -3,20 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StageDesk Host · Windows Desktop Daemon</title>
+  <title>TetherPane Host · Windows Desktop Daemon</title>
   <style>
     :root {
-      --bg-canvas: #f8fafc;
+      --bg-canvas: #f8faf9;
       --bg-surface: #ffffff;
-      --bg-subtle: #f1f5f9;
-      --border-subtle: #e2e8f0;
-      --border-strong: #cbd5e1;
-      --text-primary: #0f172a;
-      --text-secondary: #475569;
-      --text-muted: #64748b;
-      --accent: #2563eb;
-      --accent-hover: #1d4ed8;
-      --accent-soft: #eff6ff;
+      --bg-subtle: #eff4f1;
+      --border-subtle: #d5dfd9;
+      --border-strong: #6a7871;
+      --text-primary: #0f1f18;
+      --text-secondary: #334a40;
+      --text-muted: #4a5d54;
+      --accent: #0f766e;
+      --accent-hover: #0d625b;
+      --accent-soft: #e6f4f1;
       --success: #15803d;
       --success-soft: #dcfce7;
       --warning: #b45309;
@@ -26,8 +26,8 @@
       --radius-sm: 6px;
       --radius-md: 10px;
       --radius-lg: 14px;
-      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+      --shadow-sm: 0 1px 2px rgba(15, 31, 24, 0.06);
+      --shadow-md: 0 4px 12px rgba(15, 31, 24, 0.08);
       --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
     }
@@ -299,9 +299,14 @@
 <body>
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-mark">SD</div>
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+          <rect x="2.5" y="4" width="12" height="10" rx="2" stroke="#ffffff" stroke-width="2" />
+          <rect x="9.5" y="10" width="12" height="10" rx="2" fill="#0f766e" stroke="#b2f5ea" stroke-width="2" />
+        </svg>
+      </div>
       <div>
-        <div class="brand-title">StageDesk Host</div>
+        <div class="brand-title">TetherPane Host</div>
         <div class="brand-sub" id="sidebar-host-name">Windows Daemon</div>
       </div>
     </div>
@@ -455,19 +460,34 @@
       <div class="banner banner-warn" id="vdd-note-banner">Checking Virtual Display Driver readiness...</div>
 
       <div class="card" style="margin-bottom:16px;">
-        <h2>Active Monitor Layout</h2>
+        <div class="header-row" style="margin-bottom:10px;">
+          <h2>Active Monitor Layout</h2>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="badge badge-ok" id="rollback-guard-badge">Safe Rollback Guard · Ready</span>
+          </div>
+        </div>
         <div class="monitor-canvas" id="monitor-canvas"></div>
       </div>
 
       <div class="card">
         <h2>HiDPI Virtual Extended Display Profile</h2>
+        <div class="field">
+          <label>1-Click Virtual Display Presets</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;" id="vd-preset-buttons">
+            <button class="btn btn-secondary" data-preset="1080p" onclick="applyVirtualDisplayPreset('1080p')">1080p (1920×1080)</button>
+            <button class="btn btn-secondary" data-preset="2K" onclick="applyVirtualDisplayPreset('2K')">2K (2560×1440)</button>
+            <button class="btn btn-secondary" data-preset="4K" onclick="applyVirtualDisplayPreset('4K')">4K (3840×2160)</button>
+            <button class="btn btn-secondary" data-preset="portrait-tablet" onclick="applyVirtualDisplayPreset('portrait-tablet')">Portrait Tablet (1600×2560)</button>
+          </div>
+        </div>
         <div class="grid grid-3">
           <div class="field">
             <label for="vd-res">Resolution</label>
             <select id="vd-res">
-              <option value="1920x1080">1920 × 1080 (Full HD · Free+)</option>
+              <option value="1920x1080">1920 × 1080 (1080p · Free+)</option>
               <option value="2560x1440">2560 × 1440 (2K QHD · Pro+)</option>
               <option value="3840x2160">3840 × 2160 (4K UHD · Premium+)</option>
+              <option value="1600x2560">1600 × 2560 (Portrait Tablet · Premium+)</option>
             </select>
           </div>
           <div class="field">
@@ -563,7 +583,7 @@
         <div class="card">
           <h2>Host Behavior &amp; Security</h2>
           <div class="row">
-            <div><strong>Launch on Windows Sign-In</strong><div class="brand-sub">Start StageDesk host daemon automatically</div></div>
+            <div><strong>Launch on Windows Sign-In</strong><div class="brand-sub">Start TetherPane host daemon automatically</div></div>
             <input type="checkbox" id="set-autostart" style="width:auto;" />
           </div>
           <div class="row">
@@ -718,6 +738,13 @@
       const caps = inv.max_tier_caps;
       document.getElementById('vdd-tier-cap').textContent = `Cap: ${caps.max_res_w}×${caps.max_res_h} @ ${caps.max_fps}fps (${caps.tier})`;
       document.getElementById('vdd-note-banner').textContent = inv.vdd_driver_note;
+      const guardBadge = document.getElementById('rollback-guard-badge');
+      if (guardBadge) {
+        const count = inv.topology_rollbacks || 0;
+        guardBadge.textContent = inv.rollback_guard_armed
+          ? `Safe Rollback Guard · Armed (${count} restored)`
+          : `Safe Rollback Guard · Ready (${count} restored)`;
+      }
       const canvas = document.getElementById('monitor-canvas');
       canvas.innerHTML = (inv.displays || []).map(d => `
         <div class="monitor-tile ${d.active ? 'active' : ''} ${d.is_virtual ? 'virtual' : ''}" onclick="switchMonitor('${d.id}')">
@@ -807,6 +834,18 @@
           body: JSON.stringify({ enabled, width: w, height: h, refresh_hz: hz, dpi_scale: dpi }),
         });
         toast(enabled ? 'Virtual Extended Display enabled.' : 'Virtual Extended Display disabled.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function applyVirtualDisplayPreset(presetId) {
+      try {
+        const res = await api('/local/v1/displays/virtual', {
+          method: 'POST',
+          body: JSON.stringify({ enabled: true, preset: presetId }),
+        });
+        const p = res.profile;
+        toast(`Preset ${presetId} active (${p.width}×${p.height} @ ${p.refresh_hz}Hz, ${p.dpi_scale}% DPI).`);
         refreshAll();
       } catch (e) { toast(e.message); }
     }

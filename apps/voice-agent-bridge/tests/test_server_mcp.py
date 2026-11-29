@@ -1,5 +1,5 @@
 """End-to-end tests for the live loopback HTTP server (/health, /local/v1/*, S17-S20 UI),
-HTTP MCP endpoint, and live subprocess MCP stdio (``python -m stagedesk_bridge --mcp``).
+HTTP MCP endpoint, and live subprocess MCP stdio (``python -m tetherpane_bridge --mcp``).
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from stagedesk_bridge.server import create_server
-from stagedesk_bridge.stt import build_pcm_wav
+from tetherpane_bridge.server import create_server
+from tetherpane_bridge.stt import build_pcm_wav
 
 EXPECTED_13_TOOLS = [
     "bridge_speak",
@@ -82,7 +82,7 @@ class TestLoopbackServerAndStdioMCP(unittest.TestCase):
         self.assertEqual(health["tools"], 13)
         self.assertEqual(health["voices"], 56)
 
-        # Clean-room UI screens S17-S20: verify custom properties and zero raw hex codes
+        # Keep palette values in the token declarations.
         raw_hex_re = re.compile(r"#[0-9a-fA-F]{3,8}\b")
         for route, marker in (
             ("/voice", "S17"),
@@ -94,9 +94,11 @@ class TestLoopbackServerAndStdioMCP(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertIn("text/html", ctype)
             self.assertIn(marker, html_doc)
-            self.assertIn("StageDesk", html_doc)
+            self.assertIn("TetherPane", html_doc)
             self.assertIn("var(--sd-", html_doc)
-            self.assertIsNone(raw_hex_re.search(html_doc), f"Found raw hex color in {route}")
+            self.assertIn("--sd-accent: #0f766e;", html_doc)
+            components = re.sub(r":root\s*\{[^}]+\}", "", html_doc)
+            self.assertIsNone(raw_hex_re.search(components), f"Found raw hex color in {route} components")
 
         # Voice catalog, transcribe, speak (with redaction), stop, clone
         st, _, cat_body = self._get("/local/v1/voice/catalog")
@@ -115,6 +117,17 @@ class TestLoopbackServerAndStdioMCP(unittest.TestCase):
         )
         self.assertEqual(st, 200)
         self.assertNotIn("Hidden999", sp["redacted_text"])
+        self.assertEqual(sp["transcript"]["text"], sp["redacted_text"])
+        _, _, voice_html = self._get("/voice")
+        self.assertIn(
+            '<details class="sd-card sd-transcript" open><summary>Spoken transcript</summary>'
+            '<p data-transcript-text>Use [redacted] to proceed</p>',
+            voice_html,
+        )
+        self.assertNotIn("Hidden999", voice_html)
+        self.assertIn('action="/local/v1/voice/speak"', voice_html)
+        self.assertIn("result.transcript.text", voice_html)
+        self.assertIn("data-copy-transcript", voice_html)
 
         st, stopped = self._post_json("/local/v1/voice/stop", {})
         self.assertEqual(st, 200)
@@ -138,6 +151,23 @@ class TestLoopbackServerAndStdioMCP(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(msg_res["user_msg"]["role"], "user")
         self.assertEqual(msg_res["assistant_msg"]["role"], "assistant")
+        self.assertEqual(msg_res["transcript"]["text"], msg_res["assistant_msg"]["content"])
+
+    def test_chat_transcript_persists_and_escapes_displayed_text(self) -> None:
+        conv_id = self.server.context.conversations.create("On-call notes")["id"]
+        text = 'Check <script>alert(1)</script> & restart.\nThen verify status.'
+        self.server.context.conversations.add_message(conv_id, role="assistant", content=text)
+        status, _, page = self._get("/chat")
+        self.assertEqual(status, 200)
+        self.assertIn(
+            '<details class="sd-card sd-transcript" open><summary>Chat response transcript</summary>'
+            '<p data-transcript-text>Check &lt;script&gt;alert(1)&lt;/script&gt; &amp; restart.\n'
+            'Then verify status.</p>',
+            page,
+        )
+        self.assertIn("Copy text", page)
+
+    def test_http_media_playbooks_ide_and_workflows(self) -> None:
 
         # Chunked media upload + tier gate
         raw_bytes = b"chunked-media-payload-0123456789"
@@ -174,8 +204,8 @@ class TestLoopbackServerAndStdioMCP(unittest.TestCase):
             "/local/v1/playbooks/contribute",
             {
                 "kind": "web",
-                "target": "demo.stagedesk.local",
-                "anchors": {"owner": "admin@stagedesk.local", "evil": "javascript:void(0)"},
+                "target": "demo.tetherpane.local",
+                "anchors": {"owner": "admin@tetherpane.local", "evil": "javascript:void(0)"},
             },
         )
         self.assertEqual(st, 200)
@@ -248,7 +278,7 @@ class TestLoopbackServerAndStdioMCP(unittest.TestCase):
         stdin_payload = "\n".join(json.dumps(r) for r in requests) + "\n"
 
         proc = subprocess.run(
-            [sys.executable, "-m", "stagedesk_bridge", "--mcp", "--data-dir", str(self.tmp_dir / "mcp_stdio")],
+            [sys.executable, "-m", "tetherpane_bridge", "--mcp", "--data-dir", str(self.tmp_dir / "mcp_stdio")],
             input=stdin_payload,
             capture_output=True,
             text=True,
@@ -263,7 +293,7 @@ class TestLoopbackServerAndStdioMCP(unittest.TestCase):
 
         r_init, r_list, r_speak, r_status = [json.loads(line) for line in lines]
         self.assertEqual(r_init["id"], 1)
-        self.assertEqual(r_init["result"]["serverInfo"]["name"], "stagedesk-bridge")
+        self.assertEqual(r_init["result"]["serverInfo"]["name"], "tetherpane-bridge")
 
         self.assertEqual(r_list["id"], 2)
         names = [t["name"] for t in r_list["result"]["tools"]]
@@ -283,16 +313,16 @@ class TestLoopbackServerAndStdioMCP(unittest.TestCase):
     def test_all_13_mcp_tools_callable_via_http(self) -> None:
         ide_root = self.tmp_dir / "mcp_ide_root"
         ide_root.mkdir()
-        sample_b64 = base64.b64encode(b"StageDesk MCP attachment").decode("ascii")
+        sample_b64 = base64.b64encode(b"TetherPane MCP attachment").decode("ascii")
 
         calls: list[tuple[str, dict[str, Any]]] = [
-            ("bridge_speak", {"text": "StageDesk check password=Secret42", "lang": "en"}),
+            ("bridge_speak", {"text": "TetherPane check password=Secret42", "lang": "en"}),
             ("bridge_stop_speaking", {}),
             ("bridge_get_status", {}),
             ("bridge_capture_screen", {"hwnd": 2002}),
             ("bridge_get_interaction_playbook", {"task_hint": "notepad"}),
             ("bridge_list_playbooks", {"kind": "web"}),
-            ("bridge_get_web_playbook", {"domain_or_url": "docs.stagedesk.local"}),
+            ("bridge_get_web_playbook", {"domain_or_url": "docs.tetherpane.local"}),
             ("bridge_get_app_playbook", {"app_name": "notepad"}),
             (
                 "bridge_contribute_playbook",

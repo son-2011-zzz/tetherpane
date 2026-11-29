@@ -1,4 +1,4 @@
-use stagedesk_protocol::{DisplayDescriptor, InputEvent, MouseButton, TouchDragPhase};
+use tetherpane_protocol::{DisplayDescriptor, InputEvent, MouseButton, TouchDragPhase};
 use std::sync::Mutex;
 
 use crate::displays::map_normalized_to_virtual_desktop;

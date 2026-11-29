@@ -3,11 +3,11 @@ use ed25519_dalek::SigningKey;
 use futures_util::{SinkExt, StreamExt};
 use rand::rngs::OsRng;
 use serde_json::Value;
-use stagedesk_protocol::{
+use tetherpane_protocol::{
     frame_flags, sign_hmac_sha256, BinaryFrame, EphemeralKeyPair, FrameType, RelayClaims,
     RelayRole, SignedRelayTicket, Tier,
 };
-use stagedesk_relay::{build_router, RelayConfig, RelayState};
+use tetherpane_relay::{build_router, RelayConfig, RelayState};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_tungstenite::{

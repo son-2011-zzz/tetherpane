@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from stagedesk_bridge.brain import BrainConfigError, DualBrainRouter
-from stagedesk_bridge.ide_linker import IDE_TARGETS, MCP_SERVER_KEY, detect_ides, link_ides
-from stagedesk_bridge.workflow_graph import WorkflowEngine, WorkflowError
+from tetherpane_bridge.brain import BrainConfigError, DualBrainRouter
+from tetherpane_bridge.ide_linker import IDE_TARGETS, MCP_SERVER_KEY, detect_ides, link_ides
+from tetherpane_bridge.workflow_graph import WorkflowEngine, WorkflowError
 
 
 class TestBrainIdeAndWorkflows(unittest.TestCase):
@@ -92,7 +92,7 @@ class TestBrainIdeAndWorkflows(unittest.TestCase):
             self.assertFalse(res["dry_run"])
             self.assertEqual(res["linked_count"], 7)
 
-            # Verify existing keys preserved and stagedesk_bridge added
+            # Verify existing keys preserved and tetherpane_bridge added
             merged_cursor = json.loads(cursor_cfg.read_text(encoding="utf-8"))
             self.assertIn("other_tool", merged_cursor["mcpServers"])
             self.assertIn(MCP_SERVER_KEY, merged_cursor["mcpServers"])

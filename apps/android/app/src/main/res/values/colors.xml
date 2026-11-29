@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="stagedesk_bg">#0F172A</color>
-    <color name="stagedesk_surface">#1E293B</color>
-    <color name="stagedesk_primary">#38BDF8</color>
-    <color name="stagedesk_secondary">#14B8A6</color>
-    <color name="stagedesk_accent">#818CF8</color>
-    <color name="stagedesk_text_primary">#F8FAFC</color>
+    <color name="tetherpane_bg">#F8FAF9</color>
+    <color name="tetherpane_surface">#EFF4F1</color>
+    <color name="tetherpane_primary">#0F766E</color>
+    <color name="tetherpane_secondary">#397155</color>
+    <color name="tetherpane_accent">#5E597C</color>
+    <color name="tetherpane_text_primary">#0F1F18</color>
 </resources>

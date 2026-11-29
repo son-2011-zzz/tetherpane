@@ -4,15 +4,15 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use stagedesk_protocol::{
-    DisplayDescriptor, EntitlementClaims, EphemeralKeyPair, PeerTicketClaims,
-    SignedEntitlementTicket, SignedPeerTicket, Tier, TierCapabilities,
-};
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::sync::{
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex, RwLock,
+};
+use tetherpane_protocol::{
+    DisplayDescriptor, EntitlementClaims, EphemeralKeyPair, PeerTicketClaims,
+    SignedEntitlementTicket, SignedPeerTicket, Tier, TierCapabilities,
 };
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -21,14 +21,14 @@ use crate::{
     capture::CaptureMode,
     displays::{
         compute_virtual_display_origin, detect_vdd_readiness, enumerate_physical_monitors,
-        VirtualDisplayProfile,
+        DisplayTopologySnapshot, VirtualDisplayProfile, VirtualDisplayRequest,
     },
     input::InputInjector,
     kvm::KvmManager,
     privacy::PrivacyCurtainController,
 };
 
-/// Configuration for running the StageDesk Windows Host daemon.
+/// Configuration for running the TetherPane Windows Host daemon.
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub host_name: String,
@@ -45,7 +45,7 @@ impl Default for HostConfig {
     fn default() -> Self {
         let host_name = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "StageDesk-WinHost".to_string());
+            .unwrap_or_else(|_| "TetherPane-WinHost".to_string());
         Self {
             host_name,
             bind_addr: "127.0.0.1:19420".to_string(),
@@ -131,13 +131,95 @@ impl Default for HostSettings {
             default_privacy_blanking: false,
             device_lock_default: false,
             account_email: None,
-            relay_url: "wss://relay.stagedesk.local/relay/v1/tunnel".to_string(),
+            relay_url: "wss://relay.tetherpane.local/relay/v1/tunnel".to_string(),
             transport_mode: "lan".to_string(),
         }
     }
 }
 
-/// Shared runtime state for the StageDesk Windows Host daemon.
+/// Keep the first viewer's layout until the last stream exits, including
+/// an error, cancelled task, or panic unwind.
+pub(crate) struct DisplayTopologyGuard {
+    state: Arc<HostState>,
+    session_id: String,
+    audio_stop: Arc<AtomicBool>,
+}
+
+struct SessionTopology {
+    host: DisplayTopologySnapshot,
+    #[cfg(windows)]
+    native: Option<crate::displays::NativeDisplayTopology>,
+}
+
+impl DisplayTopologyGuard {
+    pub(crate) fn register(
+        state: Arc<HostState>,
+        handle: ActiveSessionHandle,
+        audio_stop: Arc<AtomicBool>,
+    ) -> Self {
+        let session_id = handle.summary.session_id.clone();
+        {
+            let mut sessions = state
+                .active_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut baseline = state
+                .topology_snapshot
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            baseline.get_or_insert_with(|| SessionTopology {
+                host: state.snapshot_display_topology(format!("session:{session_id}")),
+                #[cfg(windows)]
+                native: match state.capture_mode {
+                    CaptureMode::SyntheticOnly => None,
+                    CaptureMode::LiveDxgiWithFallback => {
+                        match crate::displays::NativeDisplayTopology::capture() {
+                            Ok(topology) => Some(topology),
+                            Err(error) => {
+                                tracing::warn!(
+                                    ?error,
+                                    "Could not snapshot Windows display topology"
+                                );
+                                None
+                            }
+                        }
+                    }
+                },
+            });
+            sessions.insert(session_id.clone(), handle);
+        }
+        Self {
+            state,
+            session_id,
+            audio_stop,
+        }
+    }
+}
+
+impl Drop for DisplayTopologyGuard {
+    fn drop(&mut self) {
+        self.audio_stop.store(true, Ordering::Relaxed);
+        let mut sessions = self
+            .state
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sessions.remove(&self.session_id);
+        if sessions.is_empty() {
+            let mut baseline = self
+                .state
+                .topology_snapshot
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(snapshot) = baseline.take() {
+                self.state.restore_session_topology(&snapshot);
+            }
+            self.state.current_fps.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Shared runtime state for the TetherPane Windows Host daemon.
 pub struct HostState {
     pub host_id: String,
     pub host_name: String,
@@ -158,6 +240,8 @@ pub struct HostState {
     pub virtual_display: RwLock<Option<VirtualDisplayProfile>>,
     pub active_display_id: RwLock<String>,
     pub active_output_index: Arc<AtomicUsize>,
+    topology_snapshot: RwLock<Option<SessionTopology>>,
+    pub topology_rollbacks_count: AtomicU64,
 
     pub privacy: PrivacyCurtainController,
     pub input: InputInjector,
@@ -213,6 +297,8 @@ impl HostState {
             virtual_display: RwLock::new(None),
             active_display_id: RwLock::new(active_display_id),
             active_output_index: Arc::new(AtomicUsize::new(0)),
+            topology_snapshot: RwLock::new(None),
+            topology_rollbacks_count: AtomicU64::new(0),
             privacy: PrivacyCurtainController::new(config.privacy_software_only),
             input: InputInjector::new(config.input_dry_run),
             kvm: RwLock::new(KvmManager::new(host_id)),
@@ -249,8 +335,7 @@ impl HostState {
 
     /// Install and cache an offline-grace Ed25519-signed `EntitlementTicket`.
     pub fn apply_entitlement_token(&self, token: &str) -> Result<EntitlementClaims, String> {
-        let signed =
-            SignedEntitlementTicket::decode_compact(token).map_err(|e| e.to_string())?;
+        let signed = SignedEntitlementTicket::decode_compact(token).map_err(|e| e.to_string())?;
         let claims = signed
             .verify(
                 &self.entitlement_verifying_key,
@@ -292,7 +377,11 @@ impl HostState {
     }
 
     /// Sign a local `X-Peer-Ticket` bound to `device_id` and `public_key_fp`.
-    pub fn issue_peer_ticket(&self, device_id: &str, public_key_fp: &str) -> Result<String, String> {
+    pub fn issue_peer_ticket(
+        &self,
+        device_id: &str,
+        public_key_fp: &str,
+    ) -> Result<String, String> {
         let now = Utc::now().timestamp();
         let claims = PeerTicketClaims {
             host_id: self.host_id.clone(),
@@ -341,28 +430,28 @@ impl HostState {
         }
 
         let mut terminated = 0usize;
-        let mut sessions = self.active_sessions.lock().unwrap();
-        sessions.retain(|_, handle| {
-            if handle.summary.device_id == device_id {
-                let _ = handle.kill_tx.send(true);
+        let sessions = self.active_sessions.lock().unwrap();
+        for handle in sessions
+            .values()
+            .filter(|handle| handle.summary.device_id == device_id)
+        {
+            if handle.kill_tx.send_if_modified(|killed| {
+                let was_alive = !*killed;
+                *killed = true;
+                was_alive
+            }) {
                 terminated += 1;
-                false
-            } else {
-                true
             }
-        });
+        }
         Ok(terminated)
     }
 
-    /// Terminate a specific active session by `session_id`.
+    /// Signal a stream to close. Its guard removes it after stream cleanup.
     pub fn disconnect_session(&self, session_id: &str) -> bool {
-        let mut sessions = self.active_sessions.lock().unwrap();
-        if let Some(handle) = sessions.remove(session_id) {
-            let _ = handle.kill_tx.send(true);
-            true
-        } else {
-            false
-        }
+        let sessions = self.active_sessions.lock().unwrap();
+        sessions
+            .get(session_id)
+            .is_some_and(|handle| handle.kill_tx.send(true).is_ok())
     }
 
     /// Return combined list of physical monitors and active virtual extended display.
@@ -393,6 +482,10 @@ impl HostState {
     }
 
     pub fn switch_active_display(&self, display_id: &str) -> Result<DisplayDescriptor, String> {
+        let _topology = self
+            .topology_snapshot
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         let list = self.all_displays();
         let Some((idx, disp)) = list.iter().enumerate().find(|(_, d)| d.id == display_id) else {
             return Err(format!("display {display_id} not found"));
@@ -404,6 +497,120 @@ impl HostState {
         Ok(updated)
     }
 
+    fn snapshot_display_topology(&self, reason: impl Into<String>) -> DisplayTopologySnapshot {
+        let physical = self
+            .physical_displays
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let virtual_disp = self
+            .virtual_display
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let active_id = self
+            .active_display_id
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let output_idx = self.active_output_index.load(Ordering::Relaxed);
+        DisplayTopologySnapshot::capture(physical, virtual_disp, active_id, output_idx, reason)
+    }
+
+    pub(crate) fn rollback_guard_armed(&self) -> bool {
+        self.topology_snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    fn restore_session_topology(&self, snapshot: &SessionTopology) {
+        let host_changed = self.restore_display_topology_snapshot(&snapshot.host);
+        #[cfg(windows)]
+        let native_changed =
+            snapshot
+                .native
+                .as_ref()
+                .is_some_and(|native| match native.restore_if_changed() {
+                    Ok(changed) => changed,
+                    Err(error) => {
+                        tracing::warn!(?error, "Windows display topology rollback failed");
+                        false
+                    }
+                });
+        #[cfg(not(windows))]
+        let native_changed = false;
+        if host_changed || native_changed {
+            self.topology_rollbacks_count
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Restore the host's physical & virtual display topology from a specific snapshot.
+    /// Poison-safe so it can always execute cleanly during panic unwinding in `Drop`.
+    fn restore_display_topology_snapshot(&self, snapshot: &DisplayTopologySnapshot) -> bool {
+        let mut physical_guard = self
+            .physical_displays
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut virtual_guard = self
+            .virtual_display
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut active_guard = self
+            .active_display_id
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let changed = *physical_guard != snapshot.physical_displays
+            || *virtual_guard != snapshot.virtual_display
+            || *active_guard != snapshot.active_display_id
+            || self.active_output_index.load(Ordering::Relaxed) != snapshot.active_output_index;
+
+        *physical_guard = snapshot.physical_displays.clone();
+        *virtual_guard = snapshot.virtual_display.clone();
+
+        // Ensure restored active display actually exists (fallback to primary physical monitor).
+        let restored_active = if physical_guard
+            .iter()
+            .any(|d| d.id == snapshot.active_display_id)
+            || virtual_guard
+                .as_ref()
+                .map(|v| v.enabled && v.id == snapshot.active_display_id)
+                .unwrap_or(false)
+        {
+            snapshot.active_display_id.clone()
+        } else {
+            physical_guard
+                .iter()
+                .find(|d| d.is_primary)
+                .or_else(|| physical_guard.first())
+                .map(|d| d.id.clone())
+                .unwrap_or_else(|| "disp-0".to_string())
+        };
+        *active_guard = restored_active;
+        self.active_output_index
+            .store(snapshot.active_output_index, Ordering::Relaxed);
+
+        changed
+    }
+
+    pub fn configure_virtual_display_request(
+        &self,
+        req: &VirtualDisplayRequest,
+    ) -> Result<(VirtualDisplayProfile, bool), (u16, String)> {
+        let resolved = req.resolve().map_err(|msg| (400u16, msg))?;
+        self.configure_virtual_display_with_preset(
+            req.enabled,
+            resolved.width,
+            resolved.height,
+            resolved.refresh_hz,
+            resolved.dpi_scale,
+            resolved.label,
+            resolved.preset,
+        )
+    }
+
     pub fn configure_virtual_display(
         &self,
         enabled: bool,
@@ -413,9 +620,31 @@ impl HostState {
         dpi_scale: u32,
         label: Option<String>,
     ) -> Result<(VirtualDisplayProfile, bool), (u16, String)> {
+        self.configure_virtual_display_with_preset(
+            enabled, width, height, refresh_hz, dpi_scale, label, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn configure_virtual_display_with_preset(
+        &self,
+        enabled: bool,
+        width: u32,
+        height: u32,
+        refresh_hz: u32,
+        dpi_scale: u32,
+        label: Option<String>,
+        preset: Option<String>,
+    ) -> Result<(VirtualDisplayProfile, bool), (u16, String)> {
         let caps = self.tier_caps();
         if enabled {
-            if width > caps.max_res_w || height > caps.max_res_h {
+            // Orientation-aware resolution cap check so portrait presets (e.g. 1600x2560)
+            // are compared fairly against the tier's long & short axis ceiling.
+            let req_long = width.max(height);
+            let req_short = width.min(height);
+            let cap_long = caps.max_res_w.max(caps.max_res_h);
+            let cap_short = caps.max_res_w.min(caps.max_res_h);
+            if req_long > cap_long || req_short > cap_short {
                 return Err((
                     403,
                     format!(
@@ -441,11 +670,16 @@ impl HostState {
             }
         }
 
+        let _topology = self
+            .topology_snapshot
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         let physical = self.physical_displays.read().unwrap().clone();
         let (vx, vy) = compute_virtual_display_origin(&physical);
         let profile = VirtualDisplayProfile {
             id: "vdd-1".to_string(),
-            label: label.unwrap_or_else(|| "StageDesk Virtual Extended Display".to_string()),
+            label: label.unwrap_or_else(|| "TetherPane Virtual Extended Display".to_string()),
+            preset,
             width: width.clamp(800, 7680),
             height: height.clamp(600, 4320),
             refresh_hz: refresh_hz.clamp(30, 120),
@@ -476,7 +710,7 @@ pub fn fingerprint_pubkey(pubkey: &str) -> String {
 
 fn compute_hardware_fingerprint(host_name: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"stagedesk-hwfp-v1:");
+    hasher.update(b"tetherpane-hwfp-v1:");
     hasher.update(host_name.as_bytes());
     hasher.update(std::env::consts::OS.as_bytes());
     hasher.update(std::env::consts::ARCH.as_bytes());
@@ -503,4 +737,204 @@ fn detect_lan_addrs(bind_addr: &str) -> Vec<String> {
         out.push(format!("127.0.0.1:{port}"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state_with_tier(tier: Tier) -> Arc<HostState> {
+        let state = HostState::new(HostConfig {
+            host_name: "TetherPane-UnitTestHost".into(),
+            bind_addr: "127.0.0.1:0".into(),
+            capture_mode: CaptureMode::SyntheticOnly,
+            input_dry_run: true,
+            privacy_software_only: true,
+            audio_synthetic_only: true,
+            entitlement_verifying_key: None,
+        });
+        let now = Utc::now().timestamp();
+        let ent = EntitlementClaims::for_tier(
+            "unit-tkt",
+            "unit-user",
+            &state.host_id,
+            &state.hardware_fp_hash,
+            tier,
+            now - 10,
+            now + 3600,
+        );
+        *state.entitlement.write().unwrap() = ent;
+        state
+    }
+
+    fn register_test_stream(state: &Arc<HostState>, session_id: &str) -> DisplayTopologyGuard {
+        let (kill_tx, _) = watch::channel(false);
+        DisplayTopologyGuard::register(
+            state.clone(),
+            ActiveSessionHandle {
+                summary: ActiveSessionSummary {
+                    session_id: session_id.into(),
+                    device_id: "test-device".into(),
+                    device_name: "Test Device".into(),
+                    transport: "lan".into(),
+                    codec: "mjpeg".into(),
+                    width: 1920,
+                    height: 1080,
+                    fps: 30,
+                    started_at: Utc::now(),
+                },
+                kill_tx,
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    #[test]
+    fn display_topology_guard_rolls_back_on_disconnect_and_panic() {
+        let state = test_state_with_tier(Tier::Ultra);
+        let initial_active = state.active_display_id.read().unwrap().clone();
+        assert!(state.virtual_display.read().unwrap().is_none());
+
+        // 1. Simulate client session enabling a virtual display + switching monitor, then disconnecting.
+        {
+            let _guard = register_test_stream(&state, "unit_disconnect");
+            let req = VirtualDisplayRequest {
+                enabled: true,
+                preset: Some("2K".into()),
+                width: None,
+                height: None,
+                refresh_hz: None,
+                dpi_scale: None,
+                label: None,
+            };
+            let (profile, _) = state.configure_virtual_display_request(&req).unwrap();
+            assert!(profile.enabled);
+            assert_eq!((profile.width, profile.height), (2560, 1440));
+            state.switch_active_display("vdd-1").unwrap();
+            assert_eq!(*state.active_display_id.read().unwrap(), "vdd-1");
+        } // guard drops here -> simulates disconnect / stream error exit
+
+        assert!(
+            state.virtual_display.read().unwrap().is_none(),
+            "virtual display must roll back cleanly on disconnect"
+        );
+        assert_eq!(
+            *state.active_display_id.read().unwrap(),
+            initial_active,
+            "active display must return to primary physical monitor"
+        );
+        assert_eq!(state.topology_rollbacks_count.load(Ordering::Relaxed), 1);
+
+        // 2. Simulate panic during stream session -> Drop unwind must still roll back topology!
+        let state_for_panic = state.clone();
+        let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = register_test_stream(&state_for_panic, "unit_panic");
+            let req = VirtualDisplayRequest {
+                enabled: true,
+                preset: Some("portrait-tablet".into()),
+                width: None,
+                height: None,
+                refresh_hz: None,
+                dpi_scale: None,
+                label: None,
+            };
+            state_for_panic
+                .configure_virtual_display_request(&req)
+                .unwrap();
+            state_for_panic.switch_active_display("vdd-1").unwrap();
+            panic!("simulated stream crash");
+        }));
+        assert!(unwind_res.is_err(), "panic must occur");
+        assert!(
+            state.virtual_display.read().unwrap().is_none(),
+            "virtual display must roll back cleanly on panic unwind"
+        );
+        assert_eq!(*state.active_display_id.read().unwrap(), initial_active);
+        assert_eq!(state.topology_rollbacks_count.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn last_stream_error_restores_the_first_streams_baseline() {
+        fn fail_stream(
+            state: &Arc<HostState>,
+            first: DisplayTopologyGuard,
+        ) -> Result<(), &'static str> {
+            let _second = register_test_stream(state, "second");
+            drop(first);
+            assert_eq!(state.active_sessions.lock().unwrap().len(), 1);
+            assert!(
+                state
+                    .virtual_display
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .enabled
+            );
+            assert_eq!(state.topology_rollbacks_count.load(Ordering::Relaxed), 0);
+            Err("stream write failed")
+        }
+
+        let state = test_state_with_tier(Tier::Ultra);
+        let first = register_test_stream(&state, "first");
+        state
+            .configure_virtual_display(true, 1920, 1080, 30, 125, None)
+            .unwrap();
+        assert_eq!(fail_stream(&state, first), Err("stream write failed"));
+        assert!(state.active_sessions.lock().unwrap().is_empty());
+        assert!(state.virtual_display.read().unwrap().is_none());
+        assert_eq!(state.topology_rollbacks_count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn virtual_display_presets_cover_1080p_2k_4k_and_portrait_tablet() {
+        let ultra = test_state_with_tier(Tier::Ultra);
+        let cases = [
+            ("1080p", 1920u32, 1080u32, 125u32),
+            ("2K", 2560, 1440, 150),
+            ("4K", 3840, 2160, 200),
+            ("portrait-tablet", 1600, 2560, 200),
+        ];
+
+        for (preset, exp_w, exp_h, exp_dpi) in cases {
+            let req = VirtualDisplayRequest {
+                enabled: true,
+                preset: Some(preset.to_string()),
+                width: None,
+                height: None,
+                refresh_hz: None,
+                dpi_scale: None,
+                label: None,
+            };
+            let (profile, _) = ultra.configure_virtual_display_request(&req).expect(preset);
+            assert!(profile.enabled);
+            assert_eq!(profile.preset.as_deref(), Some(preset));
+            assert_eq!((profile.width, profile.height), (exp_w, exp_h));
+            assert_eq!(profile.dpi_scale, exp_dpi);
+        }
+
+        // Free tier allows 1080p preset (30Hz) and gates 4K / portrait-tablet with 403.
+        let free = test_state_with_tier(Tier::Free);
+        let ok_1080 = free.configure_virtual_display_request(&VirtualDisplayRequest {
+            enabled: true,
+            preset: Some("1080p".into()),
+            width: None,
+            height: None,
+            refresh_hz: None,
+            dpi_scale: None,
+            label: None,
+        });
+        assert!(ok_1080.is_ok());
+
+        let gated_portrait = free.configure_virtual_display_request(&VirtualDisplayRequest {
+            enabled: true,
+            preset: Some("portrait-tablet".into()),
+            width: None,
+            height: None,
+            refresh_hz: None,
+            dpi_scale: None,
+            label: None,
+        });
+        assert_eq!(gated_portrait.unwrap_err().0, 403);
+    }
 }

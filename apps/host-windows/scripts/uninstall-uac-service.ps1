@@ -1,10 +1,10 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Removes the opt-in StageDesk Windows UAC & Lock-Screen System Service.
+    Removes the opt-in TetherPane Windows UAC & Lock-Screen System Service.
 #>
 param(
-    [string]$ServiceName = "StageDeskHostService"
+    [string]$ServiceName = "TetherPaneHostService"
 )
 
 $ErrorActionPreference = "Stop"

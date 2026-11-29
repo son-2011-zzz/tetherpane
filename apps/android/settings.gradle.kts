@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "StageDeskAndroid"
+rootProject.name = "TetherPaneAndroid"
 include(":app")

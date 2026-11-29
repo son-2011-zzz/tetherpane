@@ -1,4 +1,4 @@
-name: Android Client CI & Debug APK
+name: TetherPane Android CI & Debug APK
 
 on:
   push:
@@ -22,6 +22,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate source layout and branding
+        run: python scripts/validate_structure.py
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -51,7 +54,7 @@ jobs:
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: stagedesk-android-debug-apk
+          name: tetherpane-android-debug-apk
           path: apps/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -59,6 +62,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: stagedesk-android-unit-test-reports
+          name: tetherpane-android-unit-test-reports
           path: apps/android/app/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore

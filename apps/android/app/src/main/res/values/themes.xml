@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.StageDesk" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">@color/stagedesk_bg</item>
-        <item name="android:navigationBarColor">@color/stagedesk_bg</item>
-        <item name="android:windowBackground">@color/stagedesk_bg</item>
+    <style name="Theme.TetherPane" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/tetherpane_primary</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@color/tetherpane_bg</item>
+        <item name="android:navigationBarColor">@color/tetherpane_bg</item>
+        <item name="android:windowBackground">@color/tetherpane_bg</item>
     </style>
 </resources>

@@ -14,7 +14,7 @@ use ed25519_dalek::VerifyingKey;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use stagedesk_protocol::{
+use tetherpane_protocol::{
     verify_hmac_sha256, ProtocolError, RelayClaims, RelayRole, SignedRelayTicket,
 };
 use std::collections::{HashMap, HashSet};
@@ -25,7 +25,7 @@ use std::sync::{
 use tokio::sync::{mpsc, watch};
 use tower_http::cors::{Any, CorsLayer};
 
-/// Configuration for the stateless StageDesk E2EE Cloud Relay server.
+/// Configuration for the stateless TetherPane E2EE Cloud Relay server.
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
     pub region: String,
@@ -111,7 +111,7 @@ async fn health_handler(State(state): State<Arc<RelayState>>) -> impl IntoRespon
     let revoked_devices = state.revoked_devices.read().unwrap().len();
     Json(json!({
         "status": "ok",
-        "service": "stagedesk-relay",
+        "service": "tetherpane-relay",
         "region": state.region,
         "active_sessions": active_sessions,
         "revoked_sessions": revoked_sessions,

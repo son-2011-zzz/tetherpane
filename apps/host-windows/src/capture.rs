@@ -1,5 +1,5 @@
 use image::{codecs::jpeg::JpegEncoder, ColorType, ImageEncoder};
-use stagedesk_protocol::{frame_flags, FrameType};
+use tetherpane_protocol::{frame_flags, FrameType};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
@@ -109,7 +109,7 @@ impl CaptureEngine {
             }
         }
 
-        // Synthetic procedural StageDesk frame encoded as real valid JPEG bytes.
+        // Synthetic procedural TetherPane frame encoded as real valid JPEG bytes.
         let w = target_w.clamp(320, 1280);
         let h = target_h.clamp(180, 720);
         let payload = generate_synthetic_jpeg(w, h, self.frame_counter);

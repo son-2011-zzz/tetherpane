@@ -17,7 +17,7 @@ use tower_http::cors::{Any, CorsLayer};
 
 use crate::state::HostState;
 
-/// Construct the complete Axum router for the StageDesk Windows Host daemon and embedded UI.
+/// Construct the complete Axum router for the TetherPane Windows Host daemon and embedded UI.
 pub fn build_router(state: Arc<HostState>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)

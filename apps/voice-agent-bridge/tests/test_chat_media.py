@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stagedesk_bridge.conversations import ConversationNotFoundError, ConversationStore
-from stagedesk_bridge.media_sync import ChunkedMediaManager, MediaIntegrityError
-from stagedesk_bridge.voice_cloning import PlanGatedError
+from tetherpane_bridge.conversations import ConversationNotFoundError, ConversationStore
+from tetherpane_bridge.media_sync import ChunkedMediaManager, MediaIntegrityError
+from tetherpane_bridge.voice_cloning import PlanGatedError
 
 
 class TestChatAndMediaSync(unittest.TestCase):
@@ -58,7 +58,7 @@ class TestChatAndMediaSync(unittest.TestCase):
             mgr = ChunkedMediaManager(Path(tmp))
 
             # 1. Valid multi-chunk upload with SHA-256 verification
-            payload = b"StageDesk-Video-Frame-" * 1500  # ~33 KB
+            payload = b"TetherPane-Video-Frame-" * 1500  # ~33 KB
             digest = hashlib.sha256(payload).hexdigest()
             chunk_size = 10_000
             init = mgr.init_upload(

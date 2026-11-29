@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stagedesk_bridge.playbooks import (
+from tetherpane_bridge.playbooks import (
     PlaybookRegistry,
     PlaybookVerificationError,
     ed25519_public_key_from_seed,
@@ -20,7 +20,7 @@ from stagedesk_bridge.playbooks import (
     sign_playbook_manifest,
     verify_playbook_manifest,
 )
-from stagedesk_bridge.uia_ghost import (
+from tetherpane_bridge.uia_ghost import (
     GhostAutomationController,
     MockBrowserBackend,
     MockDesktopBackend,
@@ -81,7 +81,7 @@ class TestPlaybooksAndGhostUIA(unittest.TestCase):
             reg = PlaybookRegistry(Path(tmp))
             # Starter verified playbooks exist and pass verification
             self.assertGreaterEqual(len(reg.list_playbooks()), 4)
-            self.assertIsNotNone(reg.get_web_playbook("https://docs.stagedesk.local/guide"))
+            self.assertIsNotNone(reg.get_web_playbook("https://docs.tetherpane.local/guide"))
             self.assertIsNotNone(reg.get_app_playbook("notepad"))
 
             with self.assertRaises(PlaybookVerificationError):
@@ -169,7 +169,7 @@ class TestPlaybooksAndGhostUIA(unittest.TestCase):
         self.assertTrue(len(shot["image_png_b64"]) > 20)
 
         # Browser tab lifecycle
-        opened = ctrl.browser_action("open_url", url="https://docs.stagedesk.local/")
+        opened = ctrl.browser_action("open_url", url="https://docs.tetherpane.local/")
         self.assertTrue(opened["ok"])
         tab_id = opened["tab"]["id"]
         tabs = ctrl.browser_action("list_tabs")["tabs"]

@@ -7,6 +7,6 @@
         </trust-anchors>
     </base-config>
     <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="true">stagedesk.app</domain>
+        <domain includeSubdomains="true">tetherpane.app</domain>
     </domain-config>
 </network-security-config>

@@ -1,4 +1,4 @@
-# StageDesk Clean-Room Android Client ProGuard / R8 Rules
+# TetherPane Clean-Room Android Client ProGuard / R8 Rules
 
 # Keep Kotlinx Serialization models
 -keepattributes *Annotation*, InnerClasses
@@ -9,11 +9,11 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class dev.stagedesk.client.core.**$$serializer { *; }
--keepclassmembers class dev.stagedesk.client.core.** {
+-keep,includedescriptorclasses class dev.tetherpane.client.core.**$$serializer { *; }
+-keepclassmembers class dev.tetherpane.client.core.** {
     *** Companion;
 }
--keepclasseswithmembers class dev.stagedesk.client.core.** {
+-keepclasseswithmembers class dev.tetherpane.client.core.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 
