@@ -48,7 +48,7 @@ export default function SignupPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: 'oauth',
-          email: 'alex@stagedesk.example',
+          email: 'alex@tetherpane.com',
           display_name: 'Alex Rivera',
           auth_provider: 'google',
         }),

@@ -36,7 +36,7 @@ export default function DesignSystemShowcasePage() {
           /replica-design · Clean-Room System
         </p>
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-text">
-          StageDesk Design System Primitives
+          TetherPane Design System Primitives
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-text-muted">
           All 12 primitives wired strictly to CSS custom properties from{' '}

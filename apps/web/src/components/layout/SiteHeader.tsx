@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Menu, MonitorSmartphone, X } from 'lucide-react';
+import { Menu, X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
 const navLinks = [
@@ -25,13 +25,15 @@ export function SiteHeader() {
           href="/"
           className="inline-flex items-center gap-2.5 text-base font-bold tracking-tight text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-sm"
         >
-          <span
-            className="flex h-8 w-8 items-center justify-center rounded-md bg-accent text-on-accent"
+          <img
+            src="/icon.svg"
+            alt=""
+            width={32}
+            height={32}
             aria-hidden="true"
-          >
-            <MonitorSmartphone className="h-4 w-4" />
-          </span>
-          <span>StageDesk</span>
+            className="h-8 w-8 rounded-md shadow-card"
+          />
+          <span>TetherPane</span>
         </Link>
 
         <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-1">
@@ -66,7 +68,7 @@ export function SiteHeader() {
             href="/signup"
             className="inline-flex h-9 items-center justify-center rounded-md bg-accent px-3.5 text-sm font-semibold text-on-accent hover:bg-accent-hover shadow-card transition-colors"
           >
-            Get started
+            Start Free on LAN
           </Link>
         </div>
 
@@ -112,7 +114,7 @@ export function SiteHeader() {
                 onClick={() => setMobileOpen(false)}
                 className="flex-1 rounded-md bg-accent py-2 text-center text-sm font-semibold text-on-accent"
               >
-                Get started
+                Start Free
               </Link>
             </div>
           </nav>

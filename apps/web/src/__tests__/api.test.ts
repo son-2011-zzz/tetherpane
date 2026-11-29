@@ -66,7 +66,7 @@ async function createAuthedUser(email: string, tier: SubscriptionTier) {
   return { userId, authHeaders: { authorization: `Bearer ${token}` } };
 }
 
-describe('StageDesk Control Plane API', () => {
+describe('TetherPane Control Plane API', () => {
   beforeEach(() => {
     getStore().resetForTests();
     clearRateLimitsForTests();
@@ -83,7 +83,7 @@ describe('StageDesk Control Plane API', () => {
 
     for (const { tier, cap } of cases) {
       it(`enforces ${cap}-PC limit on ${tier} tier`, async () => {
-        const { authHeaders } = await createAuthedUser(`cap-${tier}@stagedesk.example`, tier);
+        const { authHeaders } = await createAuthedUser(`cap-${tier}@tetherpane.com`, tier);
 
         for (let i = 1; i <= cap; i++) {
           const res = await registerHostPost(
@@ -142,7 +142,7 @@ describe('StageDesk Control Plane API', () => {
   describe('2. Device Lock enforcement & HTTP 403 revocation', () => {
     it('gates Device Lock to Premium+, enforces fingerprint match, and returns HTTP 403 after revocation', async () => {
       // Pro user cannot enable Device Lock
-      const pro = await createAuthedUser('pro-lock@stagedesk.example', 'pro');
+      const pro = await createAuthedUser('pro-lock@tetherpane.com', 'pro');
       const proDevRes = await registerDevicePost(
         makeJsonReq(
           'http://localhost/api/v1/devices/register',
@@ -169,7 +169,7 @@ describe('StageDesk Control Plane API', () => {
       expect(blockedLock.status).toBe(403);
 
       // Premium user can enable Device Lock and enforce fingerprint checks
-      const prem = await createAuthedUser('prem-lock@stagedesk.example', 'premium');
+      const prem = await createAuthedUser('prem-lock@tetherpane.com', 'premium');
       const hostRes = await registerHostPost(
         makeJsonReq(
           'http://localhost/api/v1/hosts/register',
@@ -295,7 +295,7 @@ describe('StageDesk Control Plane API', () => {
 
   describe('3. Ed25519 EntitlementTicket & RelayTicket signing + verification', () => {
     it('signs and verifies offline-grace EntitlementTicket and X-Relay-Ticket and rejects tampering', async () => {
-      const { authHeaders } = await createAuthedUser('crypto-ultra@stagedesk.example', 'ultra');
+      const { authHeaders } = await createAuthedUser('crypto-ultra@tetherpane.com', 'ultra');
 
       const hostRes = await registerHostPost(
         makeJsonReq(
@@ -391,12 +391,12 @@ describe('StageDesk Control Plane API', () => {
 
   describe('4. Stripe webhook signature verification & idempotency deduplication', () => {
     it('rejects invalid Stripe-Signature and deduplicates identical Stripe event IDs', async () => {
-      const secret = 'whsec_test_stagedesk_secret';
+      const secret = 'whsec_test_tetherpane_secret';
       process.env.STRIPE_WEBHOOK_SECRET = secret;
-      const { userId, authHeaders } = await createAuthedUser('stripe-qa@stagedesk.example', 'free');
+      const { userId, authHeaders } = await createAuthedUser('stripe-qa@tetherpane.com', 'free');
 
       const eventPayload = JSON.stringify({
-        id: 'evt_stagedesk_idemp_001',
+        id: 'evt_tetherpane_idemp_001',
         type: 'checkout.session.completed',
         data: {
           object: {
@@ -470,7 +470,7 @@ describe('StageDesk Control Plane API', () => {
 
   describe('5. GDPR account deletion cascade', () => {
     it('cascades deletion across hosts, devices, and relay sessions and kills active tunnels', async () => {
-      const email = 'gdpr-erase@stagedesk.example';
+      const email = 'gdpr-erase@tetherpane.com';
       const { userId, authHeaders } = await createAuthedUser(email, 'pro');
 
       const host = (
@@ -524,7 +524,7 @@ describe('StageDesk Control Plane API', () => {
         makeJsonReq(
           'http://localhost/api/v1/account/delete',
           'POST',
-          { confirm_email: 'other@stagedesk.example' },
+          { confirm_email: 'other@tetherpane.com' },
           authHeaders,
         ),
       );

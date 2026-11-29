@@ -1,11 +1,15 @@
 /**
- * Clean-room shared StageDesk Wire Protocol codec (Browser & Node.js compatible).
+ * Clean-room shared TetherPane Wire Protocol codec (Browser & Node.js compatible).
  * Matches the verbatim 16-byte big-endian RD media header and JSON control frames.
  */
 
 export const RD_MAGIC_0 = 0x52; // 'R'
 export const RD_MAGIC_1 = 0x44; // 'D'
 export const RD_HEADER_BYTES = 16;
+export const RD_FLAG_CHROMA_444 = 1 << 2;
+
+// Opaque protocol v1 HKDF info bytes, identical to crates/protocol/src/crypto.rs.
+const SESSION_HKDF_INFO_B64 = 'c3RhZ2VkZXNrLWUyZWUtdjEtYWVzMjU2Z2Nt';
 
 export const FrameType = {
   VIDEO_KEY: 1,
@@ -34,12 +38,14 @@ export interface HelloControlFrame {
     max_w: number;
     max_h: number;
     max_fps: number;
+    chroma_444?: boolean;
   };
 }
 
 export interface DisplayDescriptor {
   id: string;
   label?: string;
+  name?: string;
   w?: number;
   h?: number;
   width?: number;
@@ -58,15 +64,16 @@ export interface WelcomeControlFrame {
     w: number;
     h: number;
     fps: number;
+    chroma_444?: boolean;
   };
   displays: DisplayDescriptor[];
 }
 
 export type InputEventPayload =
   | { kind: 'mouse_move'; x: number; y: number }
-  | { kind: 'mouse_btn'; button: 'left' | 'right' | 'middle'; down: boolean; x: number; y: number }
+  | { kind: 'mouse_btn'; button: 'left' | 'right' | 'middle'; pressed: boolean; x: number; y: number }
   | { kind: 'wheel'; dx: number; dy: number }
-  | { kind: 'key'; code: string; down: boolean }
+  | { kind: 'key'; code: string; pressed: boolean }
   | { kind: 'text'; text: string }
   | { kind: 'stylus'; x: number; y: number; pressure: number; tilt_x: number; tilt_y: number }
   | { kind: 'touch_drag'; phase: 'start' | 'move' | 'end'; x: number; y: number; fingers: number };
@@ -196,21 +203,30 @@ function toStrictBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * Derives an AES-256-GCM CryptoKey from X25519 shared secret via SHA-256.
+ * Derives the protocol v1 AES-256-GCM key via HKDF-SHA-256, salted with the welcome session ID.
  */
 export async function deriveAes256GcmKeyFromX25519(
   privateKey: CryptoKey,
   peerPublicKeyB64: string,
+  sessionId: string,
 ): Promise<CryptoKey> {
   const subtle = globalThis.crypto.subtle;
   const peerRaw = toStrictBytes(base64ToBytes(peerPublicKeyB64));
   const peerKey = await subtle.importKey('raw', peerRaw, { name: 'X25519' }, false, []);
   const sharedBits = await subtle.deriveBits({ name: 'X25519', public: peerKey }, privateKey, 256);
-  const keyMaterial = await subtle.digest('SHA-256', sharedBits);
-  return subtle.importKey('raw', keyMaterial, { name: 'AES-GCM' }, false, [
-    'encrypt',
-    'decrypt',
-  ]);
+  const keyMaterial = await subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+  return subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new TextEncoder().encode(sessionId),
+      info: toStrictBytes(base64ToBytes(SESSION_HKDF_INFO_B64)),
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
 }
 
 export async function wrapE2eeRdFrame(

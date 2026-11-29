@@ -136,7 +136,7 @@ export default function AccountPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Account &amp; Privacy Settings</h1>
           <p className="mt-1 text-sm text-text-muted">
-            Manage your StageDesk identity, sessions, and GDPR right-to-erasure controls.
+            Manage your TetherPane identity, sessions, and GDPR right-to-erasure controls.
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={handleSignOut}>
@@ -226,7 +226,7 @@ export default function AccountPage() {
       <ConfirmModal
         variant="delete-account"
         open={deleteOpen}
-        title="Permanently delete your StageDesk account?"
+        title="Permanently delete your TetherPane account?"
         description="This action cannot be undone. Every linked Windows PC, paired Android device, subscription record, and active relay session will be wiped immediately."
         requiredMatchText={profile.email}
         requiredMatchPlaceholder={profile.email}

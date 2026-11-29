@@ -18,24 +18,24 @@ export interface KillDispatchRecord {
 type KillDispatcher = (record: KillDispatchRecord) => Promise<void> | void;
 
 const globalForKill = globalThis as unknown as {
-  __stagedeskKillHistory?: KillDispatchRecord[];
-  __stagedeskKillHook?: KillDispatcher | null;
+  __tetherpaneKillHistory?: KillDispatchRecord[];
+  __tetherpaneKillHook?: KillDispatcher | null;
 };
 
 export function getKillHistory(): KillDispatchRecord[] {
-  if (!globalForKill.__stagedeskKillHistory) {
-    globalForKill.__stagedeskKillHistory = [];
+  if (!globalForKill.__tetherpaneKillHistory) {
+    globalForKill.__tetherpaneKillHistory = [];
   }
-  return globalForKill.__stagedeskKillHistory;
+  return globalForKill.__tetherpaneKillHistory;
 }
 
 export function resetKillHistoryForTests(): void {
-  globalForKill.__stagedeskKillHistory = [];
-  globalForKill.__stagedeskKillHook = null;
+  globalForKill.__tetherpaneKillHistory = [];
+  globalForKill.__tetherpaneKillHook = null;
 }
 
 export function setKillHookForTests(hook: KillDispatcher | null): void {
-  globalForKill.__stagedeskKillHook = hook;
+  globalForKill.__tetherpaneKillHook = hook;
 }
 
 /**
@@ -57,10 +57,10 @@ export async function dispatchRelayKillSessions(
     delivered: false,
   };
 
-  if (globalForKill.__stagedeskKillHook) {
+  if (globalForKill.__tetherpaneKillHook) {
     record.delivered = true;
     record.statusCode = 200;
-    await globalForKill.__stagedeskKillHook(record);
+    await globalForKill.__tetherpaneKillHook(record);
     getKillHistory().push(record);
     return record;
   }

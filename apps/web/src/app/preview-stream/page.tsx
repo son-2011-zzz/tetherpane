@@ -16,11 +16,13 @@ import {
   encodeRdFrame,
   FrameType,
   generateEphemeralX25519,
+  RD_FLAG_CHROMA_444,
   unwrapE2eeRdFrame,
   wrapE2eeRdFrame,
   type ControlActionFrame,
   type DisplayDescriptor,
   type HelloControlFrame,
+  type InputControlFrame,
   type InputEventPayload,
   type WelcomeControlFrame,
 } from '@/lib/wire-protocol';
@@ -48,6 +50,12 @@ export default function PreviewStreamPage() {
   const [negotiatedLabel, setNegotiatedLabel] = useState('—');
   const [framesDecoded, setFramesDecoded] = useState(0);
   const [rttMs, setRttMs] = useState<number | null>(null);
+  const [fps, setFps] = useState<number | null>(null);
+  const [textSharp, setTextSharp] = useState(false);
+  const [hostChroma444, setHostChroma444] = useState(false);
+  const [imeText, setImeText] = useState('');
+  const [receivedText, setReceivedText] = useState('');
+  const [inputStatus, setInputStatus] = useState('');
   const [displays, setDisplays] = useState<MonitorTile[]>([
     { id: '0', label: 'Primary Monitor', resolution: '1920×1080', refreshHz: 60 },
   ]);
@@ -56,18 +64,45 @@ export default function PreviewStreamPage() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const aesKeyRef = useRef<CryptoKey | null>(null);
+  const streamGenerationRef = useRef(0);
   const inputSeqRef = useRef(0);
-  const loopbackTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const renderedFramesRef = useRef(0);
+  const composingRef = useRef(false);
+  const loopbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loopbackSettingsRef = useRef({ textSharp, activeDisplayId, privacyOn, audioOn });
+
+  useEffect(() => {
+    loopbackSettingsRef.current = { textSharp, activeDisplayId, privacyOn, audioOn };
+  }, [textSharp, activeDisplayId, privacyOn, audioOn]);
+
+  const isLive = connState === 'connected' || connState === 'loopback';
+
+  useEffect(() => {
+    if (!isLive) return;
+    let lastSample = performance.now();
+    let lastCount = renderedFramesRef.current;
+    const timer = setInterval(() => {
+      const now = performance.now();
+      const count = renderedFramesRef.current;
+      setFps(Math.round(((count - lastCount) * 1000) / (now - lastSample)));
+      lastSample = now;
+      lastCount = count;
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isLive]);
 
   const pushLog = useCallback((entry: string) => {
     setEventLog((prev) => [`[${new Date().toLocaleTimeString()}] ${entry}`, ...prev].slice(0, 14));
   }, []);
 
-  const renderVideoPayload = useCallback(async (payload: Uint8Array, seq: number, isKey: boolean) => {
+  const renderVideoPayload = useCallback(async (
+    payload: Uint8Array,
+    seq: number,
+    isKey: boolean,
+    generation: number,
+  ) => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || generation !== streamGenerationRef.current) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -86,10 +121,15 @@ export default function PreviewStreamPage() {
         copy.set(payload);
         const blob = new Blob([copy.buffer], { type: isJpeg ? 'image/jpeg' : 'image/png' });
         const bitmap = await createImageBitmap(blob);
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
+        if (generation !== streamGenerationRef.current) {
+          bitmap.close();
+          return;
+        }
+        if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+        if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
         ctx.drawImage(bitmap, 0, 0);
         bitmap.close();
+        renderedFramesRef.current += 1;
         setFramesDecoded((n) => n + 1);
         return;
       } catch {
@@ -98,6 +138,7 @@ export default function PreviewStreamPage() {
     }
 
     // Fallback visualization for raw H.264 Annex-B NAL units or synthetic demo payloads
+    if (generation !== streamGenerationRef.current) return;
     const css = getComputedStyle(document.documentElement);
     const w = canvas.width || 960;
     const h = canvas.height || 540;
@@ -108,7 +149,7 @@ export default function PreviewStreamPage() {
     ctx.strokeRect(20, 20, w - 40, h - 40);
     ctx.fillStyle = css.getPropertyValue('--color-on-canvas').trim();
     ctx.font = '600 18px Inter, system-ui, sans-serif';
-    ctx.fillText(`StageDesk RD Frame #${seq} (${isKey ? 'video_key' : 'video_delta'})`, 44, 72);
+    ctx.fillText(`TetherPane RD Frame #${seq} (${isKey ? 'video_key' : 'video_delta'})`, 44, 72);
     ctx.fillStyle = css.getPropertyValue('--color-on-canvas-muted').trim();
     ctx.font = '13px monospace';
     ctx.fillText(`Payload: ${payload.byteLength} bytes · Magic: RD (0x52 0x44)`, 44, 104);
@@ -117,29 +158,34 @@ export default function PreviewStreamPage() {
   }, []);
 
   const disconnect = useCallback(() => {
+    streamGenerationRef.current += 1;
     if (loopbackTimerRef.current) {
-      clearInterval(loopbackTimerRef.current);
+      clearTimeout(loopbackTimerRef.current);
       loopbackTimerRef.current = null;
-    }
-    if (pingTimerRef.current) {
-      clearInterval(pingTimerRef.current);
-      pingTimerRef.current = null;
     }
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
-    aesKeyRef.current = null;
+    renderedFramesRef.current = 0;
+    inputSeqRef.current = 0;
+    setFramesDecoded(0);
+    setFps(null);
+    setRttMs(null);
+    setHostChroma444(false);
     setE2eeActive(false);
     setConnState('disconnected');
     setSessionId(null);
+    setNegotiatedLabel('—');
+    setReceivedText('');
+    setInputStatus('');
     pushLog('Disconnected from stream');
   }, [pushLog]);
 
   useEffect(() => {
     return () => {
-      if (loopbackTimerRef.current) clearInterval(loopbackTimerRef.current);
-      if (pingTimerRef.current) clearInterval(pingTimerRef.current);
+      streamGenerationRef.current += 1;
+      if (loopbackTimerRef.current) clearTimeout(loopbackTimerRef.current);
       wsRef.current?.close();
     };
   }, []);
@@ -156,14 +202,29 @@ export default function PreviewStreamPage() {
 
   const sendInputEvent = useCallback(
     (event: InputEventPayload) => {
+      const ws = wsRef.current;
+      const loopback = connState === 'loopback';
+      if (!isLive || (!loopback && ws?.readyState !== WebSocket.OPEN)) return false;
+
       inputSeqRef.current += 1;
-      const packet = { type: 'input', seq: inputSeqRef.current, event };
-      sendJsonFrame(packet);
+      const packet: InputControlFrame = { type: 'input', seq: inputSeqRef.current, event };
+      const json = JSON.stringify(packet);
+      if (loopback) {
+        const bytes = new TextEncoder().encode(json);
+        const received = JSON.parse(new TextDecoder().decode(bytes)) as InputControlFrame;
+        if (received.event.kind === 'text') {
+          setReceivedText(received.event.text);
+          pushLog(`Loopback RX input #${received.seq}: text (${bytes.byteLength} UTF-8 frame bytes)`);
+        }
+      } else {
+        ws?.send(json);
+      }
       if (event.kind !== 'mouse_move' || inputSeqRef.current % 15 === 0) {
         pushLog(`TX input #${packet.seq}: ${event.kind}`);
       }
+      return true;
     },
-    [pushLog, sendJsonFrame],
+    [connState, isLive, pushLog],
   );
 
   const sendControlAction = useCallback(
@@ -175,12 +236,12 @@ export default function PreviewStreamPage() {
     [pushLog, sendJsonFrame],
   );
 
-  const handleConnect = async () => {
+  const handleConnect = async (preferTextSharp: boolean) => {
     disconnect();
+    const generation = streamGenerationRef.current;
     setErrorMsg(null);
     setConnState('connecting');
 
-    const eph = await generateEphemeralX25519();
     const resDims =
       resolution === '4K'
         ? { w: 3840, h: 2160 }
@@ -188,19 +249,23 @@ export default function PreviewStreamPage() {
           ? { w: 2560, h: 1440 }
           : { w: 1920, h: 1080 };
 
-    // Browsers cannot attach custom X-Peer-Ticket headers directly to WebSocket(),
-    // so we append ?peer_ticket=... for browser preview while native Android sends X-Peer-Ticket.
-    const urlObj = new URL(wsUrl);
-    if (peerTicket.trim()) {
-      urlObj.searchParams.set('peer_ticket', peerTicket.trim());
-    }
-
     try {
+      const eph = await generateEphemeralX25519();
+      if (generation !== streamGenerationRef.current) return;
+      if (!eph.privateKey) throw new Error('The host preview requires browser support for WebCrypto X25519.');
+      const privateKey = eph.privateKey;
+      // Browsers use the host's ticket query option because WebSocket cannot set custom headers.
+      const urlObj = new URL(wsUrl);
+      if (peerTicket.trim()) urlObj.searchParams.set('ticket', peerTicket.trim());
+
       const ws = new WebSocket(urlObj.toString());
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
+      let hostKey: Promise<CryptoKey> | undefined;
+      let pingTimer: ReturnType<typeof setInterval> | undefined;
 
       ws.onopen = () => {
+        if (wsRef.current !== ws) return;
         const hello: HelloControlFrame = {
           type: 'hello',
           protocol_version: 1,
@@ -211,25 +276,32 @@ export default function PreviewStreamPage() {
             max_w: resDims.w,
             max_h: resDims.h,
             max_fps: fpsCap,
+            chroma_444: preferTextSharp,
           },
         };
         ws.send(JSON.stringify(hello));
-        pushLog(`WS open -> TX hello (X25519 ${eph.supported ? 'active' : 'dev-fallback'})`);
+        pushLog('WS open → TX hello (X25519)');
+      };
 
-        pingTimerRef.current = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'ping', ts_ms: Date.now() }));
-          }
-        }, 4000);
+      const ping = () => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping', ts_ms: Date.now() }));
+        }
       };
 
       ws.onmessage = async (ev) => {
+        if (wsRef.current !== ws) return;
         if (typeof ev.data === 'string') {
           try {
-            const msg = JSON.parse(ev.data) as { type?: string; ts_ms?: number };
+            const msg = JSON.parse(ev.data) as { type?: string; ts_ms?: number; code?: string; message?: string };
             if (msg.type === 'welcome') {
               const w = msg as WelcomeControlFrame;
+              if (hostKey) return;
+              hostKey = deriveAes256GcmKeyFromX25519(privateKey, w.host_ephemeral_pub_b64, w.session_id);
+              await hostKey;
+              if (wsRef.current !== ws) return;
               setSessionId(w.session_id);
+              setHostChroma444(Boolean(w.negotiated.chroma_444));
               setNegotiatedLabel(
                 `${w.negotiated.codec.toUpperCase()} ${w.negotiated.w}×${w.negotiated.h} @ ${w.negotiated.fps} FPS`,
               );
@@ -237,34 +309,31 @@ export default function PreviewStreamPage() {
                 setDisplays(
                   w.displays.map((d: DisplayDescriptor, idx: number) => ({
                     id: String(d.id ?? idx),
-                    label: d.label ?? `Display ${idx + 1}`,
+                    label: d.name ?? d.label ?? `Display ${idx + 1}`,
                     resolution: `${d.w ?? d.width ?? 1920}×${d.h ?? d.height ?? 1080}`,
                     refreshHz: d.refresh_hz ?? 60,
                     isVirtual: Boolean(d.is_virtual),
                   })),
                 );
               }
-              if (eph.privateKey && w.host_ephemeral_pub_b64) {
-                try {
-                  aesKeyRef.current = await deriveAes256GcmKeyFromX25519(
-                    eph.privateKey,
-                    w.host_ephemeral_pub_b64,
-                  );
-                  setE2eeActive(true);
-                  pushLog(`RX welcome (${w.session_id}) · AES-256-GCM derived`);
-                } catch {
-                  setE2eeActive(false);
-                  pushLog(`RX welcome (${w.session_id}) · unencrypted dev fallback`);
-                }
-              } else {
-                pushLog(`RX welcome (${w.session_id}) · unencrypted dev fallback`);
-              }
+              setE2eeActive(true);
+              pushLog(`RX welcome (${w.session_id}) · AES-256-GCM key derived`);
               setConnState('connected');
+              ping();
+              pingTimer = setInterval(ping, 1000);
             } else if (msg.type === 'pong' && typeof msg.ts_ms === 'number') {
-              setRttMs(Math.max(1, Date.now() - msg.ts_ms));
+              setRttMs(Math.max(0, Date.now() - msg.ts_ms));
+            } else if (msg.type === 'error') {
+              const message = msg.message ?? 'The host rejected the request.';
+              pushLog(`RX host error: ${msg.code ?? 'unknown'}`);
+              if (msg.code === 'input_rejected') setInputStatus(message);
+              else setErrorMsg(message);
             }
           } catch {
-            pushLog('RX malformed JSON control frame');
+            if (wsRef.current !== ws) return;
+            setErrorMsg('Could not process the host handshake.');
+            setConnState('error');
+            ws.close();
           }
           return;
         }
@@ -273,26 +342,28 @@ export default function PreviewStreamPage() {
           try {
             let frame = decodeRdFrame(new Uint8Array(ev.data));
             if (frame.frameType === FrameType.E2EE_WRAPPED) {
-              if (!aesKeyRef.current) {
+              if (!hostKey) {
                 pushLog('RX E2EE frame before key derivation');
                 return;
               }
-              frame = await unwrapE2eeRdFrame(frame, aesKeyRef.current);
+              frame = await unwrapE2eeRdFrame(frame, await hostKey);
             }
             if (frame.frameType === FrameType.VIDEO_KEY || frame.frameType === FrameType.VIDEO_DELTA) {
               await renderVideoPayload(
                 frame.payload,
                 frame.seq,
                 frame.frameType === FrameType.VIDEO_KEY,
+                generation,
               );
             }
           } catch (err) {
-            pushLog(`Binary RD decode error: ${(err as Error).message}`);
+            if (wsRef.current === ws) pushLog(`Binary RD decode error: ${(err as Error).message}`);
           }
         }
       };
 
       ws.onerror = () => {
+        if (wsRef.current !== ws) return;
         setErrorMsg(
           'Could not open WebSocket to host. Start the Windows Rust host or use Local Loopback Demo.',
         );
@@ -300,9 +371,20 @@ export default function PreviewStreamPage() {
       };
 
       ws.onclose = () => {
+        clearInterval(pingTimer);
+        if (wsRef.current !== ws) return;
+        streamGenerationRef.current += 1;
+        wsRef.current = null;
+        setE2eeActive(false);
+        setHostChroma444(false);
+        setFps(null);
+        setRttMs(null);
+        setSessionId(null);
+        setNegotiatedLabel('—');
         setConnState((prev) => (prev === 'error' ? 'error' : 'disconnected'));
       };
     } catch (err) {
+      if (generation !== streamGenerationRef.current) return;
       setErrorMsg((err as Error).message);
       setConnState('error');
     }
@@ -311,22 +393,26 @@ export default function PreviewStreamPage() {
   /** Runs a genuine RD binary + AES-256-GCM encode -> decode loopback in-browser for QA. */
   const handleStartLoopback = async () => {
     disconnect();
+    const generation = streamGenerationRef.current;
     setErrorMsg(null);
+    setConnState('connecting');
+    let aesKey: CryptoKey;
+    try {
+      aesKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    } catch {
+      if (generation !== streamGenerationRef.current) return;
+      setErrorMsg('The encrypted loopback requires WebCrypto in a secure browser context.');
+      setConnState('error');
+      return;
+    }
+    if (generation !== streamGenerationRef.current) return;
     setConnState('loopback');
-    setSessionId('loopback-local-slice');
-    setNegotiatedLabel('MJPEG 960×540 @ 10 FPS (Loopback E2EE)');
+    setSessionId('local-loopback');
+    setNegotiatedLabel('960×540 · Local loopback');
     setDisplays([
       { id: '0', label: 'Primary Monitor 1', resolution: '2560×1440', refreshHz: 144 },
       { id: '1', label: 'Virtual Extended Display', resolution: '2560×1600', refreshHz: 60, isVirtual: true },
     ]);
-
-    const rawKey = new Uint8Array(32);
-    crypto.getRandomValues(rawKey);
-    const aesKey = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, false, [
-      'encrypt',
-      'decrypt',
-    ]);
-    aesKeyRef.current = aesKey;
     setE2eeActive(true);
     pushLog('Loopback started: encoding & decrypting real 16-byte RD + AES-256-GCM frames');
 
@@ -337,7 +423,9 @@ export default function PreviewStreamPage() {
     let seq = 0;
 
     const tick = async () => {
-      if (!octx) return;
+      if (!octx || generation !== streamGenerationRef.current) return;
+      const startedAt = performance.now();
+      const settings = loopbackSettingsRef.current;
       seq += 1;
       const css = getComputedStyle(document.documentElement);
       octx.fillStyle = css.getPropertyValue('--color-canvas').trim();
@@ -348,7 +436,7 @@ export default function PreviewStreamPage() {
       octx.fillRect(36, 36, 888, 44);
       octx.fillStyle = css.getPropertyValue('--color-on-canvas').trim();
       octx.font = '600 16px Inter, system-ui, sans-serif';
-      octx.fillText('StageDesk Clean-Room Loopback Desktop · Display ' + activeDisplayId, 52, 64);
+      octx.fillText(`TetherPane Loopback Desktop · Display ${settings.activeDisplayId}`, 52, 64);
 
       const pulseX = 120 + ((seq * 24) % 700);
       octx.fillStyle = css.getPropertyValue('--color-success').trim();
@@ -357,21 +445,21 @@ export default function PreviewStreamPage() {
       octx.font = '600 14px monospace';
       octx.fillText(`RD seq=${seq}`, pulseX + 18, 195);
       octx.fillStyle = css.getPropertyValue('--color-on-canvas-muted').trim();
-      octx.fillText(`Privacy Curtain: ${privacyOn ? 'ENABLED' : 'OFF'} · Audio: ${audioOn ? 'ON' : 'MUTED'}`, 52, 468);
+      octx.fillText(`Privacy Curtain: ${settings.privacyOn ? 'ENABLED' : 'OFF'} · Audio: ${settings.audioOn ? 'ON' : 'MUTED'}`, 52, 468);
 
       const blob = await new Promise<Blob | null>((resolve) =>
-        offscreen.toBlob(resolve, 'image/jpeg', 0.8),
+        offscreen.toBlob(resolve, settings.textSharp ? 'image/png' : 'image/jpeg', 0.8),
       );
-      if (!blob) return;
-      const jpegBytes = new Uint8Array(await blob.arrayBuffer());
+      if (!blob) throw new Error('Could not encode the loopback image.');
+      const imageBytes = new Uint8Array(await blob.arrayBuffer());
 
       const wrappedBytes = await wrapE2eeRdFrame(
         {
           frameType: FrameType.VIDEO_KEY,
-          flags: 0,
+          flags: settings.textSharp ? RD_FLAG_CHROMA_444 : 0,
           seq,
           tsMs: Date.now(),
-          payload: jpegBytes,
+          payload: imageBytes,
         },
         aesKey,
         seq,
@@ -380,12 +468,21 @@ export default function PreviewStreamPage() {
       // Decode through the exact same receiver path
       const outer = decodeRdFrame(wrappedBytes);
       const inner = await unwrapE2eeRdFrame(outer, aesKey);
-      await renderVideoPayload(inner.payload, inner.seq, true);
-      setRttMs(2);
+      await renderVideoPayload(inner.payload, inner.seq, true, generation);
+      if (generation !== streamGenerationRef.current) return;
+      setRttMs(Math.round(performance.now() - startedAt));
+      loopbackTimerRef.current = setTimeout(runTick, 100);
     };
 
-    await tick();
-    loopbackTimerRef.current = setInterval(tick, 180);
+    const runTick = () => {
+      void tick().catch(() => {
+        if (generation !== streamGenerationRef.current) return;
+        disconnect();
+        setErrorMsg('The encrypted loopback could not render a frame.');
+        setConnState('error');
+      });
+    };
+    runTick();
   };
 
   const handleCanvasPointer = (
@@ -414,11 +511,14 @@ export default function PreviewStreamPage() {
       sendInputEvent({ kind: 'mouse_move', x, y });
     } else {
       const btn = e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
-      sendInputEvent({ kind: 'mouse_btn', button: btn, down: action === 'down', x, y });
+      sendInputEvent({ kind: 'mouse_btn', button: btn, pressed: action === 'down', x, y });
     }
   };
 
-  const isLive = connState === 'connected' || connState === 'loopback';
+  const sharpActive = connState === 'loopback' ? textSharp : hostChroma444;
+  const streamMode = sharpActive
+    ? connState === 'loopback' ? 'Text-Sharp 4:4:4 (RGB/PNG)' : 'Text-Sharp 4:4:4'
+    : connState === 'connected' && textSharp ? 'Standard (4:4:4 unavailable)' : 'Standard';
 
   return (
     <div className="mx-auto max-w-container px-4 py-8 sm:px-6 space-y-6">
@@ -465,9 +565,9 @@ export default function PreviewStreamPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isLive ? (
+          {!isLive && connState !== 'connecting' ? (
             <>
-              <Button variant="primary" size="sm" onClick={handleConnect}>
+              <Button variant="primary" size="sm" onClick={() => void handleConnect(textSharp)}>
                 <PlugZap className="h-4 w-4 inline mr-1" aria-hidden="true" />
                 Connect Host
               </Button>
@@ -531,14 +631,35 @@ export default function PreviewStreamPage() {
             <span>·</span>
             <span>{negotiatedLabel}</span>
           </div>
-          <div className="flex items-center gap-3 font-mono">
-            <span>Frames: {framesDecoded}</span>
-            <span>·</span>
-            <span>RTT: {rttMs !== null ? `${rttMs} ms` : '—'}</span>
-          </div>
+          <span className="font-mono">Media frames: {framesDecoded}</span>
         </div>
 
-        <div className="relative flex min-h-[380px] items-center justify-center p-2">
+        <div className="relative flex min-h-[380px] items-center justify-center px-2 pb-24 pt-24 sm:pb-16 sm:pt-16">
+          <div className="absolute inset-x-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2">
+            <div
+              aria-label="Stream performance"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-pill bg-canvas-surface px-3 py-2 font-mono text-xs text-on-canvas shadow-card"
+            >
+              <span title={connState === 'loopback' ? 'Local encode, encrypt, decrypt, and render' : 'Host ping round-trip'}>
+                {rttMs ?? '—'} ms {connState === 'loopback' ? 'local' : 'RTT'}
+              </span>
+              <span title="Successfully rendered image frames per second">{fps ?? '—'} FPS</span>
+              <span role="status" className="text-on-canvas-muted">{streamMode}</span>
+            </div>
+            <button
+              type="button"
+              aria-pressed={textSharp}
+              disabled={connState === 'connecting'}
+              onClick={() => {
+                const next = !textSharp;
+                setTextSharp(next);
+                if (connState === 'connected') void handleConnect(next);
+              }}
+              className={`min-h-10 rounded-pill border border-on-canvas-muted px-3 text-xs font-semibold shadow-card disabled:opacity-50 ${textSharp ? 'bg-accent text-on-accent' : 'bg-canvas-surface text-on-canvas'}`}
+            >
+              Text-Sharp 4:4:4
+            </button>
+          </div>
           <canvas
             ref={canvasRef}
             width={960}
@@ -552,12 +673,12 @@ export default function PreviewStreamPage() {
             onWheel={(e) =>
               isLive && sendInputEvent({ kind: 'wheel', dx: e.deltaX, dy: e.deltaY })
             }
-            onKeyDown={(e) => isLive && sendInputEvent({ kind: 'key', code: e.code, down: true })}
-            onKeyUp={(e) => isLive && sendInputEvent({ kind: 'key', code: e.code, down: false })}
+            onKeyDown={(e) => isLive && !e.nativeEvent.isComposing && sendInputEvent({ kind: 'key', code: e.code, pressed: true })}
+            onKeyUp={(e) => isLive && !e.nativeEvent.isComposing && sendInputEvent({ kind: 'key', code: e.code, pressed: false })}
             className="max-h-[540px] w-full rounded-md bg-canvas object-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           />
 
-          <div className="absolute bottom-4 left-1/2 -translate-x-1/2">
+          <div className="absolute inset-x-3 bottom-4 flex justify-center">
             <FloatingControlBar
               variant={barExpanded ? 'expanded-bar' : 'collapsed-pill'}
               disabled={!isLive}
@@ -596,8 +717,8 @@ export default function PreviewStreamPage() {
                 key={code}
                 type="button"
                 onClick={() => {
-                  sendInputEvent({ kind: 'key', code, down: true });
-                  sendInputEvent({ kind: 'key', code, down: false });
+                  sendInputEvent({ kind: 'key', code, pressed: true });
+                  sendInputEvent({ kind: 'key', code, pressed: false });
                 }}
                 className="rounded-sm border border-on-canvas/20 bg-canvas px-2.5 py-1 font-mono text-xs text-on-canvas hover:bg-accent hover:text-on-accent"
               >
@@ -607,6 +728,50 @@ export default function PreviewStreamPage() {
           </div>
         )}
       </section>
+
+      <form
+        aria-label="UTF-8 text input"
+        className="space-y-3 rounded-lg border border-border bg-surface p-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (composingRef.current || !imeText) return;
+          if (sendInputEvent({ kind: 'text', text: imeText })) {
+            setImeText('');
+            setInputStatus(connState === 'loopback' ? 'Loopback received the text.' : 'Text frame sent to the host.');
+          }
+        }}
+      >
+        <div>
+          <label htmlFor="stream-ime" className="block text-sm font-semibold text-text">UTF-8 / IME text input</label>
+          <p id="stream-ime-help" className="mt-1 text-xs text-text-muted">
+            Compose text in Vietnamese, CJK, or any keyboard language, then send it as a single text frame. Emoji and line breaks are preserved.
+          </p>
+        </div>
+        <textarea
+          id="stream-ime"
+          aria-describedby="stream-ime-help"
+          rows={2}
+          value={imeText}
+          onChange={(e) => setImeText(e.currentTarget.value)}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
+          onBlur={() => { composingRef.current = false; }}
+          placeholder="Tiếng Việt · 你好 · 日本語 · 👋"
+          className="w-full rounded-md border border-border-input bg-bg px-3 py-2 text-sm text-text"
+        />
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="submit" size="sm" disabled={!isLive || !imeText}>Send text</Button>
+          <p role="status" className="text-xs text-text-muted">
+            {isLive ? inputStatus : 'Connect a host or start the local loopback to send text.'}
+          </p>
+        </div>
+        {receivedText && (
+          <div className="rounded-md bg-canvas-surface p-3 text-xs text-on-canvas">
+            <p className="font-semibold">Loopback received</p>
+            <output className="mt-1 block whitespace-pre-wrap break-words" htmlFor="stream-ime">{receivedText}</output>
+          </div>
+        )}
+      </form>
 
       {/* Quality & Monitor Switcher Drawer */}
       <section className="grid gap-5 lg:grid-cols-2">

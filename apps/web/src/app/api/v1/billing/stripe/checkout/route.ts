@@ -11,10 +11,10 @@ const checkoutSchema = z.object({
   interval: z.enum(['month', 'year']).default('month'),
 });
 
-const priceEnvMap: Record<'pro' | 'premium' | 'ultra', string> = {
-  pro: 'STRIPE_PRICE_PRO_MONTHLY',
-  premium: 'STRIPE_PRICE_PREMIUM_MONTHLY',
-  ultra: 'STRIPE_PRICE_ULTRA_MONTHLY',
+const priceEnvMap = {
+  pro: { month: 'STRIPE_PRICE_PRO_MONTHLY', year: 'STRIPE_PRICE_PRO_YEARLY' },
+  premium: { month: 'STRIPE_PRICE_PREMIUM_MONTHLY', year: 'STRIPE_PRICE_PREMIUM_YEARLY' },
+  ultra: { month: 'STRIPE_PRICE_ULTRA_MONTHLY', year: 'STRIPE_PRICE_ULTRA_YEARLY' },
 };
 
 export async function POST(req: NextRequest) {
@@ -50,9 +50,15 @@ export async function POST(req: NextRequest) {
     }
 
     const stripeSecret = process.env.STRIPE_SECRET_KEY;
-    const configuredPriceId = process.env[priceEnvMap[tier]];
+    const configuredPriceId = process.env[priceEnvMap[tier][interval]];
 
-    if (stripeSecret && configuredPriceId) {
+    if (stripeSecret) {
+      if (!configuredPriceId) {
+        return NextResponse.json(
+          { error: 'price_unavailable', message: 'This billing interval is currently unavailable.' },
+          { status: 503 },
+        );
+      }
       const stripe = new Stripe(stripeSecret);
       const session = await stripe.checkout.sessions.create({
         mode: 'subscription',

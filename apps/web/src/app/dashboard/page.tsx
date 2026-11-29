@@ -91,7 +91,7 @@ export default function DashboardPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mode: 'oauth',
-        email: 'alex@stagedesk.example',
+        email: 'alex@tetherpane.com',
         display_name: 'Alex Rivera',
         auth_provider: 'google',
       }),
@@ -386,7 +386,7 @@ export default function DashboardPage() {
 
         {data.hosts.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border-input bg-surface p-8 text-center text-sm text-text-muted">
-            No Windows host PCs linked yet. Install StageDesk Host on Windows or link a test host above.
+            No Windows PCs linked yet. Open TetherPane on your PC and scan its QR code, or link a test host above.
           </div>
         ) : (
           <div className="space-y-3">

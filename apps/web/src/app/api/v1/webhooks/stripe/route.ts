@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
   try {
     const rawBody = await req.text();
     const sigHeader = req.headers.get('stripe-signature');
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || 'whsec_test_stagedesk_secret';
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || 'whsec_test_tetherpane_secret';
 
     const verification = verifyStripeWebhookSignature(rawBody, sigHeader, webhookSecret);
     if (!verification.valid) {

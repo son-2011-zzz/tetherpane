@@ -1,34 +1,34 @@
-/* StageDesk Clean-Room Design Tokens
- * Generated from replica/design/tokens.json
+/* TetherPane Clean-Room Design Tokens
+ * Generated from replica/design/tokens.json (Emerald-Slate Brand Palette)
  * All components MUST consume these custom properties (no raw hex in UI code).
  */
 
 :root {
   /* Color roles */
-  --color-bg: #ffffff;
-  --color-surface: #f5f7fa;
+  --color-bg: #f8faf9;
+  --color-surface: #eff4f1;
   --color-surface-elevated: #ffffff;
-  --color-surface-subtle: #eef1f6;
-  --color-border: #dce1e8;
-  --color-border-input: #76808f;
-  --color-text: #111622;
-  --color-text-muted: #505a6b;
-  --color-accent: #2b52d9;
-  --color-accent-hover: #2141b3;
-  --color-accent-subtle: #edf1fe;
+  --color-surface-subtle: #e5ede8;
+  --color-border: #d5dfd9;
+  --color-border-input: #5f6e67;
+  --color-text: #0f1f18;
+  --color-text-muted: #43564d;
+  --color-accent: #0f766e;
+  --color-accent-hover: #0b5c56;
+  --color-accent-subtle: #e6f4f2;
   --color-on-accent: #ffffff;
-  --color-danger: #b8242a;
-  --color-danger-hover: #961c21;
-  --color-danger-subtle: #fdf0f0;
+  --color-danger: #b91c1c;
+  --color-danger-hover: #991b1b;
+  --color-danger-subtle: #fef2f2;
   --color-on-danger: #ffffff;
-  --color-success: #176e43;
-  --color-success-subtle: #eaf7f0;
-  --color-warning: #8f5400;
+  --color-success: #146c35;
+  --color-success-subtle: #eaf7ef;
+  --color-warning: #92400e;
   --color-warning-subtle: #fef6e6;
-  --color-canvas: #0f1420;
-  --color-canvas-surface: #1a2233;
-  --color-on-canvas: #f3f6fb;
-  --color-on-canvas-muted: #a8b4c8;
+  --color-canvas: #0b1714;
+  --color-canvas-surface: #132621;
+  --color-on-canvas: #f2f7f5;
+  --color-on-canvas-muted: #9eb5ac;
 
   /* Typography */
   --font-sans: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -65,9 +65,9 @@
   --radius-pill: 999px;
 
   /* Shadows */
-  --shadow-card: 0 1px 2px rgba(17, 22, 34, 0.06), 0 1px 3px rgba(17, 22, 34, 0.10);
-  --shadow-pop: 0 12px 32px rgba(17, 22, 34, 0.16);
-  --shadow-floating: 0 16px 40px rgba(15, 20, 32, 0.34);
+  --shadow-card: 0 1px 2px rgba(15, 31, 24, 0.06), 0 1px 3px rgba(15, 31, 24, 0.10);
+  --shadow-pop: 0 12px 32px rgba(15, 31, 24, 0.16);
+  --shadow-floating: 0 16px 40px rgba(11, 23, 20, 0.36);
 
   /* Motion */
   --motion-fast: 120ms;
