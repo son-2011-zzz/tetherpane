@@ -8,7 +8,7 @@ import { mapGooglePlayProductToTier, TIER_SPECS } from '@/lib/tiers';
 const verifySchema = z.object({
   purchase_token: z.string().min(8).max(512),
   product_id: z.string().min(3).max(128),
-  host_id: z.string().uuid().optional(),
+  host_id: z.guid().optional(),
   hardware_fp_hash: z.string().min(4).max(256).optional(),
 });
 

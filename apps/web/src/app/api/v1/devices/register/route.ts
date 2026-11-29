@@ -8,7 +8,7 @@ const registerDeviceSchema = z.object({
   device_name: z.string().trim().min(1).max(120),
   platform: z.enum(['android', 'web_preview']).default('android'),
   public_key_fp: z.string().trim().min(6).max(256),
-  host_id: z.string().uuid().nullable().optional(),
+  host_id: z.guid().nullable().optional(),
 });
 
 export async function POST(req: NextRequest) {

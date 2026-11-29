@@ -1,8 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test as base, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
-import path from 'node:path';
 
 const api = '/api/v1';
 const password = 'TetherPane-QA!2026';
@@ -32,8 +30,9 @@ async function checkLayoutAndAxe(page: Page) {
   expect(width.content, 'document horizontal overflow').toBeLessThanOrEqual(width.viewport);
 
   const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
-  expect(violations.filter(({ impact }) => impact === 'critical' || impact === 'serious')
-    .map(({ id, nodes }) => ({ id, nodes: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })) })))
+  expect(violations.map(({ id, nodes }) => ({
+    id, nodes: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })),
+  })))
     .toEqual([]);
 }
 
@@ -67,9 +66,7 @@ for (const screen of screens) {
     await checkLayoutAndAxe(page);
 
     if (screen.screenshot && testInfo.project.name === 'desktop') {
-      const directory = path.resolve(__dirname, '../../../replica/clone-screens');
-      await mkdir(directory, { recursive: true });
-      await page.screenshot({ path: path.join(directory, `${screen.screenshot}.png`), fullPage: true,
+      await page.screenshot({ path: testInfo.outputPath(`${screen.screenshot}.png`), fullPage: true,
         animations: 'disabled' });
     }
   });

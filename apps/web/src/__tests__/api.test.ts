@@ -23,7 +23,7 @@ import {
 } from '@/lib/crypto';
 import { clearRateLimitsForTests } from '@/lib/rate-limit';
 import { getKillHistory, resetKillHistoryForTests } from '@/lib/relay-kill';
-import { getStore } from '@/lib/store';
+import { getStore, MemoryTetherPaneStore } from '@/lib/store';
 import type { SubscriptionTier } from '@/lib/tiers';
 
 function makeJsonReq(
@@ -69,7 +69,9 @@ async function createAuthedUser(email: string, tier: SubscriptionTier) {
 
 describe('TetherPane Control Plane API', () => {
   beforeEach(() => {
-    getStore().resetForTests();
+    const store = getStore();
+    if (!(store instanceof MemoryTetherPaneStore)) throw new Error('Expected the local test store');
+    store.resetForTests();
     clearRateLimitsForTests();
     resetKillHistoryForTests();
   });

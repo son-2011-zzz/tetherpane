@@ -17,13 +17,18 @@ export const profiles = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     email: text('email').notNull().unique(),
     displayName: text('display_name').notNull().default(''),
-    authProvider: text('auth_provider').notNull().default('email'),
+    authProvider: text('auth_provider', { enum: ['email', 'google'] }).notNull().default('email'),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index('idx_profiles_email').on(table.email)],
 );
+
+export const profileCredentials = pgTable('profile_credentials', {
+  userId: uuid('user_id').primaryKey().references(() => profiles.id, { onDelete: 'cascade' }),
+  passwordHash: text('password_hash').notNull(),
+});
 
 // 2. Subscriptions (1-to-1 active billing state per user)
 export const subscriptions = pgTable(
@@ -34,11 +39,11 @@ export const subscriptions = pgTable(
       .notNull()
       .unique()
       .references(() => profiles.id, { onDelete: 'cascade' }),
-    tier: text('tier').notNull().default('free'),
-    provider: text('provider').notNull().default('none'),
+    tier: text('tier', { enum: ['free', 'pro', 'premium', 'ultra'] }).notNull().default('free'),
+    provider: text('provider', { enum: ['none', 'stripe', 'google_play'] }).notNull().default('none'),
     providerCustomerId: text('provider_customer_id'),
     providerSubId: text('provider_sub_id'),
-    status: text('status').notNull().default('active'),
+    status: text('status', { enum: ['active', 'past_due', 'canceled', 'expired'] }).notNull().default('active'),
     priceCents: integer('price_cents').notNull().default(0),
     currency: text('currency').notNull().default('usd'),
     currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
@@ -79,7 +84,7 @@ export const hosts = pgTable(
       .references(() => profiles.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     hardwareFpHash: text('hardware_fp_hash').notNull(),
-    osPlatform: text('os_platform').notNull().default('windows'),
+    osPlatform: text('os_platform', { enum: ['windows'] }).notNull().default('windows'),
     appVersion: text('app_version').notNull().default('0.1.0'),
     monitorsCount: integer('monitors_count').notNull().default(1),
     vddInstalled: boolean('vdd_installed').notNull().default(false),
@@ -106,10 +111,10 @@ export const clientDevices = pgTable(
       .references(() => profiles.id, { onDelete: 'cascade' }),
     hostId: uuid('host_id').references(() => hosts.id, { onDelete: 'set null' }),
     deviceName: text('device_name').notNull(),
-    platform: text('platform').notNull().default('android'),
+    platform: text('platform', { enum: ['android', 'web_preview'] }).notNull().default('android'),
     publicKeyFp: text('public_key_fp').notNull(),
     deviceLockEnforced: boolean('device_lock_enforced').notNull().default(false),
-    status: text('status').notNull().default('active'),
+    status: text('status', { enum: ['active', 'revoked'] }).notNull().default('active'),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -196,9 +201,10 @@ export const relaySessions = pgTable(
     clientDeviceId: uuid('client_device_id')
       .notNull()
       .references(() => clientDevices.id, { onDelete: 'cascade' }),
+    priority: integer('priority').notNull().default(1),
     region: text('region').notNull().default('sin'),
-    transport: text('transport').notNull().default('ws'),
-    status: text('status').notNull().default('pending'),
+    transport: text('transport', { enum: ['ws', 'udp'] }).notNull().default('ws'),
+    status: text('status', { enum: ['pending', 'active', 'closed'] }).notNull().default('pending'),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp('ended_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -270,8 +276,8 @@ export const kvmPeerLinks = pgTable(
     targetHostId: uuid('target_host_id')
       .notNull()
       .references(() => hosts.id, { onDelete: 'cascade' }),
-    edge: text('edge').notNull(),
-    status: text('status').notNull().default('active'),
+    edge: text('edge', { enum: ['top', 'right', 'bottom', 'left'] }).notNull(),
+    status: text('status', { enum: ['pending', 'active', 'revoked'] }).notNull().default('active'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -296,7 +302,7 @@ export const auditEvents = pgTable(
       onDelete: 'set null',
     }),
     eventType: text('event_type').notNull(),
-    metadata: jsonb('metadata').notNull().default({}),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -304,4 +310,19 @@ export const auditEvents = pgTable(
     index('idx_audit_events_host_id').on(table.hostId),
     index('idx_audit_events_device_id').on(table.clientDeviceId),
   ],
+);
+
+// Web billing history. See migrations/0001_web_store.sql for the base-schema additions.
+export const invoices = pgTable(
+  'invoices',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+    amountCents: integer('amount_cents').notNull(),
+    currency: text('currency').notNull(),
+    status: text('status', { enum: ['paid', 'open', 'void'] }).notNull(),
+    description: text('description').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('idx_invoices_user_created').on(table.userId, table.createdAt.desc())],
 );

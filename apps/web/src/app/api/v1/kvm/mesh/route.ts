@@ -10,8 +10,8 @@ const updateKvmSchema = z.object({
   peers: z
     .array(
       z.object({
-        source_host_id: z.string().uuid(),
-        target_host_id: z.string().uuid(),
+        source_host_id: z.guid(),
+        target_host_id: z.guid(),
         edge: z.enum(['top', 'right', 'bottom', 'left']),
       }),
     )
