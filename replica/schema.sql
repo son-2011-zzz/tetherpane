@@ -1,4 +1,4 @@
--- Clean-room PostgreSQL schema for Remote Desktop & Extended Display SaaS
+-- Clean-room PostgreSQL schema for Full Suite SaaS (Remote Desktop, Extended Display, KVM, Voice, Chat, MCP/Workflows)
 -- Designed for Supabase / PostgreSQL with Row Level Security (RLS)
 
 create extension if not exists pgcrypto;
@@ -262,3 +262,109 @@ create index idx_audit_events_device_id on audit_events (client_device_id);
 alter table audit_events enable row level security;
 create policy audit_events_owner_select on audit_events
   for select using (auth.uid() = user_id);
+
+-- 13. Synced multi-conversation chat metadata
+create table conversations (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references profiles(id) on delete cascade,
+  host_id uuid references hosts(id) on delete set null,
+  title text not null,
+  is_pinned boolean not null default false,
+  is_starred boolean not null default false,
+  is_archived boolean not null default false,
+  brain_source text not null default 'agent'
+    check (brain_source in ('agent', 'api_byok')),
+  last_message_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index idx_conversations_user_updated on conversations (user_id, is_pinned desc, updated_at desc);
+create index idx_conversations_host_id on conversations (host_id);
+
+alter table conversations enable row level security;
+create policy conversations_owner_all on conversations
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- 14. Synced conversation messages (voice/text/agent turns)
+create table conversation_messages (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references profiles(id) on delete cascade,
+  conversation_id uuid not null references conversations(id) on delete cascade,
+  role text not null check (role in ('user', 'assistant', 'system', 'tool')),
+  content text not null default '',
+  lang text not null default 'en',
+  audio_duration_ms integer check (audio_duration_ms is null or audio_duration_ms >= 0),
+  created_at timestamptz not null default now()
+);
+create index idx_conv_messages_user_id on conversation_messages (user_id);
+create index idx_conv_messages_conv_created on conversation_messages (conversation_id, created_at asc);
+
+alter table conversation_messages enable row level security;
+create policy conv_messages_owner_all on conversation_messages
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- 15. Local Personal Voice cloning slots (tier-capped: free=1, pro=2, premium=5, ultra=unlimited)
+create table personal_voice_slots (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references profiles(id) on delete cascade,
+  host_id uuid references hosts(id) on delete set null,
+  slot_name text not null,
+  lang text not null default 'en'
+    check (lang in ('en', 'vi', 'fr', 'de', 'ja', 'ko', 'zh')),
+  embedding_sha256 text not null,
+  raw_audio_deleted boolean not null default true check (raw_audio_deleted = true),
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index idx_voice_slots_user_id on personal_voice_slots (user_id);
+create index idx_voice_slots_host_id on personal_voice_slots (host_id);
+
+alter table personal_voice_slots enable row level security;
+create policy voice_slots_owner_all on personal_voice_slots
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- 16. Tier-bounded chunked file & video upload sessions
+create table media_upload_sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references profiles(id) on delete cascade,
+  conversation_id uuid references conversations(id) on delete set null,
+  file_name text not null,
+  mime_type text not null,
+  total_bytes bigint not null check (total_bytes >= 0),
+  chunk_count integer not null default 1 check (chunk_count >= 1),
+  uploaded_chunks integer not null default 0 check (uploaded_chunks >= 0),
+  sha256_hex text,
+  status text not null default 'pending'
+    check (status in ('pending', 'uploading', 'completed', 'aborted')),
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index idx_media_uploads_user_created on media_upload_sessions (user_id, created_at desc);
+create index idx_media_uploads_conv on media_upload_sessions (conversation_id);
+
+alter table media_upload_sessions enable row level security;
+create policy media_uploads_owner_all on media_upload_sessions
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- 17. Multi-node visual AI workflow orchestration graphs
+create table workflow_graphs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references profiles(id) on delete cascade,
+  host_id uuid references hosts(id) on delete set null,
+  name text not null,
+  nodes_json jsonb not null default '[]',
+  edges_json jsonb not null default '[]',
+  status text not null default 'idle'
+    check (status in ('idle', 'running', 'paused_gate', 'completed', 'failed', 'rolled_back')),
+  last_run_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index idx_workflow_graphs_user_id on workflow_graphs (user_id);
+create index idx_workflow_graphs_host_id on workflow_graphs (host_id);
+
+alter table workflow_graphs enable row level security;
+create policy workflow_graphs_owner_all on workflow_graphs
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
