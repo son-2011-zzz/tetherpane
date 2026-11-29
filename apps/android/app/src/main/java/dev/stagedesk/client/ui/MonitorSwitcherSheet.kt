@@ -213,36 +213,69 @@ fun MonitorSwitcherSheet(
                         }
                     }
 
-                    // Virtual display resolution pills
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            Triple("1080p", 1920, 1080),
-                            Triple("2K", 2560, 1440),
-                            Triple("4K", 3840, 2160),
-                        ).forEach { (label, w, h) ->
-                            val allowed = w <= tierSpec.maxWidth && h <= tierSpec.maxHeight
-                            FilterChip(
-                                selected = selectedVirtualRes == Pair(w, h),
+                    // Entrepreneur Fix #3: 1-Click Virtual Display Presets (1080p, 2K, 4K, Portrait Tablet 1600x2560)
+                    Text(
+                        text = "1-Click Virtual Display Presets",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = StageDeskColors.TextPrimary,
+                    )
+                    val presets = TierCapabilities.virtualDisplayPresets()
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        presets.forEach { preset ->
+                            val allowed = TierCapabilities.isVirtualDisplayPresetAllowed(account.tier, preset)
+                            val isSelected = controls.selectedVirtualPresetId == preset.id && controls.virtualDisplayEnabled
+                            Card(
                                 onClick = {
-                                    if (allowed) {
-                                        selectedVirtualRes = Pair(w, h)
-                                        if (controls.virtualDisplayEnabled) {
-                                            viewModel.toggleVirtualDisplay(
-                                                enabled = true,
-                                                width = w,
-                                                height = h,
-                                                refreshHz = tierSpec.maxFps.coerceAtMost(60),
-                                                mode = selectedVirtualMode,
-                                            )
-                                        }
+                                    selectedVirtualRes = Pair(preset.width, preset.height)
+                                    viewModel.applyVirtualDisplayPreset(preset)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) {
+                                        StageDeskColors.Primary.copy(alpha = 0.16f)
                                     } else {
-                                        viewModel.reportTierGate(
-                                            if (w >= 3840) SubscriptionTier.PREMIUM else SubscriptionTier.PRO,
+                                        StageDeskColors.Surface
+                                    },
+                                ),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) StageDeskColors.Primary else StageDeskColors.Outline,
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = StageDeskColors.TextPrimary,
+                                        )
+                                        Text(
+                                            text = preset.subtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = StageDeskColors.TextSecondary,
                                         )
                                     }
-                                },
-                                label = { Text(if (allowed) label else "$label 🔒") },
-                            )
+                                    if (!allowed) {
+                                        StatusBadge(
+                                            label = preset.requiredTier.displayName.uppercase(),
+                                            variant = BadgeVariant.PLAN_LOCKED,
+                                        )
+                                    } else if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Active preset",
+                                            tint = StageDeskColors.Primary,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

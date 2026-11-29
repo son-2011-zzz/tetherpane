@@ -39,7 +39,23 @@ enum class GatedFeature {
     STYLUS_PRESSURE_TILT,
     KVM_2PC_SAME_OS,
     KVM_MULTI_4EDGE,
+    PERSONAL_VOICE_PRO_SLOTS,
+    PERSONAL_VOICE_PREMIUM_SLOTS,
+    PERSONAL_VOICE_UNLIMITED,
+    MEDIA_UPLOAD_20MB,
+    MEDIA_UPLOAD_UNLIMITED,
 }
+
+data class VirtualDisplayPreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val width: Int,
+    val height: Int,
+    val refreshHz: Int,
+    val dpiScale: Int,
+    val requiredTier: SubscriptionTier,
+)
 
 data class TierSpec(
     val tier: SubscriptionTier,
@@ -54,6 +70,10 @@ data class TierSpec(
     val allowVirtualDisplay: Boolean,
     val kvmMode: KvmMode,
     val relayPriority: Int,
+    /** Null means unlimited personal voice slots (Ultra tier). */
+    val maxPersonalVoiceSlots: Int?,
+    /** Null means unlimited chunked media upload size (Premium/Ultra tiers). */
+    val maxMediaUploadBytes: Long?,
 )
 
 data class StreamQualityConfig(
@@ -63,6 +83,7 @@ data class StreamQualityConfig(
     val codec: String = "h264",
     val bitrateKbps: Int = 8_000,
     val chroma444: Boolean = false,
+    val adaptiveBitrate: Boolean = true,
 )
 
 @Serializable
@@ -84,6 +105,9 @@ data class OfflineEntitlementClaims(
  * across Free, Pro, Premium, and Ultra subscription tiers.
  */
 object TierCapabilities {
+    const val FREE_MAX_MEDIA_BYTES: Long = 5L * 1024L * 1024L // 5 MB
+    const val PRO_MAX_MEDIA_BYTES: Long = 20L * 1024L * 1024L // 20 MB
+
     private val specs: Map<SubscriptionTier, TierSpec> = mapOf(
         SubscriptionTier.FREE to TierSpec(
             tier = SubscriptionTier.FREE,
@@ -98,6 +122,8 @@ object TierCapabilities {
             allowVirtualDisplay = true,
             kvmMode = KvmMode.NONE,
             relayPriority = 0,
+            maxPersonalVoiceSlots = 1,
+            maxMediaUploadBytes = FREE_MAX_MEDIA_BYTES,
         ),
         SubscriptionTier.PRO to TierSpec(
             tier = SubscriptionTier.PRO,
@@ -112,6 +138,8 @@ object TierCapabilities {
             allowVirtualDisplay = true,
             kvmMode = KvmMode.SAME_OS_2,
             relayPriority = 1,
+            maxPersonalVoiceSlots = 2,
+            maxMediaUploadBytes = PRO_MAX_MEDIA_BYTES,
         ),
         SubscriptionTier.PREMIUM to TierSpec(
             tier = SubscriptionTier.PREMIUM,
@@ -126,6 +154,8 @@ object TierCapabilities {
             allowVirtualDisplay = true,
             kvmMode = KvmMode.CROSS_OS_2,
             relayPriority = 2,
+            maxPersonalVoiceSlots = 5,
+            maxMediaUploadBytes = null,
         ),
         SubscriptionTier.ULTRA to TierSpec(
             tier = SubscriptionTier.ULTRA,
@@ -140,6 +170,8 @@ object TierCapabilities {
             allowVirtualDisplay = true,
             kvmMode = KvmMode.MULTI_4EDGE,
             relayPriority = 3,
+            maxPersonalVoiceSlots = null,
+            maxMediaUploadBytes = null,
         ),
     )
 
@@ -150,17 +182,136 @@ object TierCapabilities {
         GatedFeature.VIRTUAL_EXTENDED_DISPLAY -> SubscriptionTier.FREE
         GatedFeature.CLOUD_RELAY_4G_5G,
         GatedFeature.RESOLUTION_2K_60FPS,
-        GatedFeature.KVM_2PC_SAME_OS -> SubscriptionTier.PRO
+        GatedFeature.KVM_2PC_SAME_OS,
+        GatedFeature.PERSONAL_VOICE_PRO_SLOTS,
+        GatedFeature.MEDIA_UPLOAD_20MB -> SubscriptionTier.PRO
         GatedFeature.RESOLUTION_4K_60FPS,
-        GatedFeature.DEVICE_LOCK -> SubscriptionTier.PREMIUM
+        GatedFeature.DEVICE_LOCK,
+        GatedFeature.PERSONAL_VOICE_PREMIUM_SLOTS,
+        GatedFeature.MEDIA_UPLOAD_UNLIMITED -> SubscriptionTier.PREMIUM
         GatedFeature.RESOLUTION_4K_120FPS,
         GatedFeature.CHROMA_444,
         GatedFeature.STYLUS_PRESSURE_TILT,
-        GatedFeature.KVM_MULTI_4EDGE -> SubscriptionTier.ULTRA
+        GatedFeature.KVM_MULTI_4EDGE,
+        GatedFeature.PERSONAL_VOICE_UNLIMITED -> SubscriptionTier.ULTRA
     }
 
     fun isAllowed(tier: SubscriptionTier, feature: GatedFeature): Boolean =
         tier.rank >= requiredTierFor(feature).rank
+
+    fun canCreateVoiceSlot(tier: SubscriptionTier, existingSlotsCount: Int): Boolean {
+        val cap = specFor(tier).maxPersonalVoiceSlots ?: return true
+        return existingSlotsCount < cap
+    }
+
+    fun nextTierForVoiceSlot(existingSlotsCount: Int): SubscriptionTier = when {
+        existingSlotsCount < 1 -> SubscriptionTier.FREE
+        existingSlotsCount < 2 -> SubscriptionTier.PRO
+        existingSlotsCount < 5 -> SubscriptionTier.PREMIUM
+        else -> SubscriptionTier.ULTRA
+    }
+
+    fun voiceSlotCapLabel(tier: SubscriptionTier): String =
+        specFor(tier).maxPersonalVoiceSlots?.toString() ?: "Unlimited"
+
+    fun isMediaUploadAllowed(tier: SubscriptionTier, totalBytes: Long): Boolean {
+        if (totalBytes < 0L) return false
+        val limit = specFor(tier).maxMediaUploadBytes ?: return true
+        return totalBytes <= limit
+    }
+
+    fun requiredTierForMediaUpload(totalBytes: Long): SubscriptionTier = when {
+        totalBytes <= FREE_MAX_MEDIA_BYTES -> SubscriptionTier.FREE
+        totalBytes <= PRO_MAX_MEDIA_BYTES -> SubscriptionTier.PRO
+        else -> SubscriptionTier.PREMIUM
+    }
+
+    fun mediaLimitLabel(tier: SubscriptionTier): String = when (val max = specFor(tier).maxMediaUploadBytes) {
+        null -> "Unlimited (chunked)"
+        else -> "${max / (1024 * 1024)} MB"
+    }
+
+    /**
+     * Entrepreneur Fix #1: 1-tap Text-Sharp 4:4:4 preset for crisp IDE/code readability.
+     * Returns (presetConfig, requiredTierIfGated). On Ultra, chroma444=true at crisp high bitrate.
+     */
+    fun textSharp444Preset(tier: SubscriptionTier): Pair<StreamQualityConfig, SubscriptionTier?> {
+        val spec = specFor(tier)
+        if (!spec.allowChroma444) {
+            val fallback = clampQuality(
+                tier,
+                StreamQualityConfig(
+                    width = spec.maxWidth,
+                    height = spec.maxHeight,
+                    fps = spec.maxFps.coerceAtMost(60),
+                    codec = "h264",
+                    bitrateKbps = 25_000,
+                    chroma444 = false,
+                    adaptiveBitrate = false,
+                ),
+            )
+            return Pair(fallback, SubscriptionTier.ULTRA)
+        }
+        val ultraSharp = StreamQualityConfig(
+            width = 3840,
+            height = 2160,
+            fps = 60,
+            codec = "hevc",
+            bitrateKbps = 45_000,
+            chroma444 = true,
+            adaptiveBitrate = false,
+        )
+        return Pair(ultraSharp, null)
+    }
+
+    /**
+     * Entrepreneur Fix #3: 1-click Virtual Display presets (no manual driver INF editing).
+     */
+    fun virtualDisplayPresets(): List<VirtualDisplayPreset> = listOf(
+        VirtualDisplayPreset(
+            id = "vdd_1080p",
+            label = "1080p 16:9",
+            subtitle = "1920×1080 · 60Hz · 100% DPI",
+            width = 1920,
+            height = 1080,
+            refreshHz = 60,
+            dpiScale = 100,
+            requiredTier = SubscriptionTier.FREE,
+        ),
+        VirtualDisplayPreset(
+            id = "vdd_2k",
+            label = "2K 16:9",
+            subtitle = "2560×1440 · 60Hz · 125% DPI",
+            width = 2560,
+            height = 1440,
+            refreshHz = 60,
+            dpiScale = 125,
+            requiredTier = SubscriptionTier.PRO,
+        ),
+        VirtualDisplayPreset(
+            id = "vdd_4k",
+            label = "4K 16:9",
+            subtitle = "3840×2160 · 60Hz · 150% DPI",
+            width = 3840,
+            height = 2160,
+            refreshHz = 60,
+            dpiScale = 150,
+            requiredTier = SubscriptionTier.PREMIUM,
+        ),
+        VirtualDisplayPreset(
+            id = "vdd_portrait_tablet",
+            label = "Portrait Tablet",
+            subtitle = "1600×2560 · 60Hz · 150% DPI",
+            width = 1600,
+            height = 2560,
+            refreshHz = 60,
+            dpiScale = 150,
+            requiredTier = SubscriptionTier.PRO,
+        ),
+    )
+
+    fun isVirtualDisplayPresetAllowed(tier: SubscriptionTier, preset: VirtualDisplayPreset): Boolean =
+        tier.rank >= preset.requiredTier.rank
 
     fun clampQuality(tier: SubscriptionTier, requested: StreamQualityConfig): StreamQualityConfig {
         val spec = specFor(tier)

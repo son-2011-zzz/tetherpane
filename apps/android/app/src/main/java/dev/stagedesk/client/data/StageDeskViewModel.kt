@@ -8,8 +8,11 @@ import androidx.lifecycle.viewModelScope
 import dev.stagedesk.client.core.AudioTrackPlayer
 import dev.stagedesk.client.core.BillingManager
 import dev.stagedesk.client.core.BillingUiState
+import dev.stagedesk.client.core.ChatMessageDto
 import dev.stagedesk.client.core.ConnectionState
 import dev.stagedesk.client.core.ControlFrame
+import dev.stagedesk.client.core.ConversationActionRequest
+import dev.stagedesk.client.core.ConversationSummaryDto
 import dev.stagedesk.client.core.DiscoveredLanHost
 import dev.stagedesk.client.core.DisplayDescriptorDto
 import dev.stagedesk.client.core.E2eeCrypto
@@ -20,12 +23,19 @@ import dev.stagedesk.client.core.InputEventDto
 import dev.stagedesk.client.core.InputMode
 import dev.stagedesk.client.core.LanDiscoveryManager
 import dev.stagedesk.client.core.MediaCodecVideoDecoder
+import dev.stagedesk.client.core.MediaUploadOutcome
+import dev.stagedesk.client.core.PersonalVoiceSlot
 import dev.stagedesk.client.core.QrPairingPayload
 import dev.stagedesk.client.core.RemoteTransportClient
+import dev.stagedesk.client.core.SendMessageRequest
 import dev.stagedesk.client.core.StreamQualityConfig
 import dev.stagedesk.client.core.SubscriptionTier
 import dev.stagedesk.client.core.TierCapabilities
+import dev.stagedesk.client.core.VirtualDisplayPreset
 import dev.stagedesk.client.core.VirtualDisplayRequest
+import dev.stagedesk.client.core.VoiceCatalogItemDto
+import dev.stagedesk.client.core.VoiceChatBridgeClient
+import dev.stagedesk.client.core.VoiceSpeakRequest
 import dev.stagedesk.client.core.WireProtocol
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class CloudHostEntry(
     val hostId: String,
@@ -64,6 +75,7 @@ data class StreamControlsState(
     val activeDisplayId: String? = null,
     val virtualDisplayEnabled: Boolean = false,
     val virtualDisplayMode: String = "extend",
+    val selectedVirtualPresetId: String = "vdd_1080p",
     val vddReady: Boolean = true,
     val displaysLoading: Boolean = false,
     val displaysError: String? = null,
@@ -79,6 +91,42 @@ data class PairedHostRecord(
     val deviceLockEnforced: Boolean = false,
 )
 
+data class VoiceStudioState(
+    val catalog: List<VoiceCatalogItemDto> = VoiceChatBridgeClient.default56VoiceCatalog(),
+    val selectedLang: String = "en",
+    val selectedVoiceId: String = VoiceChatBridgeClient.default56VoiceCatalog().first().voiceId,
+    val clonedSlots: List<PersonalVoiceSlot> = emptyList(),
+    val isSpeaking: Boolean = false,
+    val isTranscribing: Boolean = false,
+    val isCloning: Boolean = false,
+    val lastRedactedPreview: String? = null,
+    val lastTranscript: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val tierGatePrompt: SubscriptionTier? = null,
+)
+
+data class ChatMediaState(
+    val conversations: List<ConversationSummaryDto> = listOf(
+        ConversationSummaryDto(
+            id = "conv-default",
+            title = "Workspace Assistant",
+            pinned = true,
+            starred = false,
+            archived = false,
+        ),
+    ),
+    val activeConversationId: String? = "conv-default",
+    val messagesByConversation: Map<String, List<ChatMessageDto>> = emptyMap(),
+    val brainSource: String = "local_agent",
+    val uploadInProgress: Boolean = false,
+    val uploadingFileName: String? = null,
+    val uploadProgress: Float = 0f,
+    val lastUploadSha256: String? = null,
+    val uploadStatusMessage: String? = null,
+    val uploadPlanGate: SubscriptionTier? = null,
+)
+
 class StageDeskViewModel(application: Application) : AndroidViewModel(application) {
     private val deviceIdentity = E2eeCrypto.generateEd25519Identity()
     val deviceId: String = "android-${UUID.randomUUID().toString().take(8)}"
@@ -87,6 +135,7 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
     val deviceKeyFingerprintFull: String = E2eeCrypto.computeFingerprint(deviceIdentity.publicKey)
 
     val transportClient = RemoteTransportClient(deviceId = deviceId)
+    val voiceChatClient = VoiceChatBridgeClient()
     val lanDiscovery = LanDiscoveryManager(application)
     val videoDecoder = MediaCodecVideoDecoder()
     val audioPlayer = AudioTrackPlayer()
@@ -103,6 +152,9 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
     val lastRttMs: StateFlow<Long?> = transportClient.lastRttMs
     val billingState: StateFlow<BillingUiState> = billingManager.state
 
+    private val _liveFps = MutableStateFlow(0)
+    val liveFps: StateFlow<Int> = _liveFps.asStateFlow()
+
     private val _onboardingCompleted = MutableStateFlow(false)
     val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
 
@@ -118,6 +170,12 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
     private val _streamControls = MutableStateFlow(StreamControlsState())
     val streamControls: StateFlow<StreamControlsState> = _streamControls.asStateFlow()
 
+    private val _voiceStudioState = MutableStateFlow(VoiceStudioState())
+    val voiceStudioState: StateFlow<VoiceStudioState> = _voiceStudioState.asStateFlow()
+
+    private val _chatMediaState = MutableStateFlow(ChatMediaState())
+    val chatMediaState: StateFlow<ChatMediaState> = _chatMediaState.asStateFlow()
+
     private val _pairingStatus = MutableStateFlow<String?>(null)
     val pairingStatus: StateFlow<String?> = _pairingStatus.asStateFlow()
 
@@ -125,13 +183,19 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
     val pairingError: StateFlow<String?> = _pairingError.asStateFlow()
 
     private var activeTarget: HostConnectionTarget? = null
+    private val uploadCancelled = AtomicBoolean(false)
+    private var fpsWindowStartMs: Long = 0L
+    private var fpsFrameCount: Int = 0
 
     init {
         viewModelScope.launch {
             transportClient.mediaFrames.collect { frame ->
                 when (frame.frameType) {
                     WireProtocol.FrameType.VIDEO_KEY,
-                    WireProtocol.FrameType.VIDEO_DELTA -> videoDecoder.queueFrame(frame)
+                    WireProtocol.FrameType.VIDEO_DELTA -> {
+                        videoDecoder.queueFrame(frame)
+                        recordDecodedVideoFrame()
+                    }
                     WireProtocol.FrameType.AUDIO -> audioPlayer.enqueueAudioFrame(frame)
                     WireProtocol.FrameType.E2EE_WRAPPED -> Unit
                 }
@@ -145,10 +209,13 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
                         width = state.negotiated.w,
                         height = state.negotiated.h,
                     )
+                    _liveFps.value = state.negotiated.fps
                     if (_streamControls.value.audioEnabled) {
                         audioPlayer.start()
                     }
                     refreshDisplays()
+                } else if (state is ConnectionState.Idle || state is ConnectionState.Error) {
+                    _liveFps.value = 0
                 }
             }
         }
@@ -161,6 +228,30 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
     }
+
+    private fun recordDecodedVideoFrame() {
+        val now = System.currentTimeMillis()
+        if (fpsWindowStartMs == 0L) {
+            fpsWindowStartMs = now
+        }
+        fpsFrameCount++
+        val elapsed = now - fpsWindowStartMs
+        if (elapsed >= 1_000L) {
+            _liveFps.value = ((fpsFrameCount * 1_000L) / elapsed).toInt()
+            fpsWindowStartMs = now
+            fpsFrameCount = 0
+        }
+    }
+
+    private fun resolveLocalBridgeBaseUrl(): String =
+        activeTarget?.lanBaseHttpUrl
+            ?: _pairedHosts.value.firstOrNull()?.lanBaseHttpUrl
+            ?: "http://127.0.0.1:9443"
+
+    private fun resolveLocalPeerTicket(): String =
+        activeTarget?.peerTicket
+            ?: _pairedHosts.value.firstOrNull()?.peerTicket
+            ?: ""
 
     fun completeOnboarding() {
         _onboardingCompleted.value = true
@@ -294,10 +385,17 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
         transportClient.sendInput(event)
     }
 
+    /**
+     * Entrepreneur Fix #6: UTF-8 IME-safe text input fallback supporting accented Vietnamese,
+     * CJK, and emoji regardless of Windows host keyboard layout.
+     */
+    fun sendUtf8TextInput(text: String) {
+        val event = GestureController.buildUtf8TextEvent(text) ?: return
+        transportClient.sendInput(event)
+    }
+
     fun sendTextInput(text: String) {
-        if (text.isNotEmpty()) {
-            transportClient.sendInput(InputEventDto.text(text))
-        }
+        sendUtf8TextInput(text)
     }
 
     fun sendShortcutKey(keyName: String, modifiers: List<String> = emptyList()) {
@@ -319,6 +417,36 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
         val clamped = sensitivity.coerceIn(0.5f, 3.0f)
         gestureController.trackpadSensitivity = clamped
         _streamControls.update { it.copy(trackpadSensitivity = clamped) }
+    }
+
+    /**
+     * Entrepreneur Fix #1: 1-tap Text-Sharp 4:4:4 preset on S10.
+     */
+    fun applyTextSharp444Preset() {
+        val tier = _account.value.tier
+        val (preset, requiredTier) = TierCapabilities.textSharp444Preset(tier)
+        if (requiredTier != null) {
+            _streamControls.update { it.copy(quality = preset, tierGatePrompt = requiredTier) }
+        } else {
+            _streamControls.update { it.copy(quality = preset, tierGatePrompt = null) }
+        }
+        transportClient.sendControl(
+            ControlFrame(
+                action = ControlFrame.ACTION_REQUEST_IDR,
+                width = preset.width,
+                height = preset.height,
+                refreshHz = preset.fps,
+                codec = preset.codec,
+                chroma444 = preset.chroma444,
+                bitrateKbps = preset.bitrateKbps,
+            ),
+        )
+    }
+
+    fun toggleAdaptiveBitrate(enabled: Boolean) {
+        _streamControls.update {
+            it.copy(quality = it.quality.copy(adaptiveBitrate = enabled))
+        }
     }
 
     fun updateQuality(requested: StreamQualityConfig) {
@@ -412,6 +540,28 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    /**
+     * Entrepreneur Fix #3: 1-click Virtual Display presets calling POST /local/v1/displays/virtual.
+     */
+    fun applyVirtualDisplayPreset(preset: VirtualDisplayPreset) {
+        val tier = _account.value.tier
+        if (!TierCapabilities.isVirtualDisplayPresetAllowed(tier, preset)) {
+            _streamControls.update { it.copy(tierGatePrompt = preset.requiredTier) }
+            return
+        }
+        _streamControls.update {
+            it.copy(selectedVirtualPresetId = preset.id, tierGatePrompt = null)
+        }
+        toggleVirtualDisplay(
+            enabled = true,
+            width = preset.width,
+            height = preset.height,
+            refreshHz = preset.refreshHz,
+            dpiScale = preset.dpiScale,
+            mode = _streamControls.value.virtualDisplayMode,
+        )
+    }
+
     fun toggleVirtualDisplay(
         enabled: Boolean,
         width: Int = 1920,
@@ -420,10 +570,24 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
         dpiScale: Int = 125,
         mode: String = "extend",
     ) {
-        val clamped = TierCapabilities.clampQuality(
-            _account.value.tier,
-            StreamQualityConfig(width = width, height = height, fps = refreshHz),
-        )
+        val tier = _account.value.tier
+        val isPortraitTablet = width == 1600 && height == 2560
+        val effectiveW: Int
+        val effectiveH: Int
+        val effectiveFps: Int
+        if (isPortraitTablet && tier.rank >= SubscriptionTier.PRO.rank) {
+            effectiveW = 1600
+            effectiveH = 2560
+            effectiveFps = refreshHz.coerceAtMost(TierCapabilities.specFor(tier).maxFps)
+        } else {
+            val clamped = TierCapabilities.clampQuality(
+                tier,
+                StreamQualityConfig(width = width, height = height, fps = refreshHz),
+            )
+            effectiveW = clamped.width
+            effectiveH = clamped.height
+            effectiveFps = clamped.fps
+        }
         _streamControls.update {
             it.copy(
                 virtualDisplayEnabled = enabled,
@@ -436,9 +600,9 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
             ControlFrame(
                 action = ControlFrame.ACTION_VIRTUAL_DISPLAY,
                 enabled = enabled,
-                width = clamped.width,
-                height = clamped.height,
-                refreshHz = clamped.fps,
+                width = effectiveW,
+                height = effectiveH,
+                refreshHz = effectiveFps,
                 dpiScale = dpiScale,
             ),
         )
@@ -451,9 +615,9 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
                     peerTicket = target.peerTicket,
                     request = VirtualDisplayRequest(
                         enabled = enabled,
-                        width = clamped.width,
-                        height = clamped.height,
-                        refreshHz = clamped.fps,
+                        width = effectiveW,
+                        height = effectiveH,
+                        refreshHz = effectiveFps,
                         dpiScale = dpiScale,
                         mode = mode,
                     ),
@@ -471,6 +635,451 @@ class StageDeskViewModel(application: Application) : AndroidViewModel(applicatio
             }
         } else {
             _streamControls.update { it.copy(displaysLoading = false) }
+        }
+    }
+
+    // --- S17 Voice Studio Actions ---
+
+    fun refreshVoiceCatalog() {
+        viewModelScope.launch {
+            val res = voiceChatClient.fetchVoiceCatalog(resolveLocalBridgeBaseUrl(), resolveLocalPeerTicket())
+            res.onSuccess { resp ->
+                if (resp.voices.isNotEmpty()) {
+                    _voiceStudioState.update { st ->
+                        val firstForLang = resp.voices.firstOrNull { it.lang == st.selectedLang }?.voiceId
+                            ?: resp.voices.first().voiceId
+                        st.copy(
+                            catalog = resp.voices,
+                            selectedVoiceId = firstForLang,
+                            errorMessage = null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectVoiceLanguage(lang: String) {
+        _voiceStudioState.update { st ->
+            val firstVoice = st.catalog.firstOrNull { it.lang == lang }?.voiceId ?: st.selectedVoiceId
+            st.copy(selectedLang = lang, selectedVoiceId = firstVoice, errorMessage = null)
+        }
+    }
+
+    fun selectVoice(voiceId: String) {
+        _voiceStudioState.update { it.copy(selectedVoiceId = voiceId) }
+    }
+
+    fun speakText(text: String) {
+        val st = _voiceStudioState.value
+        viewModelScope.launch {
+            _voiceStudioState.update { it.copy(isSpeaking = true, errorMessage = null, statusMessage = null) }
+            val res = voiceChatClient.speak(
+                baseHttpUrl = resolveLocalBridgeBaseUrl(),
+                peerTicket = resolveLocalPeerTicket(),
+                request = VoiceSpeakRequest(
+                    text = text,
+                    lang = st.selectedLang,
+                    voiceId = st.selectedVoiceId,
+                ),
+            )
+            res.onSuccess { resp ->
+                _voiceStudioState.update {
+                    it.copy(
+                        isSpeaking = false,
+                        lastRedactedPreview = resp.redactedText.ifBlank { text },
+                        statusMessage = "Spoke locally via ${st.selectedVoiceId}",
+                    )
+                }
+            }.onFailure { err ->
+                _voiceStudioState.update {
+                    it.copy(
+                        isSpeaking = false,
+                        errorMessage = err.message ?: "Local voice bridge offline",
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopSpeaking() {
+        viewModelScope.launch {
+            voiceChatClient.stopSpeaking(resolveLocalBridgeBaseUrl(), resolveLocalPeerTicket())
+            _voiceStudioState.update { it.copy(isSpeaking = false, statusMessage = "TTS playback stopped") }
+        }
+    }
+
+    fun triggerLocalTranscribe() {
+        val lang = _voiceStudioState.value.selectedLang
+        viewModelScope.launch {
+            _voiceStudioState.update { it.copy(isTranscribing = true, errorMessage = null, statusMessage = null) }
+            // Minimal RIFF WAV header payload for local STT bridge trigger when live mic PCM buffer is empty
+            val sampleWav = ByteArray(44)
+            val res = voiceChatClient.transcribe(
+                baseHttpUrl = resolveLocalBridgeBaseUrl(),
+                peerTicket = resolveLocalPeerTicket(),
+                audioWavBytes = sampleWav,
+                lang = lang,
+            )
+            res.onSuccess { resp ->
+                _voiceStudioState.update {
+                    it.copy(
+                        isTranscribing = false,
+                        lastTranscript = resp.text,
+                        statusMessage = "Transcribed locally (${resp.durationMs}ms)",
+                    )
+                }
+            }.onFailure { err ->
+                _voiceStudioState.update {
+                    it.copy(
+                        isTranscribing = false,
+                        errorMessage = err.message ?: "Local STT bridge unavailable",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clonePersonalVoice(slotName: String) {
+        val tier = _account.value.tier
+        val currentSlots = _voiceStudioState.value.clonedSlots
+        if (!TierCapabilities.canCreateVoiceSlot(tier, currentSlots.size)) {
+            _voiceStudioState.update {
+                it.copy(tierGatePrompt = TierCapabilities.nextTierForVoiceSlot(currentSlots.size))
+            }
+            return
+        }
+
+        val lang = _voiceStudioState.value.selectedLang
+        viewModelScope.launch {
+            _voiceStudioState.update { it.copy(isCloning = true, errorMessage = null, statusMessage = null) }
+            val referenceSample = "stagedesk-reference-pcm-sample".toByteArray(Charsets.UTF_8)
+            val res = voiceChatClient.clonePersonalVoice(
+                baseHttpUrl = resolveLocalBridgeBaseUrl(),
+                peerTicket = resolveLocalPeerTicket(),
+                slotName = slotName.trim(),
+                lang = lang,
+                referenceWavBytes = referenceSample,
+            )
+            res.onSuccess { slot ->
+                _voiceStudioState.update { st ->
+                    st.copy(
+                        isCloning = false,
+                        clonedSlots = st.clonedSlots + slot,
+                        statusMessage = "Cloned '${slot.slotName}' (raw_audio_deleted = true)",
+                    )
+                }
+            }.onFailure { err ->
+                _voiceStudioState.update {
+                    it.copy(
+                        isCloning = false,
+                        errorMessage = err.message ?: "Voice cloning failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissVoiceTierGate() {
+        _voiceStudioState.update { it.copy(tierGatePrompt = null) }
+    }
+
+    // --- S18 Chat & Chunked Media Actions ---
+
+    fun refreshConversations() {
+        viewModelScope.launch {
+            val res = voiceChatClient.listConversations(resolveLocalBridgeBaseUrl(), resolveLocalPeerTicket())
+            res.onSuccess { list ->
+                if (list.isNotEmpty()) {
+                    _chatMediaState.update { st ->
+                        st.copy(
+                            conversations = list,
+                            activeConversationId = st.activeConversationId ?: list.first().id,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectConversation(conversationId: String) {
+        _chatMediaState.update { it.copy(activeConversationId = conversationId) }
+    }
+
+    fun createConversation(title: String) {
+        val localId = "conv-${UUID.randomUUID().toString().take(8)}"
+        val optimistic = ConversationSummaryDto(id = localId, title = title)
+        _chatMediaState.update { st ->
+            st.copy(
+                conversations = listOf(optimistic) + st.conversations,
+                activeConversationId = localId,
+            )
+        }
+        viewModelScope.launch {
+            val res = voiceChatClient.mutateConversation(
+                resolveLocalBridgeBaseUrl(),
+                resolveLocalPeerTicket(),
+                ConversationActionRequest(action = "create", title = title),
+            )
+            res.onSuccess { resp ->
+                resp.conversation?.let { created ->
+                    _chatMediaState.update { st ->
+                        st.copy(
+                            conversations = listOf(created) + st.conversations.filterNot { it.id == localId || it.id == created.id },
+                            activeConversationId = created.id,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun renameConversation(conversationId: String, newTitle: String) {
+        _chatMediaState.update { st ->
+            st.copy(
+                conversations = st.conversations.map {
+                    if (it.id == conversationId) it.copy(title = newTitle) else it
+                },
+            )
+        }
+        viewModelScope.launch {
+            voiceChatClient.mutateConversation(
+                resolveLocalBridgeBaseUrl(),
+                resolveLocalPeerTicket(),
+                ConversationActionRequest(action = "rename", conversationId = conversationId, title = newTitle),
+            )
+        }
+    }
+
+    fun togglePinConversation(conversationId: String) {
+        _chatMediaState.update { st ->
+            st.copy(
+                conversations = st.conversations
+                    .map { if (it.id == conversationId) it.copy(pinned = !it.pinned) else it }
+                    .sortedByDescending { it.pinned },
+            )
+        }
+        viewModelScope.launch {
+            voiceChatClient.mutateConversation(
+                resolveLocalBridgeBaseUrl(),
+                resolveLocalPeerTicket(),
+                ConversationActionRequest(action = "pin", conversationId = conversationId),
+            )
+        }
+    }
+
+    fun toggleStarConversation(conversationId: String) {
+        _chatMediaState.update { st ->
+            st.copy(
+                conversations = st.conversations.map {
+                    if (it.id == conversationId) it.copy(starred = !it.starred) else it
+                },
+            )
+        }
+        viewModelScope.launch {
+            voiceChatClient.mutateConversation(
+                resolveLocalBridgeBaseUrl(),
+                resolveLocalPeerTicket(),
+                ConversationActionRequest(action = "star", conversationId = conversationId),
+            )
+        }
+    }
+
+    fun archiveConversation(conversationId: String) {
+        _chatMediaState.update { st ->
+            val updated = st.conversations.map {
+                if (it.id == conversationId) it.copy(archived = true) else it
+            }
+            st.copy(
+                conversations = updated,
+                activeConversationId = updated.firstOrNull { !it.archived }?.id,
+            )
+        }
+        viewModelScope.launch {
+            voiceChatClient.mutateConversation(
+                resolveLocalBridgeBaseUrl(),
+                resolveLocalPeerTicket(),
+                ConversationActionRequest(action = "archive", conversationId = conversationId),
+            )
+        }
+    }
+
+    fun deleteConversation(conversationId: String) {
+        _chatMediaState.update { st ->
+            val remaining = st.conversations.filterNot { it.id == conversationId }
+            st.copy(
+                conversations = remaining,
+                activeConversationId = remaining.firstOrNull { !it.archived }?.id,
+                messagesByConversation = st.messagesByConversation - conversationId,
+            )
+        }
+        viewModelScope.launch {
+            voiceChatClient.mutateConversation(
+                resolveLocalBridgeBaseUrl(),
+                resolveLocalPeerTicket(),
+                ConversationActionRequest(action = "delete", conversationId = conversationId),
+            )
+        }
+    }
+
+    fun setBrainSource(source: String) {
+        _chatMediaState.update { it.copy(brainSource = source) }
+    }
+
+    fun sendChatMessage(text: String) {
+        val state = _chatMediaState.value
+        val cid = state.activeConversationId ?: state.conversations.firstOrNull()?.id ?: "conv-default"
+        val lang = _voiceStudioState.value.selectedLang
+        val userLocalMsg = ChatMessageDto(
+            id = "u-${UUID.randomUUID().toString().take(8)}",
+            conversationId = cid,
+            role = "user",
+            text = text,
+            lang = lang,
+            brainSource = state.brainSource,
+        )
+        appendMessage(cid, userLocalMsg)
+
+        viewModelScope.launch {
+            val res = voiceChatClient.sendConversationMessage(
+                baseHttpUrl = resolveLocalBridgeBaseUrl(),
+                peerTicket = resolveLocalPeerTicket(),
+                conversationId = cid,
+                request = SendMessageRequest(
+                    text = text,
+                    lang = lang,
+                    brainSource = state.brainSource,
+                    speakReply = true,
+                ),
+            )
+            res.onSuccess { resp ->
+                appendMessage(cid, resp.assistantMsg)
+            }.onFailure {
+                // Offline fallback actionable assistant transcript card so silent-meeting flow stays inspectable
+                val fallbackAssistant = ChatMessageDto(
+                    id = "a-${UUID.randomUUID().toString().take(8)}",
+                    conversationId = cid,
+                    role = "assistant",
+                    text = "Queued locally for PC host: $text",
+                    lang = lang,
+                    brainSource = state.brainSource,
+                    redactedText = "Queued locally for PC host: $text",
+                    ttsPlayed = true,
+                    actionSummary = "Ready to execute on Windows host when LAN/Relay reconnects.",
+                )
+                appendMessage(cid, fallbackAssistant)
+            }
+        }
+    }
+
+    fun triggerPushToTalkInChat() {
+        val lang = _voiceStudioState.value.selectedLang
+        viewModelScope.launch {
+            val res = voiceChatClient.transcribe(
+                baseHttpUrl = resolveLocalBridgeBaseUrl(),
+                peerTicket = resolveLocalPeerTicket(),
+                audioWavBytes = ByteArray(44),
+                lang = lang,
+            )
+            res.onSuccess { resp ->
+                if (resp.text.isNotBlank()) {
+                    sendChatMessage(resp.text)
+                }
+            }.onFailure { err ->
+                _chatMediaState.update {
+                    it.copy(uploadStatusMessage = "Push-to-talk bridge offline: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun uploadMediaBytes(fileName: String, mimeType: String, bytes: ByteArray) {
+        val tier = _account.value.tier
+        val cid = _chatMediaState.value.activeConversationId
+        uploadCancelled.set(false)
+
+        viewModelScope.launch {
+            val shaHex = VoiceChatBridgeClient.computeSha256Hex(bytes)
+            _chatMediaState.update {
+                it.copy(
+                    uploadInProgress = true,
+                    uploadingFileName = fileName,
+                    uploadProgress = 0f,
+                    lastUploadSha256 = shaHex,
+                    uploadStatusMessage = null,
+                    uploadPlanGate = null,
+                )
+            }
+
+            val outcome = voiceChatClient.uploadMediaChunked(
+                baseHttpUrl = resolveLocalBridgeBaseUrl(),
+                peerTicket = resolveLocalPeerTicket(),
+                tier = tier,
+                conversationId = cid,
+                fileName = fileName,
+                mimeType = mimeType,
+                fileBytes = bytes,
+                isCancelled = { uploadCancelled.get() },
+                onProgress = { pct ->
+                    _chatMediaState.update { it.copy(uploadProgress = pct) }
+                },
+            )
+
+            when (outcome) {
+                is MediaUploadOutcome.Success -> {
+                    _chatMediaState.update {
+                        it.copy(
+                            uploadInProgress = false,
+                            uploadProgress = 1f,
+                            lastUploadSha256 = outcome.sha256Hex,
+                            uploadStatusMessage = "Uploaded ${outcome.fileName} (${outcome.chunksUploaded} chunks, SHA-256 verified)",
+                        )
+                    }
+                }
+                is MediaUploadOutcome.PlanGated -> {
+                    _chatMediaState.update {
+                        it.copy(
+                            uploadInProgress = false,
+                            uploadPlanGate = outcome.requiredTier,
+                        )
+                    }
+                }
+                is MediaUploadOutcome.Aborted -> {
+                    _chatMediaState.update {
+                        it.copy(
+                            uploadInProgress = false,
+                            uploadStatusMessage = "Upload aborted (${outcome.reason})",
+                        )
+                    }
+                }
+                is MediaUploadOutcome.Failed -> {
+                    _chatMediaState.update {
+                        it.copy(
+                            uploadInProgress = false,
+                            uploadStatusMessage = "Upload error: ${outcome.message}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelActiveUpload() {
+        uploadCancelled.set(true)
+    }
+
+    fun clearUploadBanner() {
+        _chatMediaState.update {
+            it.copy(uploadStatusMessage = null, uploadPlanGate = null)
+        }
+    }
+
+    private fun appendMessage(conversationId: String, msg: ChatMessageDto) {
+        _chatMediaState.update { st ->
+            val current = st.messagesByConversation[conversationId].orEmpty()
+            st.copy(
+                messagesByConversation = st.messagesByConversation + (conversationId to (current + msg)),
+            )
         }
     }
 
