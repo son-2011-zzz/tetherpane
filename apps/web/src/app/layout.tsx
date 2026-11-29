@@ -16,10 +16,43 @@ const jetbrainsMono = JetBrains_Mono({
   display: 'swap',
 });
 
+const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://tetherpane.com';
+
 export const metadata: Metadata = {
-  title: 'StageDesk — Remote Desktop & Virtual Extended Display',
+  metadataBase: new URL(appUrl),
+  title: {
+    default: 'TetherPane — Crisp 4:4:4 Remote Display & Local AI Voice',
+    template: '%s | TetherPane',
+  },
   description:
-    'Low-latency hardware-accelerated remote desktop, HiDPI virtual extended display, and end-to-end encrypted 4G/5G cloud relay for Windows and Android.',
+    'Turn any Android phone or tablet into a low-latency Windows monitor, HiDPI virtual extended display, and 100% local voice & MCP bridge — zero cloud audio uploads, zero VPN plumbing.',
+  icons: {
+    icon: [{ url: '/icon.svg', type: 'image/svg+xml' }],
+    shortcut: '/icon.svg',
+  },
+  openGraph: {
+    type: 'website',
+    siteName: 'TetherPane',
+    url: appUrl,
+    title: 'TetherPane — Crisp 4:4:4 Remote Display & Local AI Voice',
+    description:
+      'Stream crisp 4:4:4 Windows displays over local Wi-Fi or zero-knowledge E2EE 4G/5G relay with 100% local voice and 13-tool MCP control.',
+    images: [
+      {
+        url: '/og-card.svg',
+        width: 1200,
+        height: 630,
+        alt: 'TetherPane — Crisp 4:4:4 remote screens and local AI voice, tethered to your desk.',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'TetherPane — Crisp 4:4:4 Remote Display & Local AI Voice',
+    description:
+      'Low-latency 4:4:4 Windows remote & virtual display for Android with 100% local voice and MCP control.',
+    images: ['/og-card.svg'],
+  },
 };
 
 export default function RootLayout({

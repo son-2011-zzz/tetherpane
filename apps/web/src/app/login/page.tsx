@@ -65,7 +65,7 @@ export default function LoginPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: 'oauth',
-          email: 'alex@stagedesk.example',
+          email: 'alex@tetherpane.com',
           display_name: 'Alex Rivera',
           auth_provider: 'google',
         }),
@@ -123,7 +123,7 @@ export default function LoginPage() {
 
         <div className="mt-3 rounded-md border border-border bg-surface px-4 py-3 text-center text-xs text-text-muted max-w-[420px]">
           <p className="font-semibold text-text">Local Seeded Demo Account</p>
-          <p className="mt-1 font-mono">alex@stagedesk.example / StageDeskDemo2026!</p>
+          <p className="mt-1 font-mono">alex@tetherpane.com / TetherPaneDemo2026!</p>
           <Button
             size="sm"
             variant="ghost"

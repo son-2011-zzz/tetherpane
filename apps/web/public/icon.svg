@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="TetherPane Logo">
+  <defs>
+    <linearGradient id="tp-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f766e" />
+      <stop offset="100%" stop-color="#0b5c56" />
+    </linearGradient>
+    <linearGradient id="tp-pane-back" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ccfbf1" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#99f6e4" stop-opacity="0.14" />
+    </linearGradient>
+  </defs>
+
+  <!-- Opaque square base (store-compliant) -->
+  <rect width="512" height="512" rx="108" fill="url(#tp-bg)" />
+
+  <!-- Back workstation display pane (beveled frame) -->
+  <rect x="76" y="108" width="248" height="204" rx="28" fill="url(#tp-pane-back)" stroke="#ccfbf1" stroke-width="22" />
+  <!-- Subtle titlebar lines inside workstation pane -->
+  <rect x="112" y="150" width="92" height="16" rx="8" fill="#ccfbf1" opacity="0.9" />
+  <rect x="112" y="182" width="144" height="14" rx="7" fill="#ccfbf1" opacity="0.5" />
+  <rect x="112" y="210" width="110" height="14" rx="7" fill="#ccfbf1" opacity="0.35" />
+
+  <!-- Front tethered extended/handheld display pane -->
+  <rect x="208" y="198" width="228" height="206" rx="28" fill="#ffffff" />
+  <rect x="232" y="222" width="180" height="158" rx="16" fill="#0b1714" />
+  <!-- Crisp 4:4:4 code lines inside front pane -->
+  <rect x="254" y="252" width="96" height="14" rx="7" fill="#2dd4bf" />
+  <rect x="254" y="280" width="132" height="12" rx="6" fill="#f2f7f5" opacity="0.9" />
+  <rect x="254" y="306" width="84" height="12" rx="6" fill="#9eb5ac" opacity="0.75" />
+  <rect x="254" y="332" width="116" height="12" rx="6" fill="#f2f7f5" opacity="0.65" />
+
+  <!-- Geometric tether bridge + secure anchor node linking the two panes -->
+  <path d="M196 312 L196 346 C196 358 206 366 218 366 L248 366" fill="none" stroke="#ffffff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="208" cy="202" r="30" fill="#0f766e" stroke="#ffffff" stroke-width="14" />
+  <circle cx="208" cy="202" r="10" fill="#2dd4bf" />
+</svg>

@@ -1,4 +1,4 @@
-# StageDesk Design System — Component Specifications
+# TetherPane Design System — Component Specifications
 
 All 12 core primitives derived from `replica/recon.md` and mapped to `replica/design/tokens.json` / `replica/design/tokens.css`. Components consume semantic CSS custom properties only (zero raw hex values) and support full keyboard navigation and WCAG 2.2 AA contrast.
 

@@ -61,12 +61,12 @@ export function AuthForm({
 
   const title =
     variant === 'email-signup'
-      ? 'Create your StageDesk account'
+      ? 'Create your TetherPane workspace'
       : variant === 'password-reset'
         ? 'Reset your password'
         : variant === 'oauth'
           ? 'Continue with Google'
-          : 'Sign in to StageDesk';
+          : 'Sign in to TetherPane';
 
   const activeError = fieldError || error;
 

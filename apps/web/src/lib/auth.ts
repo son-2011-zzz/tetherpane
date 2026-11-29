@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { signSessionCookieValue, verifySessionCookieValue } from './crypto';
 import { DEMO_USER_ID, getStore, type ProfileRecord } from './store';
 
-export const SESSION_COOKIE_NAME = 'stagedesk_session';
+export const SESSION_COOKIE_NAME = 'tetherpane_session';
 
 export function attachSessionCookie(res: NextResponse, userId: string): NextResponse {
   res.cookies.set(SESSION_COOKIE_NAME, signSessionCookieValue(userId), {
@@ -28,7 +28,7 @@ export function clearSessionCookie(res: NextResponse): NextResponse {
 
 /**
  * Resolves the authenticated user from:
- * 1. Signed HTTP-only `stagedesk_session` cookie
+ * 1. Signed HTTP-only `tetherpane_session` cookie
  * 2. `Authorization: Bearer <signed-token>` (for Windows Host / Android Client API calls)
  * 3. In non-production dev/demo mode when no auth header/cookie is set and allowDemoFallback is true,
  *    falls back to the seeded demo account only if explicitly requested via X-Demo-Session: 1.

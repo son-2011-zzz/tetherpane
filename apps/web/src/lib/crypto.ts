@@ -42,7 +42,7 @@ interface KeyPairBundle {
   publicKeyPem: string;
 }
 
-const globalForKeys = globalThis as unknown as { __stagedeskEd25519?: KeyPairBundle };
+const globalForKeys = globalThis as unknown as { __tetherpaneEd25519?: KeyPairBundle };
 
 function decodeMaybeBase64Pem(raw: string): string {
   if (raw.includes('BEGIN PRIVATE KEY') || raw.includes('BEGIN PUBLIC KEY')) {
@@ -52,8 +52,8 @@ function decodeMaybeBase64Pem(raw: string): string {
 }
 
 export function getEd25519KeyPair(): KeyPairBundle {
-  if (globalForKeys.__stagedeskEd25519) {
-    return globalForKeys.__stagedeskEd25519;
+  if (globalForKeys.__tetherpaneEd25519) {
+    return globalForKeys.__tetherpaneEd25519;
   }
 
   const envPriv = process.env.ENTITLEMENT_ED25519_PRIVATE_KEY;
@@ -61,14 +61,14 @@ export function getEd25519KeyPair(): KeyPairBundle {
     const privateKey = crypto.createPrivateKey(decodeMaybeBase64Pem(envPriv.trim()));
     const publicKey = crypto.createPublicKey(privateKey);
     const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-    globalForKeys.__stagedeskEd25519 = { privateKey, publicKey, publicKeyPem };
-    return globalForKeys.__stagedeskEd25519;
+    globalForKeys.__tetherpaneEd25519 = { privateKey, publicKey, publicKeyPem };
+    return globalForKeys.__tetherpaneEd25519;
   }
 
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-  globalForKeys.__stagedeskEd25519 = { privateKey, publicKey, publicKeyPem };
-  return globalForKeys.__stagedeskEd25519;
+  globalForKeys.__tetherpaneEd25519 = { privateKey, publicKey, publicKeyPem };
+  return globalForKeys.__tetherpaneEd25519;
 }
 
 function canonicalize(value: unknown): string {
@@ -259,7 +259,7 @@ export function verifyPassword(password: string, stored: string): boolean {
 }
 
 export function signSessionCookieValue(userId: string): string {
-  const secret = process.env.SESSION_COOKIE_SECRET ?? 'dev-stagedesk-session-secret-change-in-prod';
+  const secret = process.env.SESSION_COOKIE_SECRET ?? 'dev-tetherpane-session-secret-change-in-prod';
   const payload = Buffer.from(
     JSON.stringify({ sub: userId, iat: Math.floor(Date.now() / 1000) }),
     'utf8',
@@ -272,7 +272,7 @@ export function verifySessionCookieValue(value: string | undefined | null): stri
   if (!value) return null;
   const [payload, sig] = value.split('.');
   if (!payload || !sig) return null;
-  const secret = process.env.SESSION_COOKIE_SECRET ?? 'dev-stagedesk-session-secret-change-in-prod';
+  const secret = process.env.SESSION_COOKIE_SECRET ?? 'dev-tetherpane-session-secret-change-in-prod';
   const expected = crypto.createHmac('sha256', secret).update(payload, 'utf8').digest('base64url');
   const a = Buffer.from(sig, 'utf8');
   const b = Buffer.from(expected, 'utf8');

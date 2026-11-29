@@ -3,13 +3,13 @@ interface Bucket {
   resetAt: number;
 }
 
-const globalForRate = globalThis as unknown as { __stagedeskRateBuckets?: Map<string, Bucket> };
+const globalForRate = globalThis as unknown as { __tetherpaneRateBuckets?: Map<string, Bucket> };
 
 function getBuckets(): Map<string, Bucket> {
-  if (!globalForRate.__stagedeskRateBuckets) {
-    globalForRate.__stagedeskRateBuckets = new Map();
+  if (!globalForRate.__tetherpaneRateBuckets) {
+    globalForRate.__tetherpaneRateBuckets = new Map();
   }
-  return globalForRate.__stagedeskRateBuckets;
+  return globalForRate.__tetherpaneRateBuckets;
 }
 
 export function checkRateLimit(

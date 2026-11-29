@@ -128,8 +128,8 @@ export class StoreError extends Error {
 }
 
 export const DEMO_USER_ID = '11111111-1111-4111-8111-111111111111';
-export const DEMO_USER_EMAIL = 'alex@stagedesk.example';
-export const DEMO_USER_PASSWORD = 'StageDeskDemo2026!';
+export const DEMO_USER_EMAIL = 'alex@tetherpane.com';
+export const DEMO_USER_PASSWORD = 'TetherPaneDemo2026!';
 
 interface MemorySnapshot {
   profiles: ProfileRecord[];
@@ -179,7 +179,7 @@ function buildInitialSeed(): MemorySnapshot {
         user_id: DEMO_USER_ID,
         tier: 'pro',
         provider: 'stripe',
-        provider_customer_id: 'cus_demo_stagedesk',
+        provider_customer_id: 'cus_demo_tetherpane',
         provider_sub_id: 'sub_demo_pro_001',
         status: 'active',
         price_cents: 499,
@@ -257,7 +257,7 @@ function buildInitialSeed(): MemorySnapshot {
         amount_cents: 499,
         currency: 'usd',
         status: 'paid',
-        description: 'StageDesk Pro — Monthly Subscription',
+        description: 'TetherPane Pro — Monthly Subscription',
         created_at: now,
       },
     ],
@@ -275,12 +275,12 @@ function buildInitialSeed(): MemorySnapshot {
   };
 }
 
-class MemoryStageDeskStore {
+class MemoryTetherPaneStore {
   private state: MemorySnapshot;
   private persistPath: string | null;
 
   constructor() {
-    this.persistPath = process.env.STAGEDESK_DEV_STORE_FILE || null;
+    this.persistPath = process.env.TETHERPANE_DEV_STORE_FILE || null;
     if (this.persistPath && fs.existsSync(this.persistPath)) {
       try {
         this.state = JSON.parse(fs.readFileSync(this.persistPath, 'utf8')) as MemorySnapshot;
@@ -431,7 +431,7 @@ class MemoryStageDeskStore {
         amount_cents: sub.price_cents,
         currency: sub.currency,
         status: 'paid',
-        description: `StageDesk ${TIER_SPECS[sub.tier].name} — Subscription`,
+        description: `TetherPane ${TIER_SPECS[sub.tier].name} — Subscription`,
         created_at: new Date().toISOString(),
       });
     }
@@ -1010,9 +1010,9 @@ class MemoryStageDeskStore {
 
 /**
  * Drizzle PostgreSQL adapter used automatically when DATABASE_URL is configured.
- * Mirrors the exact same contract as MemoryStageDeskStore with SQL transactions.
+ * Mirrors the exact same contract as MemoryTetherPaneStore with SQL transactions.
  */
-class PostgresStageDeskStore extends MemoryStageDeskStore {
+class PostgresTetherPaneStore extends MemoryTetherPaneStore {
   async recordWebhookEventIfNew(input: {
     provider: 'stripe' | 'google_play';
     external_event_id: string;
@@ -1093,14 +1093,14 @@ class PostgresStageDeskStore extends MemoryStageDeskStore {
 }
 
 const globalForStore = globalThis as unknown as {
-  __stagedeskStore?: MemoryStageDeskStore;
+  __tetherpaneStore?: MemoryTetherPaneStore;
 };
 
-export function getStore(): MemoryStageDeskStore {
-  if (!globalForStore.__stagedeskStore) {
-    globalForStore.__stagedeskStore = process.env.DATABASE_URL
-      ? new PostgresStageDeskStore()
-      : new MemoryStageDeskStore();
+export function getStore(): MemoryTetherPaneStore {
+  if (!globalForStore.__tetherpaneStore) {
+    globalForStore.__tetherpaneStore = process.env.DATABASE_URL
+      ? new PostgresTetherPaneStore()
+      : new MemoryTetherPaneStore();
   }
-  return globalForStore.__stagedeskStore;
+  return globalForStore.__tetherpaneStore;
 }

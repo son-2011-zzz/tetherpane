@@ -3,19 +3,19 @@ import postgres from 'postgres';
 import * as schema from './schema';
 
 const globalForDb = globalThis as unknown as {
-  __stagedeskPgClient?: ReturnType<typeof postgres>;
-  __stagedeskDb?: ReturnType<typeof drizzle<typeof schema>>;
+  __tetherpanePgClient?: ReturnType<typeof postgres>;
+  __tetherpaneDb?: ReturnType<typeof drizzle<typeof schema>>;
 };
 
 export function getPostgresDb() {
   const url = process.env.DATABASE_URL;
   if (!url) return null;
-  if (!globalForDb.__stagedeskDb) {
+  if (!globalForDb.__tetherpaneDb) {
     const client = postgres(url, { prepare: false, max: 5 });
-    globalForDb.__stagedeskPgClient = client;
-    globalForDb.__stagedeskDb = drizzle(client, { schema });
+    globalForDb.__tetherpanePgClient = client;
+    globalForDb.__tetherpaneDb = drizzle(client, { schema });
   }
-  return globalForDb.__stagedeskDb;
+  return globalForDb.__tetherpaneDb;
 }
 
 export { schema };

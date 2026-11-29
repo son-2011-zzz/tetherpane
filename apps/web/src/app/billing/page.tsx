@@ -167,7 +167,7 @@ export default function BillingPage() {
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold text-text">
-                  StageDesk {currentSpec.name}
+                  TetherPane {currentSpec.name}
                 </h2>
                 <StatusBadge
                   variant={data.subscription.status === 'active' ? 'online-lan' : 'error'}

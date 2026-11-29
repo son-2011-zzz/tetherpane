@@ -44,8 +44,9 @@ describe('Clean-Room Wire Protocol (RD Binary Media Frame & E2EE)', () => {
     expect(client.supported).toBe(true);
     expect(host.supported).toBe(true);
 
-    const clientAes = await deriveAes256GcmKeyFromX25519(client.privateKey!, host.publicKeyB64);
-    const hostAes = await deriveAes256GcmKeyFromX25519(host.privateKey!, client.publicKeyB64);
+    const sessionId = 'sess-wire-protocol-test';
+    const clientAes = await deriveAes256GcmKeyFromX25519(client.privateKey!, host.publicKeyB64, sessionId);
+    const hostAes = await deriveAes256GcmKeyFromX25519(host.privateKey!, client.publicKeyB64, sessionId);
 
     const innerPayload = new Uint8Array([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1e]);
     const wrappedBytes = await wrapE2eeRdFrame(
@@ -68,5 +69,8 @@ describe('Clean-Room Wire Protocol (RD Binary Media Frame & E2EE)', () => {
     expect(unwrapped.frameType).toBe(FrameType.VIDEO_KEY);
     expect(unwrapped.seq).toBe(7);
     expect(Array.from(unwrapped.payload)).toEqual(Array.from(innerPayload));
+
+    const otherSessionKey = await deriveAes256GcmKeyFromX25519(client.privateKey!, host.publicKeyB64, 'sess-other');
+    await expect(unwrapE2eeRdFrame(outer, otherSessionKey)).rejects.toThrow();
   });
 });
