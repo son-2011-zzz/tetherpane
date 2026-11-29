@@ -201,7 +201,10 @@ async fn run_attachment(
         }
     };
     let _ = timeout(Duration::from_millis(250), async {
-        if socket.close(None).await.is_ok() {
+        if end.received_close {
+            // Reading a peer close queues Tungstenite's matching response.
+            let _ = socket.flush().await;
+        } else if socket.close(None).await.is_ok() {
             while let Some(Ok(message)) = socket.next().await {
                 if message.is_close() {
                     break;

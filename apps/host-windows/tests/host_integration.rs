@@ -859,12 +859,29 @@ async fn outbound_host_relay_stream_rolls_back_when_revoked() {
         loop {
             if let Message::Close(Some(frame)) = ws.next().await.unwrap().unwrap() {
                 assert_eq!(frame.reason, "revoked");
+                ws.flush()
+                    .await
+                    .expect("flush client close acknowledgement");
+                assert!(
+                    ws.next().await.is_none(),
+                    "relay should finish the close handshake"
+                );
                 break;
             }
         }
     })
     .await
     .expect("signed kill closes the Android peer");
+
+    let health: Value = http
+        .get(format!("http://{relay_addr}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["active_sessions"], 0);
 
     let stopped = tokio::time::timeout(watchdog, async {
         loop {

@@ -666,6 +666,7 @@ pub(crate) enum StreamPeer {
 pub(crate) struct StreamEnd {
     pub reason: String,
     pub error: Option<String>,
+    pub received_close: bool,
 }
 
 impl StreamEnd {
@@ -673,6 +674,7 @@ impl StreamEnd {
         Self {
             reason: reason.into(),
             error: None,
+            received_close: false,
         }
     }
 
@@ -680,14 +682,19 @@ impl StreamEnd {
         Self {
             reason: reason.into(),
             error: Some(error),
+            received_close: false,
         }
     }
 
     fn from_close(frame: Option<axum::extract::ws::CloseFrame<'_>>) -> Self {
-        Self::closed(match frame {
+        let reason = match frame {
             Some(frame) if !frame.reason.is_empty() => frame.reason.into_owned(),
             _ => "peer_closed".into(),
-        })
+        };
+        Self {
+            received_close: true,
+            ..Self::closed(reason)
+        }
     }
 }
 
@@ -815,7 +822,7 @@ where
     };
     if let Ok(txt) = welcome.to_json() {
         if !send_ws_message(&mut ws_tx, Message::Text(txt)).await {
-            return StreamEnd::failed("send_failed", "Could not send welcome.".into());
+            return stream_send_failure(&mut ws_rx, "Could not send welcome.").await;
         }
     }
 
@@ -849,7 +856,7 @@ where
             changed = kill_rx.changed() => {
                 if changed.is_ok() && *kill_rx.borrow() {
                     send_ws_message(&mut ws_tx, Message::Close(None)).await;
-                    break StreamEnd::closed("local_disconnect");
+                    break Ok(StreamEnd::closed("local_disconnect"));
                 }
             }
             incoming = ws_rx.next() => {
@@ -861,14 +868,18 @@ where
                                 let active_id = state.active_display_id.read().unwrap().clone();
                                 let allow_stylus = state.tier_caps().allow_444_stylus;
                                 if let Err(err) = state.input.inject(&event, &displays, &active_id, allow_stylus) {
-                                    send_ws_error(&mut ws_tx, "input_rejected", err).await;
+                                    if !send_ws_error(&mut ws_tx, "input_rejected", err).await {
+                                        break Err("Could not send input error.");
+                                    }
                                 }
                             }
                             Ok(ControlMessage::Control { action }) => {
                                 match action {
                                     ControlAction::SwitchMonitor { display_id } => {
                                         if let Err(err) = state.switch_active_display(&display_id) {
-                                            send_ws_error(&mut ws_tx, "display_error", err).await;
+                                            if !send_ws_error(&mut ws_tx, "display_error", err).await {
+                                                break Err("Could not send display error.");
+                                            }
                                         } else {
                                             force_idr.store(true, Ordering::SeqCst);
                                         }
@@ -898,7 +909,9 @@ where
                                             preset.as_ref().map(|preset| preset.label.clone()),
                                             preset.map(|preset| preset.id),
                                         ) {
-                                            send_ws_error(&mut ws_tx, "plan_gated", msg).await;
+                                            if !send_ws_error(&mut ws_tx, "plan_gated", msg).await {
+                                                break Err("Could not send plan error.");
+                                            }
                                         }
                                     }
                                     ControlAction::KvmClipboard { mime, data_b64, seq: _ } => {
@@ -907,7 +920,9 @@ where
                                             kvm.set_clipboard(mime, data_b64)
                                         };
                                         if let Err(msg) = clip_res {
-                                            send_ws_error(&mut ws_tx, "clipboard_rejected", msg).await;
+                                            if !send_ws_error(&mut ws_tx, "clipboard_rejected", msg).await {
+                                                break Err("Could not send clipboard error.");
+                                            }
                                         }
                                     }
                                 }
@@ -916,7 +931,7 @@ where
                                 let pong = ControlMessage::Pong { ts_ms };
                                 if let Ok(s) = pong.to_json() {
                                     if !send_ws_message(&mut ws_tx, Message::Text(s)).await {
-                                        break StreamEnd::failed("send_failed", "Could not send pong.".into());
+                                        break Err("Could not send pong.");
                                     }
                                 }
                             }
@@ -929,9 +944,9 @@ where
                             let _ = cipher.unwrap_frame(&outer);
                         }
                     }
-                    Some(Ok(Message::Close(frame))) => break StreamEnd::from_close(frame),
-                    Some(Err(error)) => break StreamEnd::failed("receive_failed", error.to_string()),
-                    None => break StreamEnd::closed("connection_lost"),
+                    Some(Ok(Message::Close(frame))) => break Ok(StreamEnd::from_close(frame)),
+                    Some(Err(error)) => break Ok(StreamEnd::failed("receive_failed", error.to_string())),
+                    None => break Ok(StreamEnd::closed("connection_lost")),
                     _ => {}
                 }
             }
@@ -955,7 +970,7 @@ where
                     let wire = wrapped.encode();
                     let wire_len = wire.len() as u64;
                     if !send_ws_message(&mut ws_tx, Message::Binary(wire)).await {
-                        break StreamEnd::failed("send_failed", "Could not send video.".into());
+                        break Err("Could not send video.");
                     }
                     state.frames_sent.fetch_add(1, Ordering::Relaxed);
                     state.bytes_sent.fetch_add(wire_len, Ordering::Relaxed);
@@ -979,7 +994,7 @@ where
                     if let Ok(wrapped) = cipher.wrap_frame(&inner, outer_seq, ts) {
                         let wire = wrapped.encode();
                         if !send_ws_message(&mut ws_tx, Message::Binary(wire)).await {
-                            break StreamEnd::failed("send_failed", "Could not send audio.".into());
+                            break Err("Could not send audio.");
                         }
                         if transport == "relay" {
                             state.relay.frame_forwarded();
@@ -992,20 +1007,50 @@ where
         }
     };
 
+    let end = match end {
+        Ok(end) => end,
+        Err(details) => stream_send_failure(&mut ws_rx, details).await,
+    };
+
     // Explicit drop guarantees audio shutdown, session deregistration, and
     // display-topology rollback even if the loop exited via error or unwind.
     drop(topology_guard);
     end
 }
 
-async fn send_ws_error(ws_tx: &mut (impl Sink<Message> + Unpin), code: &str, message: String) {
+async fn stream_send_failure<Error>(
+    ws_rx: &mut (impl Stream<Item = Result<Message, Error>> + Unpin),
+    details: &str,
+) -> StreamEnd {
+    // The peer can have queued a close while our outbound write was in flight.
+    let close = tokio::time::timeout(Duration::from_millis(150), async {
+        while let Some(Ok(message)) = ws_rx.next().await {
+            if let Message::Close(frame) = message {
+                return Some(StreamEnd::from_close(frame));
+            }
+        }
+        None
+    })
+    .await;
+    close
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| StreamEnd::failed("send_failed", details.into()))
+}
+
+async fn send_ws_error(
+    ws_tx: &mut (impl Sink<Message> + Unpin),
+    code: &str,
+    message: String,
+) -> bool {
     let emsg = ControlMessage::Error {
         code: code.to_string(),
         message,
     };
     if let Ok(s) = emsg.to_json() {
-        send_ws_message(ws_tx, Message::Text(s)).await;
+        return send_ws_message(ws_tx, Message::Text(s)).await;
     }
+    true
 }
 
 async fn send_ws_message(ws_tx: &mut (impl Sink<Message> + Unpin), message: Message) -> bool {
