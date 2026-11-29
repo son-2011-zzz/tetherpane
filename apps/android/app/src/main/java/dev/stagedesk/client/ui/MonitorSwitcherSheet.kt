@@ -1,0 +1,319 @@
+package dev.stagedesk.client.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Monitor
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import dev.stagedesk.client.core.DisplayDescriptorDto
+import dev.stagedesk.client.core.SubscriptionTier
+import dev.stagedesk.client.core.TierCapabilities
+import dev.stagedesk.client.data.StageDeskViewModel
+import dev.stagedesk.client.ui.components.BadgeVariant
+import dev.stagedesk.client.ui.components.StatusBadge
+import dev.stagedesk.client.ui.components.TierGateBanner
+import dev.stagedesk.client.ui.theme.StageDeskColors
+
+/**
+ * S11 — Android Monitor Switcher & Virtual Extended Display
+ * - Enumerates GET /local/v1/displays
+ * - Switches active physical monitor via WS control `switch_monitor`
+ * - Toggles HiDPI Virtual Extended Display via POST /local/v1/displays/virtual
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MonitorSwitcherSheet(
+    viewModel: StageDeskViewModel,
+    onUpgradeClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val displays by viewModel.displays.collectAsState()
+    val controls by viewModel.streamControls.collectAsState()
+    val account by viewModel.account.collectAsState()
+    val tierSpec = TierCapabilities.specFor(account.tier)
+
+    var selectedVirtualMode by remember { mutableStateOf(controls.virtualDisplayMode) }
+    var selectedVirtualRes by remember { mutableStateOf(Pair(1920, 1080)) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = StageDeskColors.Surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Monitors & Extended Display",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = StageDeskColors.TextPrimary,
+                )
+                IconButton(onClick = { viewModel.refreshDisplays() }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh displays",
+                        tint = StageDeskColors.Primary,
+                    )
+                }
+            }
+
+            if (controls.displaysLoading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Querying host monitors…", style = MaterialTheme.typography.bodyMedium, color = StageDeskColors.TextSecondary)
+                }
+            }
+
+            controls.displaysError?.let { err ->
+                StatusBadge(label = err, variant = BadgeVariant.ERROR)
+            }
+
+            // Physical & active display list
+            Text(
+                text = "Connected Displays",
+                style = MaterialTheme.typography.titleMedium,
+                color = StageDeskColors.TextPrimary,
+            )
+
+            if (displays.isEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = StageDeskColors.SurfaceVariant),
+                ) {
+                    Text(
+                        text = "Primary Windows monitor active. Tap Refresh to enumerate all physical and virtual outputs.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = StageDeskColors.TextSecondary,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            } else {
+                displays.forEach { display ->
+                    MonitorCard(
+                        display = display,
+                        selected = display.id == controls.activeDisplayId || display.isActive,
+                        onSelect = { viewModel.selectDisplay(display.id) },
+                    )
+                }
+            }
+
+            // Virtual Extended Display Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = StageDeskColors.SurfaceVariant),
+                border = BorderStroke(1.dp, StageDeskColors.Outline),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Virtual Extended Display",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = StageDeskColors.TextPrimary,
+                            )
+                            Text(
+                                text = if (controls.vddReady) {
+                                    "Spin up a HiDPI virtual monitor on Windows (up to ${tierSpec.maxWidth}x${tierSpec.maxHeight}@${tierSpec.maxFps}Hz)."
+                                } else {
+                                    "Install Virtual Display Driver on your Windows host first."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StageDeskColors.TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = controls.virtualDisplayEnabled,
+                            enabled = controls.vddReady,
+                            onCheckedChange = { enabled ->
+                                viewModel.toggleVirtualDisplay(
+                                    enabled = enabled,
+                                    width = selectedVirtualRes.first,
+                                    height = selectedVirtualRes.second,
+                                    refreshHz = tierSpec.maxFps.coerceAtMost(60),
+                                    dpiScale = 125,
+                                    mode = selectedVirtualMode,
+                                )
+                            },
+                        )
+                    }
+
+                    // Extend vs Mirror mode selector
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("extend" to "Extend Desktop", "mirror" to "Mirror Primary").forEach { (key, label) ->
+                            FilterChip(
+                                selected = selectedVirtualMode == key,
+                                onClick = {
+                                    selectedVirtualMode = key
+                                    if (controls.virtualDisplayEnabled) {
+                                        viewModel.toggleVirtualDisplay(
+                                            enabled = true,
+                                            width = selectedVirtualRes.first,
+                                            height = selectedVirtualRes.second,
+                                            refreshHz = tierSpec.maxFps.coerceAtMost(60),
+                                            mode = key,
+                                        )
+                                    }
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+
+                    // Virtual display resolution pills
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            Triple("1080p", 1920, 1080),
+                            Triple("2K", 2560, 1440),
+                            Triple("4K", 3840, 2160),
+                        ).forEach { (label, w, h) ->
+                            val allowed = w <= tierSpec.maxWidth && h <= tierSpec.maxHeight
+                            FilterChip(
+                                selected = selectedVirtualRes == Pair(w, h),
+                                onClick = {
+                                    if (allowed) {
+                                        selectedVirtualRes = Pair(w, h)
+                                        if (controls.virtualDisplayEnabled) {
+                                            viewModel.toggleVirtualDisplay(
+                                                enabled = true,
+                                                width = w,
+                                                height = h,
+                                                refreshHz = tierSpec.maxFps.coerceAtMost(60),
+                                                mode = selectedVirtualMode,
+                                            )
+                                        }
+                                    } else {
+                                        viewModel.reportTierGate(
+                                            if (w >= 3840) SubscriptionTier.PREMIUM else SubscriptionTier.PRO,
+                                        )
+                                    }
+                                },
+                                label = { Text(if (allowed) label else "$label 🔒") },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (account.tier == SubscriptionTier.FREE) {
+                TierGateBanner(
+                    requiredTier = SubscriptionTier.PRO,
+                    message = "Free tier caps virtual extended displays at 1080p 30fps. Upgrade to Pro for 2K 60fps or Premium for 4K 60fps.",
+                    onUpgradeClick = onUpgradeClick,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun MonitorCard(
+    display: DisplayDescriptorDto,
+    selected: Boolean,
+    onSelect: () -> Unit,
+) {
+    Card(
+        onClick = onSelect,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) StageDeskColors.Primary.copy(alpha = 0.14f) else StageDeskColors.SurfaceVariant,
+        ),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) StageDeskColors.Primary else StageDeskColors.Outline,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Monitor,
+                contentDescription = display.label,
+                tint = if (selected) StageDeskColors.Primary else StageDeskColors.TextSecondary,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = buildString {
+                        append(display.label)
+                        if (display.isPrimary) append(" · Primary")
+                        if (display.isVirtual) append(" · Virtual")
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = StageDeskColors.TextPrimary,
+                )
+                Text(
+                    text = "${display.width}×${display.height} · ${display.refreshHz}Hz · ${display.dpiScale}% DPI",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = StageDeskColors.TextSecondary,
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Selected monitor",
+                    tint = StageDeskColors.Primary,
+                )
+            }
+        }
+    }
+}
