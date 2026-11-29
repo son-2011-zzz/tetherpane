@@ -1,6 +1,6 @@
 feature,area,priority,original,clone,notes
 Pair Windows host with Android device via LAN QR code scan,pairing,must,yes,partial,Live host invite/redeem and peer stream passed; Android QR camera and device installation pending.
-Discover and connect to Windows host over local LAN without account,pairing,must,yes,partial,Android DNS-SD and manual address flow exist; host discovery advertisement and live LAN pairing unverified.
+Discover and connect to Windows host over local LAN without account,pairing,must,yes,partial,"The Host UDP responder returned the live HTTP port over loopback, and account-free pairing and streaming passed with a test client. Android uses DNS-SD and manual entry. Automatic discovery between the shipped clients remains unverified."
 Stream Windows desktop screen with hardware-accelerated H.264/HEVC up to 1080p 30fps,streaming,must,yes,partial,Synthetic MJPEG/RD streaming verified; hardware H.264/HEVC encoding is unavailable.
 Recover automatically from display mode changes or UAC desktop switches during streaming,streaming,must,yes,partial,Host has DXGI recovery and fallback; live UAC and display-mode transitions unverified.
 Stream low-latency PC system audio to Android client,audio,must,yes,partial,Synthetic and WASAPI paths exist; Windows audio to a physical Android device unverified.
@@ -11,10 +11,10 @@ Blank host physical screen with privacy screen mode during remote control,privac
 Switch between connected physical monitors on Windows host,display,must,yes,partial,Display selection and coordinate mapping tests passed; physical multi-monitor switch unverified.
 Spin up HiDPI virtual extended display on Windows host,display,must,yes,partial,Four preset profiles and topology rollback verified; virtual display driver/hardware pending.
 Sign up and sign in via email or Google OAuth on web portal,account,must,yes,partial,Email signup and sign-in passed; verified Google OAuth is pending.
-Connect Android client to host over E2EE 4G/5G cloud relay,relay,must,yes,partial,Ed25519 and E2EE byte forwarding passed on loopback; deployed host attachment and phone/4G/5G pending.
-Manage Free Pro Premium and Ultra subscription checkout via Stripe,billing,must,yes,partial,"Local upgrade, Free gating, sandbox portal and downgrade passed; live Stripe keys and purchases pending."
-Manage linked PCs and paired mobile devices from account dashboard,account,must,yes,yes,"Signed-in dashboard, host/device registration, PC caps for all four tiers and device actions verified."
-Rotate pairing keys and permanently delete user account and personal data,privacy,must,yes,partial,Entitlement rotation and local account wipe verified; production persistence and provider cancellation pending.
+Connect Android client to host over E2EE 4G/5G cloud relay,relay,must,yes,partial,"The loopback client decrypted MJPEG and PCM after the Windows Host attached outbound to the Relay. Signed kill and topology rollback passed, with intermittent close delivery on repeat runs. Deployed relay and physical Android over 4G/5G are pending."
+Manage Free Pro Premium and Ultra subscription checkout via Stripe,billing,must,yes,partial,"Sandbox checkout and portal passed. PGlite verified persistent subscriptions, invoices and webhook deduplication. Live Stripe purchases and refunds are pending."
+Manage linked PCs and paired mobile devices from account dashboard,account,must,yes,yes,"Dashboard flows passed. PGlite verified host and device persistence, tier caps, device lock and revocation."
+Rotate pairing keys and permanently delete user account and personal data,privacy,must,yes,yes,"The Host generates ephemeral X25519 invite keys. Rust verified invite expiry and redemption, and PGlite verified signed entitlement rotation and account-wide SQL deletion. Live Stripe cancellation is tracked under billing."
 Local Speech-to-Text (Whisper/ONNX) across 7 languages,voice,must,yes,partial,Seven-language fixture/callback paths worked; real Whisper/ONNX model accuracy unverified.
 Local Neural Text-to-Speech with 56 voices across 7 languages and credential redaction,voice,must,yes,partial,"56 catalog voices, PCM fallback and credential redaction verified; trained neural speech unverified."
 Local Personal Voice Cloning with non-reversible embeddings immediate raw-audio deletion and tier slot caps,voice,must,yes,yes,"Local voice vector extraction, raw WAV cleanup and all four slot limits passed."
@@ -25,12 +25,12 @@ Zero-Steal Ghost Pointer UIA/OCR desktop and browser tab automation preserving f
 Stream Remote Desktop and Extended Display up to 2K 60fps,streaming,should,yes,partial,Pro resolution and FPS caps and 2K profile exercised; live 2K60 streaming unverified.
 Stream Remote Desktop and Extended Display up to 4K 60fps,streaming,should,yes,partial,Premium resolution and FPS caps and 4K profile exercised; live 4K60 streaming unverified.
 Pin and configure Windows Host auto-start and optional elevated UAC/lock-screen service mode,host,should,yes,partial,"Windows startup and service scripts present; startup, lock screen and elevation unverified."
-Sync account profile and host list across up to 2 5 or 10 PCs by tier,account,should,yes,partial,Account API cap and list behavior passed; durable production/multi-PC sync unverified.
-Enforce hardware-bound Device Lock with per-device keys and instant revocation,security,should,yes,partial,"Premium lock toggles, fingerprint enforcement and 403 revocation passed locally; physical hardware keys pending."
+Sync account profile and host list across up to 2 5 or 10 PCs by tier,account,should,yes,yes,"PGlite verified profile and host data across SQL store instances, including concurrent registration under caps of 1, 2, 5 and 10 PCs."
+Enforce hardware-bound Device Lock with per-device keys and instant revocation,security,should,yes,partial,"PGlite verified fingerprint enforcement and persisted revocation. Loopback verified HTTP 403 on reconnect. Signed close delivery was intermittent, and physical hardware keys are pending."
 Support 2-way mouse and keyboard sharing across 2 Windows PCs on same OS,kvm,should,yes,partial,KVM topology and edge checks passed locally; two live Windows peers unverified.
 Support transient in-memory cross-device clipboard sync between active peers,kvm,should,yes,yes,Rust verified the in-memory clipboard and rejection above the 2 MB limit.
-Subscribe to Pro and Premium tiers via Google Play in-app billing on Android,billing,should,yes,partial,Play Billing integration is present; signed APK and production receipt verification pending.
-Prioritize cloud relay routing by subscription tier,relay,should,yes,partial,Tickets carry validated tier priority and the relay stores it; throughput prioritization unverified.
+Subscribe to Pro and Premium tiers via Google Play in-app billing on Android,billing,should,yes,partial,"Play Billing integration is present and PGlite verified fixture webhook persistence and deduplication. Signed APK and production receipt verification are pending."
+Prioritize cloud relay routing by subscription tier,relay,should,yes,partial,"PGlite verified persisted tier priorities and signed relay tickets carried priority on loopback. Throughput prioritization remains unverified."
 Cache offline-grace cryptographic entitlement tickets signed with Ed25519,security,should,yes,yes,Signed offline-grace entitlement installed on the host; expiry and fingerprint validation covered in Rust.
 Ed25519-verified Playbook manifest checking (fail-closed) and zero-PII anchor scrubbing,playbooks,should,yes,yes,Valid and tampered Ed25519 manifests plus zero-PII scrubbing verified locally.
 1-click Multi-IDE MCP Auto-Linker for Claude Code Cursor Windsurf Codex Antigravity Gemini CLI and OpenCode,agent-bridge,should,yes,yes,"IDE linker verified in a temporary configuration tree, with real user configurations untouched."
@@ -46,9 +46,9 @@ Audio auto-ducking and passive hotword wake control,voice,could,yes,partial,Audi
 macOS and Linux desktop hosts,platforms,should,yes,skip,Out of scope: Initial release targets Windows Host + Android Client only
 iOS mobile client (.IPA / App Store),platforms,should,yes,skip,Out of scope: Initial release targets Android Client only
 Original brand identity assets playbooks and existing user network,assets,could,yes,skip,Clean-room rule: brand name palette assets and user base cannot be copied
-Text-sharp 4:4:4 preset and live latency/FPS HUD badge on mobile stream,streaming,should,no,partial,Desktop/mobile Chromium preview verifies live latency/FPS and 4:4:4 toggle; Android APK pending.
+Text-sharp 4:4:4 preset and live latency/FPS HUD badge on mobile stream,streaming,should,no,partial,"Chromium verified the 4:4:4 toggle and live latency/FPS on passing runs. The loopback preview intermittently timed out waiting for latency. Android APK testing is pending."
 Safe display-topology rollback on host disconnect or driver error,display,must,no,yes,Rust guard tests and real loopback disconnect restored the baseline; no physical mode changed during QA.
 One-click virtual display resolution and DPI presets (1080p/2K/4K/tablet),display,should,no,yes,All four presets passed Rust integration; live synthetic portrait preset measured 1600 x 2560.
 Actionable text transcript card alongside every voice TTS response,voice,must,no,yes,Voice endpoint and rendered actionable transcript card matched the redacted speech output.
-One-click subscription cancel and self-serve GDPR data wipe,billing,must,no,partial,Sandbox cancellation and local GDPR deletion passed on both viewports; live providers pending.
-UTF-8 IME-safe text input fallback across mixed OS keyboard locales,input,must,no,partial,Chromium composition/UTF-8 and Rust dry-run input passed; device IME and OS injection pending.
+One-click subscription cancel and self-serve GDPR data wipe,billing,must,no,partial,"Browser sandbox cancellation and deletion passed on both viewports. PGlite verified the SQL deletion cascade. Live provider cancellation is pending."
+UTF-8 IME-safe text input fallback across mixed OS keyboard locales,input,must,no,partial,"Chromium composition and Rust dry-run UTF-8 input passed. Intermittent preview timeouts occurred before the input step. Device IME and OS injection are pending."

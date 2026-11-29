@@ -1,6 +1,6 @@
 # TetherPane QA findings
 
-Review date 2026-11-29. The local integration suite has zero open S1/S2 defects. Production launch still has two S2 blockers.
+Review date 2026-11-29. Wave 3 preflight found 0 open S1 defects and 1 open S2 defect in local and production-software readiness. Physical-device checks, deployed services, and live owner credentials remain release gates.
 
 | ID | Severity | Status | Finding and verification |
 | --- | --- | --- | --- |
@@ -13,7 +13,8 @@ Review date 2026-11-29. The local integration suite has zero open S1/S2 defects.
 | QA-07 | S2 | Closed | Host synthetic mode could still use OS input, and JPEG video could be announced as H.264. Synthetic runs now dry-run input and the Host negotiates its implemented MJPEG codec. The Rust stream integration and three-process smoke pass. |
 | QA-08 | S1 | Closed in source | Host LAN mode allowed unauthenticated administration. Management now requires loopback with a local Host and same-origin browser requests. Paired peers require a valid ticket for remote controls and can revoke their own device. Host integration and loopback smoke verify the supported paths. |
 | QA-09 | S1 | Closed in source | Sandbox auth and billing could run in production. Production requires configured secrets, demo authentication stays in development, and unverified Android receipts cannot activate a paid tier in production. Local email auth, billing sandbox, and deletion regression tests pass. |
-| REL-01 | S2 | Open for production | The PostgreSQL adapter still inherits in-memory account/device/subscription writes. Local deletion clears the memory copy and the SQL path now also clears that snapshot. Durable multi-instance account and billing lifecycle verification requires a complete adapter and a disposable production-like database. |
-| REL-02 | S2 | Open for production | The relay server, signed tickets, and simulated peers pass over loopback. The Windows daemon still needs a tested production host attachment path before a physical Android client can verify real 4G/5G streaming. |
+| QA-10 | S3 | Open | The full Playwright run failed on the desktop stream preview. After the Local E2EE Loopback click, the HUD stayed at its disconnected values and the latency assertion timed out. The targeted rerun passed 7 of 8 cases and reproduced the same timeout once on mobile. |
+| REL-01 | S2 | Closed | The Drizzle PostgreSQL store persists accounts, credentials, hosts, devices, billing, entitlements, and relay state. All 10 tests in `postgres-store.test.ts` passed against PGlite with `replica/schema.sql` followed by `0001_web_store.sql`. They verified cross-instance persistence, concurrent tier caps, webhook deduplication and transaction rollback, entitlement rotation, tenant isolation, and GDPR cascades. |
+| REL-02 | S2 | Open | The outbound attachment in `relay_client.rs` streamed encrypted MJPEG and PCM to the test client through the live Relay. The three-process smoke completed 8/8 on its first run, including signed `kill-session`, Host topology rollback, and HTTP 403 on reconnect. The close assertion failed in 1 of 8 smoke repeats and 3 of 12 Rust Host integration suite repeats. In Rust, the Host reported `receive_failed` instead of `revoked` after signed kill. |
 
 The feature matrix records remaining capabilities and verification gaps for Android APKs, hardware encoding and multi-monitor behavior, Google OAuth and Play billing, transactional email, and live neural voice.
