@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use tetherpane_host::{
     build_router,
     capture::CaptureMode,
+    relay_client::{self, AttachRequest},
     state::{HostConfig, HostState},
 };
 use tracing_subscriber::EnvFilter;
@@ -64,7 +65,51 @@ async fn main() {
         .expect("failed to bind TetherPane Host listener");
     let addr = listener.local_addr().expect("bound Host socket address");
     *state.bind_addr.write().unwrap() = addr.to_string();
-    let app = build_router(state);
+    let discovery_addr = std::env::var("TETHERPANE_DISCOVERY_ADDR").unwrap_or_else(|_| {
+        if addr.ip().is_loopback() {
+            "127.0.0.1:38444".into()
+        } else {
+            "0.0.0.0:38444".into()
+        }
+    });
+    match discovery_addr.parse() {
+        Ok(bind) => match state
+            .discovery
+            .start(bind, addr.port(), &state.host_id, &state.host_name)
+            .await
+        {
+            Ok(addr) => tracing::info!(%addr, "LAN discovery listening"),
+            Err(error) => tracing::warn!(%error, "Could not start LAN discovery"),
+        },
+        Err(error) => tracing::warn!(%error, "Invalid TETHERPANE_DISCOVERY_ADDR"),
+    }
+    match (
+        std::env::var("TETHERPANE_RELAY_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty()),
+        std::env::var("TETHERPANE_RELAY_TICKET")
+            .ok()
+            .filter(|value| !value.trim().is_empty()),
+    ) {
+        (Some(relay_url), Some(relay_ticket)) => {
+            if let Err(error) = relay_client::attach(
+                state.clone(),
+                AttachRequest {
+                    relay_url,
+                    relay_ticket,
+                },
+            )
+            .await
+            {
+                tracing::warn!(%error, "Could not configure relay attachment");
+            }
+        }
+        (None, None) => {}
+        _ => tracing::warn!(
+            "Set both TETHERPANE_RELAY_URL and TETHERPANE_RELAY_TICKET to attach at startup"
+        ),
+    }
+    let app = build_router(state.clone());
 
     tracing::info!(
         addr = %addr,
@@ -76,6 +121,11 @@ async fn main() {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            relay_client::detach(&state).await;
+        }
+    })
     .await
     .expect("TetherPane Host server exited unexpectedly");
 }

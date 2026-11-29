@@ -8,7 +8,7 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use qrcode::{render::svg, QrCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -27,11 +27,13 @@ use uuid::Uuid;
 use crate::{
     audio::spawn_audio_capture,
     capture::CaptureEngine,
+    discovery::DiscoveryStatus,
     displays::{
         detect_vdd_readiness, virtual_display_presets, DisplayBounds, DisplayInventory,
         VirtualDisplayRequest, VirtualDisplayResponse,
     },
     kvm::{KvmPeerLink, MAX_CLIPBOARD_BYTES},
+    relay_client::{self, AttachRequest, RelayStatus},
     state::{
         fingerprint_pubkey, ActiveSessionHandle, ActiveSessionSummary, DeviceStatus,
         DisplayTopologyGuard, HostSettings, HostState, PairedDeviceRecord,
@@ -595,6 +597,28 @@ pub struct StreamQuery {
     pub ticket: Option<String>,
 }
 
+pub async fn attach_relay(
+    State(state): State<Arc<HostState>>,
+    Json(request): Json<AttachRequest>,
+) -> impl IntoResponse {
+    match relay_client::attach(state, request).await {
+        Ok(status) => (StatusCode::ACCEPTED, Json(status)).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
+    }
+}
+
+pub async fn detach_relay(State(state): State<Arc<HostState>>) -> Json<RelayStatus> {
+    Json(relay_client::detach(&state).await)
+}
+
+pub async fn relay_status(State(state): State<Arc<HostState>>) -> Json<RelayStatus> {
+    Json(state.relay.status())
+}
+
+pub async fn discovery_status(State(state): State<Arc<HostState>>) -> Json<DiscoveryStatus> {
+    Json(state.discovery.status().await)
+}
+
 /// `WS /local/v1/stream` (auth header: `X-Peer-Ticket`)
 pub async fn ws_stream_handler(
     ws: WebSocketUpgrade,
@@ -627,75 +651,130 @@ pub async fn ws_stream_handler(
         }
     };
 
-    ws.on_upgrade(move |socket| handle_stream_session(socket, state, device))
-        .into_response()
+    ws.on_upgrade(move |socket: WebSocket| async move {
+        let (tx, rx) = socket.split();
+        handle_stream_session(tx, rx, state, StreamPeer::Lan(device)).await;
+    })
+    .into_response()
 }
 
-async fn handle_stream_session(
-    socket: WebSocket,
-    state: Arc<HostState>,
-    device: PairedDeviceRecord,
-) {
-    let (mut ws_tx, mut ws_rx) = socket.split();
+pub(crate) enum StreamPeer {
+    Lan(PairedDeviceRecord),
+    Relay { session_id: String },
+}
 
-    // 1. Wait for client `hello` frame (timeout 10s).
-    let hello_msg = tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(Ok(msg)) = ws_rx.next().await {
-            if let Message::Text(txt) = msg {
-                if let Ok(parsed) = ControlMessage::from_json(&txt) {
-                    return Some(parsed);
+pub(crate) struct StreamEnd {
+    pub reason: String,
+    pub error: Option<String>,
+}
+
+impl StreamEnd {
+    pub(crate) fn closed(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            error: None,
+        }
+    }
+
+    pub(crate) fn failed(reason: &str, error: String) -> Self {
+        Self {
+            reason: reason.into(),
+            error: Some(error),
+        }
+    }
+
+    fn from_close(frame: Option<axum::extract::ws::CloseFrame<'_>>) -> Self {
+        Self::closed(match frame {
+            Some(frame) if !frame.reason.is_empty() => frame.reason.into_owned(),
+            _ => "peer_closed".into(),
+        })
+    }
+}
+
+pub(crate) async fn handle_stream_session<Tx, Rx, Error>(
+    mut ws_tx: Tx,
+    mut ws_rx: Rx,
+    state: Arc<HostState>,
+    peer: StreamPeer,
+) -> StreamEnd
+where
+    Tx: Sink<Message> + Unpin,
+    Rx: Stream<Item = Result<Message, Error>> + Unpin,
+    Error: std::fmt::Display,
+{
+    let hello_msg = match tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match ws_rx.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(parsed) = ControlMessage::from_json(&text) {
+                        return Ok(parsed);
+                    }
                 }
+                Some(Ok(Message::Close(frame))) => return Err(StreamEnd::from_close(frame)),
+                Some(Err(error)) => {
+                    return Err(StreamEnd::failed("receive_failed", error.to_string()))
+                }
+                None => return Err(StreamEnd::closed("connection_lost")),
+                _ => {}
             }
         }
-        None
     })
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(Ok(message)) => Some(message),
+        Ok(Err(end)) => return end,
+        Err(_) => None,
+    };
 
-    let (client_pub_b64, client_caps) = match hello_msg {
+    let (client_pub_b64, client_caps, hello_device_id) = match hello_msg {
         Some(ControlMessage::Hello {
             protocol_version,
             client_ephemeral_pub_b64,
-            device_id: _,
+            device_id,
             capabilities,
-        }) if protocol_version == PROTOCOL_VERSION => (client_ephemeral_pub_b64, capabilities),
+        }) if protocol_version == PROTOCOL_VERSION => {
+            (client_ephemeral_pub_b64, capabilities, device_id)
+        }
         _ => {
-            let err = ControlMessage::Error {
-                code: "handshake_failed".into(),
-                message: "Expected valid protocol_version=1 hello frame.".into(),
-            };
-            if let Ok(txt) = err.to_json() {
-                let _ = ws_tx.send(Message::Text(txt)).await;
-            }
-            let _ = ws_tx.send(Message::Close(None)).await;
-            return;
+            let error = "Expected valid protocol_version=1 hello frame.".to_string();
+            send_ws_error(&mut ws_tx, "handshake_failed", error.clone()).await;
+            send_ws_message(&mut ws_tx, Message::Close(None)).await;
+            return StreamEnd::failed("handshake_failed", error);
         }
     };
 
-    // 2. Negotiate capabilities bounded by active subscription tier & derive X25519 E2EE cipher.
-    let session_id = format!("sess-{}", Uuid::new_v4().simple());
+    let (session_id, device_id, device_name, transport) = match peer {
+        StreamPeer::Lan(device) => (
+            format!("sess-{}", Uuid::new_v4().simple()),
+            device.device_id,
+            device.device_name,
+            "lan",
+        ),
+        StreamPeer::Relay { session_id } => {
+            (session_id, hello_device_id, "Relay client".into(), "relay")
+        }
+    };
     let host_ephemeral = EphemeralKeyPair::generate();
     let cipher = match host_ephemeral.derive_session_cipher(&client_pub_b64, session_id.as_bytes())
     {
         Ok(c) => c,
         Err(err) => {
-            let emsg = ControlMessage::Error {
-                code: "e2ee_key_error".into(),
-                message: err.to_string(),
-            };
-            if let Ok(txt) = emsg.to_json() {
-                let _ = ws_tx.send(Message::Text(txt)).await;
-            }
-            let _ = ws_tx.send(Message::Close(None)).await;
-            return;
+            let error = err.to_string();
+            send_ws_error(&mut ws_tx, "e2ee_key_error", error.clone()).await;
+            send_ws_message(&mut ws_tx, Message::Close(None)).await;
+            return StreamEnd::failed("e2ee_key_error", error);
         }
     };
 
     let caps = state.tier_caps();
-    if !client_caps.codecs.iter().any(|codec| codec.eq_ignore_ascii_case("mjpeg")) {
-        send_ws_error(&mut ws_tx, "unsupported_codec", "This host supports MJPEG.".into()).await;
-        return;
+    if !client_caps
+        .codecs
+        .iter()
+        .any(|codec| codec.eq_ignore_ascii_case("mjpeg"))
+    {
+        let error = "This host supports MJPEG.".to_string();
+        send_ws_error(&mut ws_tx, "unsupported_codec", error.clone()).await;
+        return StreamEnd::failed("unsupported_codec", error);
     }
     let negotiated = NegotiatedStream {
         codec: "mjpeg".to_string(),
@@ -713,9 +792,9 @@ async fn handle_stream_session(
         ActiveSessionHandle {
             summary: ActiveSessionSummary {
                 session_id: session_id.clone(),
-                device_id: device.device_id.clone(),
-                device_name: device.device_name.clone(),
-                transport: "lan".to_string(),
+                device_id,
+                device_name,
+                transport: transport.into(),
                 codec: negotiated.codec.clone(),
                 width: negotiated.w,
                 height: negotiated.h,
@@ -735,8 +814,8 @@ async fn handle_stream_session(
         displays: state.all_displays(),
     };
     if let Ok(txt) = welcome.to_json() {
-        if ws_tx.send(Message::Text(txt)).await.is_err() {
-            return;
+        if !send_ws_message(&mut ws_tx, Message::Text(txt)).await {
+            return StreamEnd::failed("send_failed", "Could not send welcome.".into());
         }
     }
 
@@ -757,19 +836,20 @@ async fn handle_stream_session(
 
     let frame_period_ms = (1000 / negotiated.fps.max(1)).max(8) as u64;
     let mut video_tick = tokio::time::interval(Duration::from_millis(frame_period_ms));
+    video_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut inner_seq: u32 = 0;
     let mut outer_seq: u32 = 0;
     state
         .current_fps
         .store(negotiated.fps as u64, Ordering::Relaxed);
 
-    loop {
+    let end = loop {
         tokio::select! {
             biased;
             changed = kill_rx.changed() => {
                 if changed.is_ok() && *kill_rx.borrow() {
-                    let _ = ws_tx.send(Message::Close(None)).await;
-                    break;
+                    send_ws_message(&mut ws_tx, Message::Close(None)).await;
+                    break StreamEnd::closed("local_disconnect");
                 }
             }
             incoming = ws_rx.next() => {
@@ -781,13 +861,7 @@ async fn handle_stream_session(
                                 let active_id = state.active_display_id.read().unwrap().clone();
                                 let allow_stylus = state.tier_caps().allow_444_stylus;
                                 if let Err(err) = state.input.inject(&event, &displays, &active_id, allow_stylus) {
-                                    let emsg = ControlMessage::Error {
-                                        code: "input_rejected".into(),
-                                        message: err,
-                                    };
-                                    if let Ok(s) = emsg.to_json() {
-                                        let _ = ws_tx.send(Message::Text(s)).await;
-                                    }
+                                    send_ws_error(&mut ws_tx, "input_rejected", err).await;
                                 }
                             }
                             Ok(ControlMessage::Control { action }) => {
@@ -815,8 +889,14 @@ async fn handle_stream_session(
                                         refresh_hz,
                                         dpi_scale,
                                     } => {
-                                        if let Err((_, msg)) = state.configure_virtual_display(
-                                            enabled, width, height, refresh_hz, dpi_scale, None,
+                                        let preset = virtual_display_presets().into_iter().find(|preset| {
+                                            (preset.width, preset.height, preset.refresh_hz, preset.dpi_scale)
+                                                == (width, height, refresh_hz, dpi_scale)
+                                        });
+                                        if let Err((_, msg)) = state.configure_virtual_display_with_preset(
+                                            enabled, width, height, refresh_hz, dpi_scale,
+                                            preset.as_ref().map(|preset| preset.label.clone()),
+                                            preset.map(|preset| preset.id),
                                         ) {
                                             send_ws_error(&mut ws_tx, "plan_gated", msg).await;
                                         }
@@ -835,8 +915,8 @@ async fn handle_stream_session(
                             Ok(ControlMessage::Ping { ts_ms }) => {
                                 let pong = ControlMessage::Pong { ts_ms };
                                 if let Ok(s) = pong.to_json() {
-                                    if ws_tx.send(Message::Text(s)).await.is_err() {
-                                        break;
+                                    if !send_ws_message(&mut ws_tx, Message::Text(s)).await {
+                                        break StreamEnd::failed("send_failed", "Could not send pong.".into());
                                     }
                                 }
                             }
@@ -849,7 +929,9 @@ async fn handle_stream_session(
                             let _ = cipher.unwrap_frame(&outer);
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Close(frame))) => break StreamEnd::from_close(frame),
+                    Some(Err(error)) => break StreamEnd::failed("receive_failed", error.to_string()),
+                    None => break StreamEnd::closed("connection_lost"),
                     _ => {}
                 }
             }
@@ -872,11 +954,14 @@ async fn handle_stream_session(
                 if let Ok(wrapped) = cipher.wrap_frame(&inner, outer_seq, ts) {
                     let wire = wrapped.encode();
                     let wire_len = wire.len() as u64;
-                    if ws_tx.send(Message::Binary(wire)).await.is_err() {
-                        break;
+                    if !send_ws_message(&mut ws_tx, Message::Binary(wire)).await {
+                        break StreamEnd::failed("send_failed", "Could not send video.".into());
                     }
                     state.frames_sent.fetch_add(1, Ordering::Relaxed);
                     state.bytes_sent.fetch_add(wire_len, Ordering::Relaxed);
+                    if transport == "relay" {
+                        state.relay.frame_forwarded();
+                    }
                 }
             }
             maybe_audio = audio_rx.recv(), if audio_enabled => {
@@ -893,32 +978,41 @@ async fn handle_stream_session(
                     );
                     if let Ok(wrapped) = cipher.wrap_frame(&inner, outer_seq, ts) {
                         let wire = wrapped.encode();
-                        if ws_tx.send(Message::Binary(wire)).await.is_err() {
-                            break;
+                        if !send_ws_message(&mut ws_tx, Message::Binary(wire)).await {
+                            break StreamEnd::failed("send_failed", "Could not send audio.".into());
+                        }
+                        if transport == "relay" {
+                            state.relay.frame_forwarded();
                         }
                     }
+                } else {
+                    audio_enabled = false;
                 }
             }
         }
-    }
+    };
 
     // Explicit drop guarantees audio shutdown, session deregistration, and
     // display-topology rollback even if the loop exited via error or unwind.
     drop(topology_guard);
+    end
 }
 
-async fn send_ws_error(
-    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    code: &str,
-    message: String,
-) {
+async fn send_ws_error(ws_tx: &mut (impl Sink<Message> + Unpin), code: &str, message: String) {
     let emsg = ControlMessage::Error {
         code: code.to_string(),
         message,
     };
     if let Ok(s) = emsg.to_json() {
-        let _ = ws_tx.send(Message::Text(s)).await;
+        send_ws_message(ws_tx, Message::Text(s)).await;
     }
+}
+
+async fn send_ws_message(ws_tx: &mut (impl Sink<Message> + Unpin), message: Message) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(3), ws_tx.send(message)).await,
+        Ok(Ok(()))
+    )
 }
 
 fn now_ms() -> u64 {

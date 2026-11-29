@@ -105,6 +105,17 @@ mod tests {
     }
 
     #[test]
+    fn rejects_non_contributory_x25519_public_key() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        let peer_key = STANDARD.encode([0; 32]);
+        assert!(matches!(
+            EphemeralKeyPair::generate().derive_session_cipher(&peer_key, b"session-123"),
+            Err(ProtocolError::CryptoFailure)
+        ));
+    }
+
+    #[test]
     fn control_messages_match_wire_json_contract() {
         let hello_json = r#"{
             "type": "hello",

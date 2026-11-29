@@ -66,6 +66,9 @@ impl EphemeralKeyPair {
         peer_bytes.copy_from_slice(&raw);
         let peer_pub = PublicKey::from(peer_bytes);
         let shared = self.secret.diffie_hellman(&peer_pub);
+        if !shared.was_contributory() {
+            return Err(ProtocolError::CryptoFailure);
+        }
 
         let salt = if session_salt.is_empty() {
             None
