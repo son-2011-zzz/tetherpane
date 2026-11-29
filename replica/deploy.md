@@ -1,6 +1,6 @@
 # Deploy checklist: TetherPane
 
-Wave 3 preflight ran on 2026-11-29 in the local Windows workspace. The test suites passed and the defect register has no open S1, S2, or S3 defects. The parity threshold, production approval and credentials, and physical-device checks are pending.
+Wave 3 preflight ran on 2026-11-29 in the local Windows workspace. Wave 8 added the Android debug APK and a live smoke test of the Windows release Host and Bridge. The defect register has no open S1, S2, or S3 defects. The parity threshold, production approval and credentials, and remaining physical-device checks are pending.
 
 ## Preflight (all must pass)
 
@@ -10,7 +10,8 @@ Wave 3 preflight ran on 2026-11-29 in the local Windows workspace. The test suit
 - [x] `python -m unittest discover -s apps/voice-agent-bridge/tests -v` passed 18 tests.
 - [x] `npm.cmd --prefix apps/web ci` installed 441 packages. Its audit of the full dependency tree reported 3 development advisories (2 critical, 1 moderate). The runtime-only audit passed separately.
 - [x] `npm.cmd --prefix apps/web test` passed 21 tests across 3 files, including 10 Drizzle/PGlite tests in `postgres-store.test.ts`.
-- [x] `python apps/android/scripts/validate_structure.py` checked 30 Kotlin sources, 9 XML files, Gradle and GitHub Actions configuration with 0 errors. APK assembly and Android device execution remain pending.
+- [x] Android CI ran `validate_structure.py` across 33 Kotlin sources, 9 XML files, and Gradle and CI configuration with 0 errors. JUnit passed 34/34 with 0 failures, 0 errors, and 0 skipped. `assembleDebug` built the signed debug APK, downloaded to `dist/TetherPane-android-debug.apk` (24,308,101 bytes, SHA-256 `F26C52DB82323AE708F78FD1369487EE55DE1F3D76CD274A55A48EB69F60685C`). The signed Play Store `.aab` and physical Android phone verification are pending. [GitHub Actions run 46261984545](https://github.com/son-2011-zzz/tetherpane/actions/runs/46261984545)
+- [x] `cargo build --release --workspace` built `dist/tetherpane-host.exe` and `dist/tetherpane-relay.exe` with 0 warnings. Live smoke verified the Host dashboard, physical display enumeration, QR invite, UDP reply, and Bridge Win32 window enumeration and MCP tool listing. The one-click launcher verified Host TCP `19420`, LAN discovery UDP `38444`, and loopback Bridge TCP `18790`. [Wave 8 build log](build-log.md#2026-11-29--wave-8)
 - [x] No open S1/S2 defects. `replica/bugs.md` records zero open defects in each of S1, S2, and S3 for software preflight.
 - [ ] All must-haves complete and parity at least 80/100. `parity.py replica/features.csv --json` reports 62.6/100, 5/23 must-haves complete, 44 counted features, and 0 matrix problems (`problems: []`).
 - [x] `contrast.py replica/design/tokens.json` exited 0 with 29 pairs and 0 AA failures.
@@ -46,4 +47,4 @@ Wave 3 preflight ran on 2026-11-29 in the local Windows workspace. The test suit
 - [ ] privacy-friendly analytics + Sentry error tracking (PII scrubbing)
 - [ ] uptime checks on `/`, `/pricing`, `/api/v1/account/overview`, and relay `/health`
 - [ ] Google Play Console internal/closed testing upload (`app-release.aab`) + Data Safety + demo account review notes
-- [ ] Install the signed release APK and verify pairing, discovery, playback, input, and relay over 4G/5G with a physical Android phone and Windows Host.
+- [ ] Install the signed build on a physical Android phone and verify pairing, discovery, playback, input, and relay over 4G/5G end to end with a Windows Host.
