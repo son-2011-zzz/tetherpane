@@ -1,0 +1,421 @@
+use axum::{
+    body::Bytes,
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Query, State,
+    },
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::Utc;
+use ed25519_dalek::VerifyingKey;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use stagedesk_protocol::{
+    verify_hmac_sha256, ProtocolError, RelayClaims, RelayRole, SignedRelayTicket,
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, RwLock,
+};
+use tokio::sync::{mpsc, watch};
+use tower_http::cors::{Any, CorsLayer};
+
+/// Configuration for the stateless StageDesk E2EE Cloud Relay server.
+#[derive(Debug, Clone)]
+pub struct RelayConfig {
+    pub region: String,
+    pub ticket_verifying_key: VerifyingKey,
+    pub internal_hmac_secret: Vec<u8>,
+}
+
+struct SessionSlot {
+    priority: u8,
+    device_ids: HashSet<String>,
+    host_tx: Option<mpsc::Sender<Message>>,
+    client_tx: Option<mpsc::Sender<Message>>,
+    pending_for_host: Vec<Message>,
+    pending_for_client: Vec<Message>,
+    kill_tx: watch::Sender<bool>,
+}
+
+impl SessionSlot {
+    fn new(priority: u8) -> Self {
+        let (kill_tx, _) = watch::channel(false);
+        Self {
+            priority,
+            device_ids: HashSet::new(),
+            host_tx: None,
+            client_tx: None,
+            pending_for_host: Vec::new(),
+            pending_for_client: Vec::new(),
+            kill_tx,
+        }
+    }
+}
+
+/// Stateless runtime state of the E2EE Cloud Relay node (holds zero decryption keys).
+pub struct RelayState {
+    pub region: String,
+    pub ticket_verifying_key: VerifyingKey,
+    pub internal_hmac_secret: Vec<u8>,
+    sessions: Mutex<HashMap<String, SessionSlot>>,
+    revoked_sessions: RwLock<HashSet<String>>,
+    revoked_devices: RwLock<HashSet<String>>,
+    pub forwarded_frames: AtomicU64,
+    pub forwarded_bytes: AtomicU64,
+}
+
+impl RelayState {
+    pub fn new(config: RelayConfig) -> Arc<Self> {
+        Arc::new(Self {
+            region: config.region,
+            ticket_verifying_key: config.ticket_verifying_key,
+            internal_hmac_secret: config.internal_hmac_secret,
+            sessions: Mutex::new(HashMap::new()),
+            revoked_sessions: RwLock::new(HashSet::new()),
+            revoked_devices: RwLock::new(HashSet::new()),
+            forwarded_frames: AtomicU64::new(0),
+            forwarded_bytes: AtomicU64::new(0),
+        })
+    }
+
+    pub fn is_revoked(&self, session_id: &str, device_id: &str) -> bool {
+        self.revoked_sessions.read().unwrap().contains(session_id)
+            || self.revoked_devices.read().unwrap().contains(device_id)
+    }
+}
+
+/// Build the Axum router for the E2EE Cloud Relay.
+pub fn build_router(state: Arc<RelayState>) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/relay/v1/tunnel", get(ws_tunnel_handler))
+        .route("/internal/v1/kill-session", post(kill_session_handler))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn health_handler(State(state): State<Arc<RelayState>>) -> impl IntoResponse {
+    let active_sessions = state.sessions.lock().unwrap().len();
+    let revoked_sessions = state.revoked_sessions.read().unwrap().len();
+    let revoked_devices = state.revoked_devices.read().unwrap().len();
+    Json(json!({
+        "status": "ok",
+        "service": "stagedesk-relay",
+        "region": state.region,
+        "active_sessions": active_sessions,
+        "revoked_sessions": revoked_sessions,
+        "revoked_devices": revoked_devices,
+        "forwarded_frames": state.forwarded_frames.load(Ordering::Relaxed),
+        "forwarded_bytes": state.forwarded_bytes.load(Ordering::Relaxed),
+    }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct TunnelQuery {
+    ticket: Option<String>,
+}
+
+/// `WS /relay/v1/tunnel` (auth header: `X-Relay-Ticket`)
+async fn ws_tunnel_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<RelayState>>,
+    headers: HeaderMap,
+    Query(query): Query<TunnelQuery>,
+) -> impl IntoResponse {
+    let token = headers
+        .get("X-Relay-Ticket")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .or(query.ticket);
+
+    let Some(token) = token else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing_relay_ticket" })),
+        )
+            .into_response();
+    };
+
+    let claims = match SignedRelayTicket::decode_and_verify(
+        &token,
+        &state.ticket_verifying_key,
+        Utc::now().timestamp(),
+    ) {
+        Ok(c) => c,
+        Err(ProtocolError::RelayNotAllowed(tier)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "plan_gated",
+                    "message": format!("Cloud relay is not enabled for tier {tier}")
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "invalid_relay_ticket", "detail": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    if state.is_revoked(&claims.session_id, &claims.device_id) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "revoked",
+                "message": "Session or device has been revoked."
+            })),
+        )
+            .into_response();
+    }
+
+    ws.on_upgrade(move |socket| run_tunnel(socket, state, claims))
+        .into_response()
+}
+
+async fn run_tunnel(socket: WebSocket, state: Arc<RelayState>, claims: RelayClaims) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+
+    // Tier-aware bounded queue capacity (Pro=64, Premium=128, Ultra=256).
+    let queue_cap = match claims.priority {
+        3.. => 256,
+        2 => 128,
+        _ => 64,
+    };
+    let (peer_in_tx, mut peer_in_rx) = mpsc::channel::<Message>(queue_cap);
+
+    let (mut kill_rx, initial_pending) = {
+        let mut map = state.sessions.lock().unwrap();
+        let slot = map
+            .entry(claims.session_id.clone())
+            .or_insert_with(|| SessionSlot::new(claims.priority));
+        slot.priority = slot.priority.max(claims.priority);
+        slot.device_ids.insert(claims.device_id.clone());
+        let kill_rx = slot.kill_tx.subscribe();
+        let drained = match claims.role {
+            RelayRole::Host => {
+                slot.host_tx = Some(peer_in_tx);
+                std::mem::take(&mut slot.pending_for_host)
+            }
+            RelayRole::Client => {
+                slot.client_tx = Some(peer_in_tx);
+                std::mem::take(&mut slot.pending_for_client)
+            }
+        };
+        (kill_rx, drained)
+    };
+
+    // Flush any opaque messages queued while waiting for this peer to attach.
+    for msg in initial_pending {
+        if ws_tx.send(msg).await.is_err() {
+            cleanup_peer(&state, &claims);
+            return;
+        }
+    }
+
+    // Re-check revocation right after registration to close any race window.
+    if state.is_revoked(&claims.session_id, &claims.device_id) || *kill_rx.borrow() {
+        let _ = ws_tx.send(Message::Close(None)).await;
+        cleanup_peer(&state, &claims);
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            changed = kill_rx.changed() => {
+                if changed.is_ok() && *kill_rx.borrow() {
+                    let _ = ws_tx.send(Message::Close(None)).await;
+                    break;
+                }
+            }
+            outbound = peer_in_rx.recv() => {
+                match outbound {
+                    Some(msg) => {
+                        if ws_tx.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            inbound = ws_rx.next() => {
+                match inbound {
+                    Some(Ok(msg @ (Message::Binary(_) | Message::Text(_)))) => {
+                        let byte_len = match &msg {
+                            Message::Binary(b) => b.len() as u64,
+                            Message::Text(t) => t.len() as u64,
+                            _ => 0,
+                        };
+                        forward_opaque(&state, &claims, msg);
+                        state.forwarded_frames.fetch_add(1, Ordering::Relaxed);
+                        state.forwarded_bytes.fetch_add(byte_len, Ordering::Relaxed);
+                    }
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = ws_tx.send(Message::Pong(p)).await;
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+
+    cleanup_peer(&state, &claims);
+}
+
+/// Forward opaque bytes to the opposite peer with zero inspection or decryption.
+fn forward_opaque(state: &Arc<RelayState>, claims: &RelayClaims, msg: Message) {
+    let target_tx = {
+        let mut map = state.sessions.lock().unwrap();
+        let Some(slot) = map.get_mut(&claims.session_id) else {
+            return;
+        };
+        match claims.role {
+            RelayRole::Host => {
+                if let Some(tx) = &slot.client_tx {
+                    Some(tx.clone())
+                } else {
+                    if slot.pending_for_client.len() < 32 {
+                        slot.pending_for_client.push(msg);
+                    }
+                    return;
+                }
+            }
+            RelayRole::Client => {
+                if let Some(tx) = &slot.host_tx {
+                    Some(tx.clone())
+                } else {
+                    if slot.pending_for_host.len() < 32 {
+                        slot.pending_for_host.push(msg);
+                    }
+                    return;
+                }
+            }
+        }
+    };
+
+    if let Some(tx) = target_tx {
+        // Non-blocking try_send prevents slow receivers from stalling the relay router.
+        let _ = tx.try_send(msg);
+    }
+}
+
+fn cleanup_peer(state: &Arc<RelayState>, claims: &RelayClaims) {
+    let mut map = state.sessions.lock().unwrap();
+    if let Some(slot) = map.get_mut(&claims.session_id) {
+        match claims.role {
+            RelayRole::Host => slot.host_tx = None,
+            RelayRole::Client => slot.client_tx = None,
+        }
+        if slot.host_tx.is_none() && slot.client_tx.is_none() {
+            map.remove(&claims.session_id);
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct KillSessionRequest {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /internal/v1/kill-session` (HMAC-SHA256 header: `X-Internal-Signature`)
+async fn kill_session_handler(
+    State(state): State<Arc<RelayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    let Some(sig) = headers
+        .get("X-Internal-Signature")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing_internal_signature" })),
+        )
+            .into_response();
+    };
+
+    if !verify_hmac_sha256(&state.internal_hmac_secret, &body, sig) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "invalid_internal_signature" })),
+        )
+            .into_response();
+    }
+
+    let req: KillSessionRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_json", "detail": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    if req.session_id.is_none() && req.device_id.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "session_id or device_id is required" })),
+        )
+            .into_response();
+    }
+
+    if let Some(sid) = &req.session_id {
+        state.revoked_sessions.write().unwrap().insert(sid.clone());
+    }
+    if let Some(did) = &req.device_id {
+        state.revoked_devices.write().unwrap().insert(did.clone());
+    }
+
+    let mut terminated_sessions = 0usize;
+    {
+        let mut sessions = state.sessions.lock().unwrap();
+        sessions.retain(|sid, slot| {
+            let match_session = req.session_id.as_deref() == Some(sid.as_str());
+            let match_device = req
+                .device_id
+                .as_deref()
+                .map(|did| slot.device_ids.contains(did))
+                .unwrap_or(false);
+            if match_session || match_device {
+                let _ = slot.kill_tx.send(true);
+                terminated_sessions += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "killed": true,
+            "terminated_sessions": terminated_sessions,
+            "session_id": req.session_id,
+            "device_id": req.device_id,
+        })),
+    )
+        .into_response()
+}

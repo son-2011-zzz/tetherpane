@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StageDesk Host · Windows Desktop Daemon</title>
+  <style>
+    :root {
+      --bg-canvas: #f8fafc;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f1f5f9;
+      --border-subtle: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --success: #15803d;
+      --success-soft: #dcfce7;
+      --warning: #b45309;
+      --warning-soft: #fef3c7;
+      --danger: #b91c1c;
+      --danger-soft: #fee2e2;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+      --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      display: flex;
+      min-height: 100vh;
+    }
+
+    .sidebar {
+      width: 248px;
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border-subtle);
+      padding: 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 10px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      margin-bottom: 8px;
+    }
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .brand-title { font-weight: 700; font-size: 15px; }
+    .brand-sub { font-size: 11px; color: var(--text-muted); }
+
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      font-size: 13.5px;
+      font-weight: 500;
+      text-align: left;
+    }
+    .nav-btn:hover { background: var(--bg-subtle); color: var(--text-primary); }
+    .nav-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .nav-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      background: var(--bg-subtle);
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding: 12px;
+      background: var(--bg-subtle);
+      border-radius: var(--radius-md);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .main {
+      flex: 1;
+      padding: 28px 32px;
+      max-width: 1140px;
+      width: 100%;
+    }
+    .screen { display: none; }
+    .screen.active { display: block; }
+
+    .header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 20px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    h1 { margin: 0; font-size: 22px; font-weight: 700; }
+    h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+    p.lead { margin: 4px 0 0; color: var(--text-secondary); font-size: 13.5px; }
+
+    .grid { display: grid; gap: 16px; }
+    .grid-2 { grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); }
+    .grid-3 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .badge-ok { background: var(--success-soft); color: var(--success); }
+    .badge-warn { background: var(--warning-soft); color: var(--warning); }
+    .badge-err { background: var(--danger-soft); color: var(--danger); }
+    .badge-info { background: var(--accent-soft); color: var(--accent); }
+
+    .btn {
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary { background: var(--bg-surface); border-color: var(--border-strong); color: var(--text-primary); }
+    .btn-secondary:hover { background: var(--bg-subtle); }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-ghost { background: transparent; color: var(--text-secondary); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .banner {
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      font-size: 13px;
+      margin-bottom: 16px;
+      border: 1px solid var(--border-subtle);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .banner-warn { background: var(--warning-soft); color: var(--warning); border-color: #fde68a; }
+
+    .metric-val { font-size: 24px; font-weight: 700; margin-top: 6px; }
+    .metric-label { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; }
+    .field input, .field select, .field textarea {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      font-family: inherit;
+      background: #fff;
+    }
+
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+    .row:last-child { border-bottom: none; }
+
+    .qr-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #fff;
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      min-height: 250px;
+    }
+    .mono-code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--bg-subtle);
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      word-break: break-all;
+      width: 100%;
+      margin-top: 10px;
+    }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border-subtle); }
+    th { font-size: 11.5px; color: var(--text-muted); text-transform: uppercase; }
+
+    .monitor-canvas {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      padding: 18px;
+      background: var(--bg-subtle);
+      border-radius: var(--radius-md);
+      margin-bottom: 16px;
+    }
+    .monitor-tile {
+      min-width: 170px;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 2px solid var(--border-strong);
+      cursor: pointer;
+    }
+    .monitor-tile.active { border-color: var(--accent); background: var(--accent-soft); }
+    .monitor-tile.virtual { border-style: dashed; }
+
+    .kvm-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      grid-template-rows: auto auto auto;
+      gap: 10px;
+      max-width: 520px;
+      margin: 12px auto;
+    }
+    .kvm-slot {
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      text-align: center;
+      font-size: 12.5px;
+      background: var(--bg-subtle);
+      min-height: 76px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 4px;
+    }
+    .kvm-center {
+      border: 2px solid var(--accent);
+      background: var(--accent-soft);
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: var(--text-primary);
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: var(--radius-md);
+      font-size: 13px;
+      box-shadow: var(--shadow-md);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">SD</div>
+      <div>
+        <div class="brand-title">StageDesk Host</div>
+        <div class="brand-sub" id="sidebar-host-name">Windows Daemon</div>
+      </div>
+    </div>
+
+    <button class="nav-btn" data-screen="s01" onclick="showScreen('s01')">
+      <span>Onboarding</span><span class="nav-tag">S01</span>
+    </button>
+    <button class="nav-btn active" data-screen="s02" onclick="showScreen('s02')">
+      <span>Dashboard</span><span class="nav-tag">S02</span>
+    </button>
+    <button class="nav-btn" data-screen="s03" onclick="showScreen('s03')">
+      <span>QR Pairing &amp; Devices</span><span class="nav-tag">S03</span>
+    </button>
+    <button class="nav-btn" data-screen="s04" onclick="showScreen('s04')">
+      <span>Monitors &amp; Virtual</span><span class="nav-tag">S04</span>
+    </button>
+    <button class="nav-btn" data-screen="s05" onclick="showScreen('s05')">
+      <span>Multi-PC KVM</span><span class="nav-tag">S05</span>
+    </button>
+    <button class="nav-btn" data-screen="s06" onclick="showScreen('s06')">
+      <span>Security &amp; Settings</span><span class="nav-tag">S06</span>
+    </button>
+
+    <div class="sidebar-footer">
+      <div><strong>Plan:</strong> <span id="sidebar-tier">free</span></div>
+      <div style="margin-top:4px;"><strong>Bind:</strong> <span id="sidebar-bind">127.0.0.1:19420</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- S01: Host Onboarding & Permissions -->
+    <section id="s01" class="screen">
+      <div class="header-row">
+        <div>
+          <h1>Host Onboarding &amp; Permissions</h1>
+          <p class="lead">Verify hardware readiness, pick LAN-only Free or Cloud Account mode, and accept local privacy terms.</p>
+        </div>
+        <span class="badge badge-info">Step 1 of 1 · Clean-Room Local Host</span>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <h2>System Capability Readiness</h2>
+          <div class="row"><span>DXGI Desktop Duplication</span><span class="badge badge-ok" id="cap-dxgi">Checking...</span></div>
+          <div class="row"><span>MJPEG / H.264 Stream Pipeline</span><span class="badge badge-ok">Ready</span></div>
+          <div class="row"><span>WASAPI Loopback PC Audio</span><span class="badge badge-ok" id="cap-wasapi">Checking...</span></div>
+          <div class="row"><span>X25519 + AES-256-GCM E2EE</span><span class="badge badge-ok">Enforced</span></div>
+          <div class="row"><span>Virtual Extended Display Driver</span><span class="badge badge-warn" id="cap-vdd">Checking...</span></div>
+        </div>
+
+        <div class="card">
+          <h2>Initial Connection Mode</h2>
+          <div class="field">
+            <label for="s01-mode">Operating Mode</label>
+            <select id="s01-mode">
+              <option value="lan_only">Local LAN Only (Free · No Account Required)</option>
+              <option value="cloud_account">Cloud Account + E2EE 4G/5G Relay (Pro+)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label style="display:flex;align-items:center;gap:8px;font-weight:500;">
+              <input type="checkbox" id="s01-terms" style="width:auto;" />
+              I understand screen video, audio, and transient clipboard stay encrypted end-to-end and never leave my devices in plaintext.
+            </label>
+          </div>
+          <button class="btn btn-primary" onclick="completeOnboarding()">Complete Setup &amp; Open Dashboard</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- S02: Host Dashboard & Connection Status -->
+    <section id="s02" class="screen active">
+      <div class="header-row">
+        <div>
+          <h1>Host Dashboard &amp; Connection Status</h1>
+          <p class="lead">Live transport health, viewer sessions, bandwidth telemetry, and quick privacy controls.</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span class="badge badge-ok" id="dash-online-badge">Online · LAN</span>
+          <button class="btn btn-secondary" onclick="refreshAll()">Refresh</button>
+        </div>
+      </div>
+
+      <div class="grid grid-3" style="margin-bottom:16px;">
+        <div class="card">
+          <div class="metric-label">Active Viewers</div>
+          <div class="metric-val" id="dash-viewers">0</div>
+        </div>
+        <div class="card">
+          <div class="metric-label">Stream Rate</div>
+          <div class="metric-val" id="dash-fps">0 FPS</div>
+        </div>
+        <div class="card">
+          <div class="metric-label">Privacy Screen Curtain</div>
+          <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;">
+            <span class="badge badge-info" id="dash-privacy-badge">Inactive</span>
+            <button class="btn btn-primary" id="dash-privacy-btn" onclick="togglePrivacy()">Enable Blank</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="header-row" style="margin-bottom:8px;">
+          <h2>Active Remote Sessions</h2>
+          <button class="btn btn-secondary" onclick="showScreen('s03')">Pair New Android Device</button>
+        </div>
+        <div id="dash-sessions-list">
+          <p class="lead">No active viewers connected. Open QR Pairing (S03) to connect a device over LAN.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- S03: QR Pairing & Paired Devices -->
+    <section id="s03" class="screen">
+      <div class="header-row">
+        <div>
+          <h1>QR Pairing &amp; Paired Devices</h1>
+          <p class="lead">Generate rotating ephemeral LAN QR invites and enforce instant device revocation (HTTP 403).</p>
+        </div>
+        <button class="btn btn-primary" onclick="generateInvite()">Rotate QR Invite</button>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <h2>LAN QR Pairing Invite</h2>
+          <div class="qr-box" id="qr-container">
+            <p class="lead">Click "Rotate QR Invite" to generate a short-lived X25519 QR code.</p>
+          </div>
+          <div class="mono-code" id="qr-meta">No active invite generated yet.</div>
+        </div>
+
+        <div class="card">
+          <h2>Paired Client Devices</h2>
+          <div id="devices-table-wrap">
+            <p class="lead">No devices paired yet.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S04: Monitors & Virtual Extended Display -->
+    <section id="s04" class="screen">
+      <div class="header-row">
+        <div>
+          <h1>Monitors &amp; Virtual Extended Display</h1>
+          <p class="lead">Switch physical monitors or spin up a HiDPI Virtual Extended Display bounded by your tier cap.</p>
+        </div>
+        <span class="badge badge-info" id="vdd-tier-cap">Cap: 1920x1080 @ 30fps</span>
+      </div>
+
+      <div class="banner banner-warn" id="vdd-note-banner">Checking Virtual Display Driver readiness...</div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h2>Active Monitor Layout</h2>
+        <div class="monitor-canvas" id="monitor-canvas"></div>
+      </div>
+
+      <div class="card">
+        <h2>HiDPI Virtual Extended Display Profile</h2>
+        <div class="grid grid-3">
+          <div class="field">
+            <label for="vd-res">Resolution</label>
+            <select id="vd-res">
+              <option value="1920x1080">1920 × 1080 (Full HD · Free+)</option>
+              <option value="2560x1440">2560 × 1440 (2K QHD · Pro+)</option>
+              <option value="3840x2160">3840 × 2160 (4K UHD · Premium+)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="vd-hz">Refresh Rate</label>
+            <select id="vd-hz">
+              <option value="30">30 Hz (Free+)</option>
+              <option value="60">60 Hz (Pro+)</option>
+              <option value="120">120 Hz (Ultra)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="vd-dpi">DPI Scale</label>
+            <select id="vd-dpi">
+              <option value="100">100%</option>
+              <option value="150" selected>150% (HiDPI)</option>
+              <option value="200">200% (Retina)</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;">
+          <button class="btn btn-primary" onclick="applyVirtualDisplay(true)">Enable Virtual Display</button>
+          <button class="btn btn-secondary" onclick="applyVirtualDisplay(false)">Disable Virtual Display</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- S05: Multi-PC KVM Edge Layout -->
+    <section id="s05" class="screen">
+      <div class="header-row">
+        <div>
+          <h1>Multi-PC KVM Edge Layout</h1>
+          <p class="lead">Assign peer PCs to all 4 screen edges and share transient in-memory clipboard (strict 2 MB cap, zero disk write).</p>
+        </div>
+        <span class="badge badge-info" id="kvm-mode-badge">Mode: none</span>
+      </div>
+
+      <div class="banner" id="kvm-tier-banner">Pro enables 2-PC same-OS KVM; Premium unlocks cross-OS; Ultra unlocks up to 10 PCs across all 4 edges.</div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <h2>4-Edge Screen Topology</h2>
+          <div class="kvm-grid">
+            <div></div>
+            <div class="kvm-slot" id="kvm-edge-top"><strong>TOP</strong><span>Unassigned</span></div>
+            <div></div>
+            <div class="kvm-slot" id="kvm-edge-left"><strong>LEFT</strong><span>Unassigned</span></div>
+            <div class="kvm-slot kvm-center">This Windows PC</div>
+            <div class="kvm-slot" id="kvm-edge-right"><strong>RIGHT</strong><span>Unassigned</span></div>
+            <div></div>
+            <div class="kvm-slot" id="kvm-edge-bottom"><strong>BOTTOM</strong><span>Unassigned</span></div>
+            <div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Configure Peer Link &amp; Transient Clipboard</h2>
+          <div class="field">
+            <label for="kvm-peer-name">Peer PC Name</label>
+            <input id="kvm-peer-name" placeholder="e.g. Studio-Workstation-2" />
+          </div>
+          <div class="field">
+            <label for="kvm-peer-edge">Screen Edge</label>
+            <select id="kvm-peer-edge">
+              <option value="right">Right Edge</option>
+              <option value="left">Left Edge</option>
+              <option value="top">Top Edge</option>
+              <option value="bottom">Bottom Edge</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:16px;">
+            <button class="btn btn-primary" onclick="saveKvmPeer()">Enable &amp; Save Peer Edge</button>
+            <button class="btn btn-secondary" onclick="clearKvmPeers()">Clear Links</button>
+          </div>
+          <div class="field">
+            <label for="kvm-clip-text">Transient In-Memory Clipboard Test (Max 2 MB)</label>
+            <textarea id="kvm-clip-text" rows="2" placeholder="Paste text to push to in-memory KVM clipboard..."></textarea>
+          </div>
+          <button class="btn btn-secondary" onclick="pushClipboard()">Push to RAM Clipboard</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- S06: Host Security & Preferences -->
+    <section id="s06" class="screen">
+      <div class="header-row">
+        <div>
+          <h1>Host Security &amp; Preferences</h1>
+          <p class="lead">Configure startup behavior, opt-in Windows UAC/lock-screen service, default privacy blanking, and offline-grace Ed25519 entitlement tickets.</p>
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <h2>Host Behavior &amp; Security</h2>
+          <div class="row">
+            <div><strong>Launch on Windows Sign-In</strong><div class="brand-sub">Start StageDesk host daemon automatically</div></div>
+            <input type="checkbox" id="set-autostart" style="width:auto;" />
+          </div>
+          <div class="row">
+            <div><strong>Default Privacy Blanking</strong><div class="brand-sub">Blank host monitor automatically when a viewer connects</div></div>
+            <input type="checkbox" id="set-privacy" style="width:auto;" />
+          </div>
+          <div class="row">
+            <div><strong>Enforce Device Lock (Premium+)</strong><div class="brand-sub">Bind paired Android clients strictly to hardware key fingerprints</div></div>
+            <input type="checkbox" id="set-devlock" style="width:auto;" />
+          </div>
+          <div class="row">
+            <div>
+              <strong>Opt-In UAC / Lock-Screen System Service</strong>
+              <div class="brand-sub">Run <code>apps/host-windows/scripts/install-uac-service.ps1</code> as Administrator to enable Secure Desktop input continuity.</div>
+            </div>
+            <input type="checkbox" id="set-uac" style="width:auto;" />
+          </div>
+          <div style="margin-top:14px;">
+            <button class="btn btn-primary" onclick="saveSettings()">Save Preferences</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Account &amp; Offline-Grace Entitlement Ticket</h2>
+          <div class="field">
+            <label for="set-email">Linked Account Email (optional for 4G/5G Relay)</label>
+            <input id="set-email" placeholder="you@example.com" />
+          </div>
+          <div class="field">
+            <label for="set-ticket">Signed Ed25519 Entitlement Ticket</label>
+            <textarea id="set-ticket" rows="3" placeholder="Paste compact base64url(payload).base64url(sig) entitlement ticket..."></textarea>
+          </div>
+          <button class="btn btn-secondary" onclick="installEntitlement()">Verify &amp; Cache Ticket</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let currentState = null;
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    function showScreen(id) {
+      document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.screen === id));
+      const target = document.getElementById(id);
+      if (target) target.classList.add('active');
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function refreshAll() {
+      try {
+        const [status, devResp, dispResp, kvmResp] = await Promise.all([
+          api('/local/v1/status'),
+          api('/local/v1/devices'),
+          api('/local/v1/displays'),
+          api('/local/v1/kvm'),
+        ]);
+        currentState = status;
+        renderStatus(status);
+        renderDevices(devResp.devices || [], devResp.allow_device_lock);
+        renderDisplays(dispResp);
+        renderKvm(kvmResp);
+      } catch (err) {
+        toast('Failed to refresh host status: ' + err.message);
+      }
+    }
+
+    function renderStatus(s) {
+      document.getElementById('sidebar-host-name').textContent = s.host_name;
+      document.getElementById('sidebar-tier').textContent = s.tier;
+      document.getElementById('sidebar-bind').textContent = s.bind_addr;
+      document.getElementById('dash-viewers').textContent = String((s.active_sessions || []).length);
+      document.getElementById('dash-fps').textContent = (s.telemetry?.current_fps || 0) + ' FPS';
+      document.getElementById('dash-online-badge').textContent = 'Online · ' + (s.transport_mode || 'lan').toUpperCase();
+
+      const pBadge = document.getElementById('dash-privacy-badge');
+      const pBtn = document.getElementById('dash-privacy-btn');
+      pBadge.textContent = s.privacy_active ? 'Blanking Active' : 'Inactive';
+      pBadge.className = 'badge ' + (s.privacy_active ? 'badge-warn' : 'badge-info');
+      pBtn.textContent = s.privacy_active ? 'Disable Blank' : 'Enable Blank';
+
+      document.getElementById('cap-dxgi').textContent = s.capabilities?.dxgi_capture ? 'Ready (DXGI)' : 'Synthetic Mode';
+      document.getElementById('cap-wasapi').textContent = s.capabilities?.wasapi_loopback ? 'Ready (WASAPI)' : 'Fallback PCM';
+      document.getElementById('cap-vdd').textContent = s.vdd_ready ? 'Driver Installed' : 'Software Profile';
+
+      const sessWrap = document.getElementById('dash-sessions-list');
+      if (!s.active_sessions || s.active_sessions.length === 0) {
+        sessWrap.innerHTML = '<p class="lead">No active viewers connected. Open QR Pairing (S03) to connect a device over LAN.</p>';
+      } else {
+        sessWrap.innerHTML = '<table><thead><tr><th>Device</th><th>Transport</th><th>Negotiated</th><th>Action</th></tr></thead><tbody>' +
+          s.active_sessions.map(sess => `
+            <tr>
+              <td><strong>${escapeHtml(sess.device_name)}</strong></td>
+              <td><span class="badge badge-ok">${escapeHtml(sess.transport)}</span></td>
+              <td>${sess.codec.toUpperCase()} · ${sess.width}×${sess.height} @ ${sess.fps}fps</td>
+              <td><button class="btn btn-danger" onclick="disconnectSession('${sess.session_id}')">Disconnect</button></td>
+            </tr>`).join('') +
+          '</tbody></table>';
+      }
+
+      if (s.settings) {
+        document.getElementById('s01-mode').value = s.settings.initial_mode || 'lan_only';
+        document.getElementById('s01-terms').checked = !!s.settings.terms_accepted;
+        document.getElementById('set-autostart').checked = !!s.settings.auto_start;
+        document.getElementById('set-privacy').checked = !!s.settings.default_privacy_blanking;
+        document.getElementById('set-devlock').checked = !!s.settings.device_lock_default;
+        document.getElementById('set-uac').checked = !!s.settings.uac_service_enabled;
+        document.getElementById('set-email').value = s.settings.account_email || '';
+      }
+    }
+
+    function renderDevices(devices, allowLock) {
+      const wrap = document.getElementById('devices-table-wrap');
+      if (!devices.length) {
+        wrap.innerHTML = '<p class="lead">No paired Android clients yet. Scan the QR code to pair.</p>';
+        return;
+      }
+      wrap.innerHTML = '<table><thead><tr><th>Device</th><th>Status</th><th>Device Lock</th><th>Actions</th></tr></thead><tbody>' +
+        devices.map(d => `
+          <tr>
+            <td><strong>${escapeHtml(d.device_name)}</strong><div class="brand-sub">${escapeHtml(d.public_key_fp)}</div></td>
+            <td><span class="badge ${d.status === 'active' ? 'badge-ok' : 'badge-err'}">${escapeHtml(d.status)}</span></td>
+            <td>${d.device_lock_enforced ? '<span class="badge badge-info">Locked</span>' : 'Standard'}</td>
+            <td style="display:flex;gap:6px;">
+              ${d.status === 'active' ? `<button class="btn btn-secondary" ${allowLock ? '' : 'title="Requires Premium+"'} onclick="toggleDeviceLock('${d.device_id}', ${!d.device_lock_enforced})">${d.device_lock_enforced ? 'Unlock' : 'Lock'}</button>` : ''}
+              ${d.status === 'active' ? `<button class="btn btn-danger" onclick="revokeDevice('${d.device_id}')">Revoke</button>` : '—'}
+            </td>
+          </tr>`).join('') +
+        '</tbody></table>';
+    }
+
+    function renderDisplays(inv) {
+      const caps = inv.max_tier_caps;
+      document.getElementById('vdd-tier-cap').textContent = `Cap: ${caps.max_res_w}×${caps.max_res_h} @ ${caps.max_fps}fps (${caps.tier})`;
+      document.getElementById('vdd-note-banner').textContent = inv.vdd_driver_note;
+      const canvas = document.getElementById('monitor-canvas');
+      canvas.innerHTML = (inv.displays || []).map(d => `
+        <div class="monitor-tile ${d.active ? 'active' : ''} ${d.is_virtual ? 'virtual' : ''}" onclick="switchMonitor('${d.id}')">
+          <div style="font-weight:700;font-size:13px;">${escapeHtml(d.name)}</div>
+          <div class="brand-sub">${d.width}×${d.height} @ ${d.refresh_hz}Hz · ${d.dpi_scale}% DPI</div>
+          <div style="margin-top:8px;">
+            ${d.active ? '<span class="badge badge-ok">Streaming</span>' : '<span class="badge badge-info">Click to Stream</span>'}
+            ${d.is_virtual ? '<span class="badge badge-warn">Virtual</span>' : ''}
+          </div>
+        </div>`).join('');
+    }
+
+    function renderKvm(resp) {
+      document.getElementById('kvm-mode-badge').textContent = 'Mode: ' + resp.allowed_kvm_mode;
+      const edges = ['top', 'right', 'bottom', 'left'];
+      edges.forEach(edge => {
+        const el = document.getElementById('kvm-edge-' + edge);
+        const peer = (resp.mesh?.peers || []).find(p => p.edge === edge);
+        el.innerHTML = `<strong>${edge.toUpperCase()}</strong><span>${peer ? escapeHtml(peer.peer_name) : 'Unassigned'}</span>`;
+      });
+    }
+
+    async function togglePrivacy() {
+      try {
+        const next = !(currentState && currentState.privacy_active);
+        const res = await api('/local/v1/privacy-curtain', {
+          method: 'POST',
+          body: JSON.stringify({ enabled: next }),
+        });
+        toast(res.note || 'Updated privacy curtain.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function generateInvite() {
+      try {
+        const inv = await api('/local/v1/pairing/invite', { method: 'POST', body: JSON.stringify({ ttl_sec: 300 }) });
+        document.getElementById('qr-container').innerHTML = inv.qr_svg;
+        document.getElementById('qr-meta').textContent = `Invite: ${inv.invite_id} · Nonce: ${inv.nonce} · LAN: ${(inv.lan_addrs || []).join(', ')} · Expires: ${inv.expires_at}`;
+        toast('New rotating QR invite generated.');
+      } catch (e) { toast(e.message); }
+    }
+
+    async function revokeDevice(id) {
+      if (!confirm('Revoke this device immediately? Active streams will terminate and future tokens will return HTTP 403.')) return;
+      try {
+        const res = await api('/local/v1/devices/' + encodeURIComponent(id), { method: 'DELETE' });
+        toast(`Device revoked (${res.terminated_sessions} active sessions dropped).`);
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function toggleDeviceLock(id, enabled) {
+      try {
+        await api('/local/v1/devices/' + encodeURIComponent(id) + '/lock', {
+          method: 'POST',
+          body: JSON.stringify({ enabled }),
+        });
+        toast(enabled ? 'Device Lock enabled.' : 'Device Lock disabled.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function disconnectSession(sessionId) {
+      try {
+        await api('/local/v1/sessions/' + encodeURIComponent(sessionId) + '/disconnect', { method: 'POST' });
+        toast('Viewer disconnected.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function switchMonitor(displayId) {
+      try {
+        await api('/local/v1/displays/active', { method: 'POST', body: JSON.stringify({ display_id: displayId }) });
+        toast('Switched active stream display.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function applyVirtualDisplay(enabled) {
+      try {
+        const [w, h] = document.getElementById('vd-res').value.split('x').map(Number);
+        const hz = Number(document.getElementById('vd-hz').value);
+        const dpi = Number(document.getElementById('vd-dpi').value);
+        await api('/local/v1/displays/virtual', {
+          method: 'POST',
+          body: JSON.stringify({ enabled, width: w, height: h, refresh_hz: hz, dpi_scale: dpi }),
+        });
+        toast(enabled ? 'Virtual Extended Display enabled.' : 'Virtual Extended Display disabled.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function saveKvmPeer() {
+      try {
+        const name = document.getElementById('kvm-peer-name').value.trim() || 'Peer-PC';
+        const edge = document.getElementById('kvm-peer-edge').value;
+        await api('/local/v1/kvm', {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: true,
+            clipboard_sync_enabled: true,
+            peers: [{ peer_host_id: 'peer-' + edge, peer_name: name, os_platform: 'windows', edge, status: 'active' }],
+          }),
+        });
+        toast('KVM peer edge saved.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function clearKvmPeers() {
+      try {
+        await api('/local/v1/kvm', {
+          method: 'PUT',
+          body: JSON.stringify({ enabled: false, clipboard_sync_enabled: true, peers: [] }),
+        });
+        toast('KVM peer links cleared.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function pushClipboard() {
+      try {
+        const text = document.getElementById('kvm-clip-text').value;
+        const b64 = btoa(unescape(encodeURIComponent(text)));
+        const res = await api('/local/v1/kvm/clipboard', {
+          method: 'POST',
+          body: JSON.stringify({ mime: 'text/plain', data_b64: b64 }),
+        });
+        toast(`Stored ${res.clipboard.byte_len} bytes in transient RAM clipboard.`);
+      } catch (e) { toast(e.message); }
+    }
+
+    async function completeOnboarding() {
+      if (!document.getElementById('s01-terms').checked) {
+        toast('Please accept the local-first privacy terms first.');
+        return;
+      }
+      const next = { ...(currentState?.settings || {}), onboarding_completed: true, terms_accepted: true, initial_mode: document.getElementById('s01-mode').value };
+      try {
+        await api('/local/v1/settings', { method: 'PUT', body: JSON.stringify(next) });
+        toast('Onboarding saved.');
+        showScreen('s02');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function saveSettings() {
+      const next = {
+        ...(currentState?.settings || {}),
+        auto_start: document.getElementById('set-autostart').checked,
+        default_privacy_blanking: document.getElementById('set-privacy').checked,
+        device_lock_default: document.getElementById('set-devlock').checked,
+        uac_service_enabled: document.getElementById('set-uac').checked,
+        account_email: document.getElementById('set-email').value.trim() || null,
+      };
+      try {
+        await api('/local/v1/settings', { method: 'PUT', body: JSON.stringify(next) });
+        toast('Host preferences saved.');
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function installEntitlement() {
+      try {
+        const ticket = document.getElementById('set-ticket').value.trim();
+        const res = await api('/local/v1/entitlement', { method: 'POST', body: JSON.stringify({ entitlement_ticket: ticket }) });
+        toast('Entitlement activated for tier: ' + res.entitlement.tier);
+        refreshAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    // Deep-link route support
+    const routeMap = { '/onboarding': 's01', '/': 's02', '/pairing': 's03', '/displays': 's04', '/kvm': 's05', '/settings': 's06' };
+    if (routeMap[window.location.pathname]) showScreen(routeMap[window.location.pathname]);
+    refreshAll();
+  </script>
+</body>
+</html>
