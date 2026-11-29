@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stagedesk-bridge"
+version = "0.1.0"
+description = "StageDesk local-first multilingual voice, voice cloning, synced chat, chunked media, 13-tool MCP, Zero-Steal UIA/CDP, Ed25519 playbooks, Multi-IDE linker, and DAG workflow bridge."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+stt = ["faster-whisper>=1.0"]
+tts = ["onnxruntime>=1.18"]
+crypto = ["cryptography>=42.0"]
+
+[project.scripts]
+stagedesk-bridge = "stagedesk_bridge.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["stagedesk_bridge*"]
