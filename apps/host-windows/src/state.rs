@@ -186,6 +186,9 @@ impl DisplayTopologyGuard {
                     }
                 },
             });
+            if state.shutting_down.load(Ordering::Relaxed) {
+                let _ = handle.kill_tx.send(true);
+            }
             sessions.insert(session_id.clone(), handle);
         }
         Self {
@@ -249,6 +252,9 @@ pub struct HostState {
     pub settings: RwLock<HostSettings>,
     pub relay: crate::relay_client::RelayAttachment,
     pub discovery: crate::discovery::DiscoveryResponder,
+    pub bridge_port: RwLock<Result<u16, &'static str>>,
+    pub(crate) bridge_client: reqwest::Client,
+    shutting_down: AtomicBool,
 
     pub frames_sent: AtomicU64,
     pub bytes_sent: AtomicU64,
@@ -307,6 +313,15 @@ impl HostState {
             settings: RwLock::new(HostSettings::default()),
             relay: crate::relay_client::RelayAttachment::default(),
             discovery: crate::discovery::DiscoveryResponder::default(),
+            bridge_port: RwLock::new(Err("bridge_not_configured")),
+            bridge_client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(2))
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .expect("loopback bridge HTTP client"),
+            shutting_down: AtomicBool::new(false),
             frames_sent: AtomicU64::new(0),
             bytes_sent: AtomicU64::new(0),
             current_fps: AtomicU64::new(0),
@@ -456,6 +471,15 @@ impl HostState {
         sessions
             .get(session_id)
             .is_some_and(|handle| handle.kill_tx.send(true).is_ok())
+    }
+
+    /// Close streams and signal any stream still completing its handshake.
+    pub fn disconnect_all_sessions(&self) {
+        let sessions = self.active_sessions.lock().unwrap();
+        self.shutting_down.store(true, Ordering::Relaxed);
+        for handle in sessions.values() {
+            let _ = handle.kill_tx.send(true);
+        }
     }
 
     /// Return combined list of physical monitors and active virtual extended display.

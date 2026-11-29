@@ -1,20 +1,23 @@
 # TetherPane
 
-TetherPane connects an Android device to a Windows PC for remote display, audio, and input. The Windows Host serves the local dashboard and pairing controls. The relay carries encrypted remote sessions, and the local Voice/MCP Bridge provides voice, chat, and agent tools.
+TetherPane connects an Android device to a Windows PC for remote display, audio, and input. Double-click **`dist\TetherPane.exe`** on Windows to open the host dashboard, Android pairing, and the AI Bridge in a single desktop window.
 
 | Component | Location |
 | --- | --- |
-| Windows Host | `dist\tetherpane-host.exe` |
-| Cloud relay | `dist\tetherpane-relay.exe` |
+| Windows desktop (64-bit) | `dist\TetherPane.exe` |
 | Android debug app | `dist\TetherPane-android-debug.apk` |
+| Headless Windows host | `dist\tetherpane-host.exe` |
+| Cloud relay | `dist\tetherpane-relay.exe` |
 | Voice/MCP Bridge source | [apps/voice-agent-bridge](apps/voice-agent-bridge) |
 | Web app and stream preview | [apps/web](apps/web) |
 
 ## Launch on Windows
 
-1. Install Python 3.12 or later and make sure `python` is on your PATH. Put the Host executable in `dist`, or install the Rust toolchain so the launcher can build it from source.
-2. Double-click `scripts\start-tetherpane.bat`. It opens the [Host dashboard](http://127.0.0.1:19420/) and starts the local [Voice/MCP Bridge dashboard](http://127.0.0.1:18790/). The launcher prints the Host's LAN URLs.
-3. Run `scripts\start-tetherpane.bat -Stop` to shut down both services. Use `-NoBrowser` to start them without opening a browser.
+1. Double-click `dist\TetherPane.exe`. You can copy the executable to another folder. The Windows build workflow also publishes it as `TetherPane-win64.exe`.
+2. Open **AI Bridge** in the sidebar for Voice & Cloning, Chat & Media, MCP & Playbooks, or Workflows & IDEs. These panels use Python 3.12 or later. The dashboard and Android pairing are available independently.
+3. Close the window to keep the host in the notification area. From the tray menu, reopen TetherPane, open it in your browser, toggle the Privacy Curtain, or choose **Quit TetherPane** to stop the host and bridge.
+
+The window uses the Microsoft Edge WebView2 Runtime. To build from source on 64-bit Windows, run `cargo build --release -p tetherpane-desktop`. The executable is written to `target\release\TetherPane.exe`. Use `--synthetic` to run with simulated capture, audio, and input.
 
 ## Pair Android over LAN
 
