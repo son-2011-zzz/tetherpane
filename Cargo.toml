@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/protocol",
     "apps/host-windows",
+    "apps/desktop-windows",
     "apps/relay",
 ]
 

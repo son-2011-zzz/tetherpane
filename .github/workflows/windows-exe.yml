@@ -1,0 +1,61 @@
+name: TetherPane Windows Desktop
+
+on:
+  push:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - 'crates/**'
+      - 'apps/desktop-windows/**'
+      - 'apps/host-windows/**'
+      - 'apps/relay/**'
+      - 'apps/voice-agent-bridge/tetherpane_bridge/**'
+      - '.github/workflows/windows-exe.yml'
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - 'crates/**'
+      - 'apps/desktop-windows/**'
+      - 'apps/host-windows/**'
+      - 'apps/relay/**'
+      - 'apps/voice-agent-bridge/tetherpane_bridge/**'
+      - '.github/workflows/windows-exe.yml'
+  workflow_dispatch:
+
+jobs:
+  build-and-smoke:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test workspace
+        run: cargo test --locked --workspace
+      - name: Build Windows desktop executable
+        run: cargo build --locked --release -p tetherpane-desktop
+      - name: Run desktop smoke test from an isolated directory
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'tetherpane-standalone'
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+          $exe = Join-Path $smokeDir 'TetherPane.exe'
+          $report = Join-Path $smokeDir 'smoke.json'
+          Copy-Item -LiteralPath 'target/release/TetherPane.exe' -Destination $exe
+          $process = Start-Process -FilePath $exe -WorkingDirectory $smokeDir -WindowStyle Hidden `
+            -ArgumentList '--smoke-test', '--smoke-out', ('"{0}"' -f $report) -Wait -PassThru
+          Get-Content -LiteralPath $report
+          $result = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or -not $result.ok -or $result.orphaned_processes -ne 0) {
+            throw "Standalone smoke test failed (exit $($process.ExitCode))"
+          }
+          Copy-Item -LiteralPath $exe -Destination 'TetherPane-win64.exe'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TetherPane-win64
+          path: TetherPane-win64.exe
+          if-no-files-found: error

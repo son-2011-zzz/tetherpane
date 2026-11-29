@@ -15,7 +15,7 @@ use axum::{
     http::{header, uri::Authority, StatusCode, Uri},
     middleware::{self, Next},
     response::Response,
-    routing::{delete, get, post},
+    routing::{delete, get, on, post, MethodFilter},
     Router,
 };
 use std::{
@@ -27,6 +27,10 @@ use crate::state::{HostState, PairedDeviceRecord};
 
 /// Construct the complete Axum router for the TetherPane Windows Host daemon and embedded UI.
 pub fn build_router(state: Arc<HostState>) -> Router {
+    let bridge_methods = MethodFilter::GET
+        .or(MethodFilter::POST)
+        .or(MethodFilter::PUT)
+        .or(MethodFilter::DELETE);
     let admin = Router::new()
         // Embedded clean-room local Web UI (S01-S06)
         .route("/", get(ui::serve_host_ui))
@@ -43,6 +47,10 @@ pub fn build_router(state: Arc<HostState>) -> Router {
         .route("/local/v1/relay/detach", post(api::detach_relay))
         .route("/local/v1/relay/status", get(api::relay_status))
         .route("/local/v1/discovery", get(api::discovery_status))
+        .route("/local/v1/bridge/status", get(api::bridge_status))
+        .route("/bridge", on(bridge_methods, api::bridge_proxy))
+        .route("/bridge/", on(bridge_methods, api::bridge_proxy))
+        .route("/bridge/*path", on(bridge_methods, api::bridge_proxy))
         .route("/local/v1/devices", get(api::list_devices))
         .route(
             "/local/v1/devices/:deviceId/lock",

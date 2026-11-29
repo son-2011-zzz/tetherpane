@@ -1,10 +1,11 @@
 use axum::{
+    body::{self, Body},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path, Query, State,
+        Path, Query, Request, State,
     },
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use chrono::Utc;
@@ -619,6 +620,109 @@ pub async fn discovery_status(State(state): State<Arc<HostState>>) -> Json<Disco
     Json(state.discovery.status().await)
 }
 
+pub async fn bridge_status(State(state): State<Arc<HostState>>) -> Json<serde_json::Value> {
+    let port = *state.bridge_port.read().unwrap();
+    let port = match port {
+        Ok(port) => port,
+        Err(reason) => {
+            return Json(json!({
+                "available": false, "running": false, "bridge_url": null,
+                "mcp_tools_count": 0, "reason": reason,
+            }));
+        }
+    };
+    let url = format!("http://127.0.0.1:{port}");
+    let health = async {
+        state
+            .bridge_client
+            .get(format!("{url}/health"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await
+    }
+    .await;
+    let tools = health.ok().and_then(|health| {
+        (health["status"] == "ok" && health["service"] == "tetherpane-bridge")
+            .then(|| health["tools"].as_u64())
+            .flatten()
+    });
+    Json(json!({
+        "available": tools.is_some(), "running": tools.is_some(), "bridge_url": url,
+        "mcp_tools_count": tools.unwrap_or(0),
+        "reason": tools.is_none().then_some("bridge_unreachable"),
+    }))
+}
+
+pub async fn bridge_proxy(
+    State(state): State<Arc<HostState>>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    if request
+        .headers()
+        .get("sec-fetch-site")
+        .is_some_and(|site| site == "cross-site")
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let port = (*state.bridge_port.read().unwrap()).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (parts, body) = request.into_parts();
+    let path = parts.uri.path().strip_prefix("/bridge").unwrap_or_default();
+    let path = match path {
+        "" | "/" => match parts.uri.query() {
+            Some("screen=S18") => "/chat",
+            Some("screen=S19") => "/mcp",
+            Some("screen=S20") => "/agents",
+            _ => "/voice",
+        },
+        path => path,
+    };
+    let mut url = format!("http://127.0.0.1:{port}{path}");
+    if let Some(query) = parts.uri.query() {
+        url.push('?');
+        url.push_str(query);
+    }
+    let content = body::to_bytes(body, 16 * 1024 * 1024)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let mut upstream = state.bridge_client.request(parts.method, url).body(content);
+    for name in [header::CONTENT_TYPE, header::ACCEPT] {
+        if let Some(value) = parts.headers.get(&name) {
+            upstream = upstream.header(name, value);
+        }
+    }
+    let response = upstream.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let mut out = Response::builder()
+        .status(response.status())
+        .header(header::X_FRAME_OPTIONS, "SAMEORIGIN")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(content_type) = response.headers().get(header::CONTENT_TYPE) {
+        out = out.header(header::CONTENT_TYPE, content_type);
+        if content_type.as_bytes().starts_with(b"text/html") {
+            let html = response.text().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+            // The standalone Python UI uses root-relative actions and navigation.
+            let html = html
+                .replace(" action=\"/local/v1/", " action=\"/bridge/local/v1/")
+                .replace(" href=\"/voice\"", " href=\"/bridge/?screen=S17\"")
+                .replace(" href=\"/chat\"", " href=\"/bridge/?screen=S18\"")
+                .replace(" href=\"/mcp\"", " href=\"/bridge/?screen=S19\"")
+                .replace(" href=\"/agents\"", " href=\"/bridge/?screen=S20\"");
+            return out
+                .body(Body::from(html))
+                .map_err(|_| StatusCode::BAD_GATEWAY);
+        }
+    }
+    let body = response
+        .bytes()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    out.body(Body::from(body))
+        .map_err(|_| StatusCode::BAD_GATEWAY)
+}
+
 /// `WS /local/v1/stream` (auth header: `X-Peer-Ticket`)
 pub async fn ws_stream_handler(
     ws: WebSocketUpgrade,
@@ -812,6 +916,9 @@ where
         },
         audio_stop.clone(),
     );
+    if *kill_rx.borrow() {
+        return StreamEnd::closed("local_disconnect");
+    }
 
     let welcome = ControlMessage::Welcome {
         protocol_version: PROTOCOL_VERSION,

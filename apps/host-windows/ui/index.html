@@ -116,6 +116,8 @@
     }
     .screen { display: none; }
     .screen.active { display: block; }
+    .bridge-heading { margin: 18px 8px 5px; font-size: 13px; }
+    .bridge-frame { width: 100%; height: calc(100dvh - 58px); border: 0; border-radius: 12px; }
 
     .header-row {
       display: flex;
@@ -329,6 +331,12 @@
     <button class="nav-btn" data-screen="s06" onclick="showScreen('s06')">
       <span>Security &amp; Settings</span><span class="nav-tag">S06</span>
     </button>
+
+    <h2 class="bridge-heading">AI Bridge</h2>
+    <button class="nav-btn" data-screen="S17" onclick="showBridge('S17')">Voice &amp; Cloning</button>
+    <button class="nav-btn" data-screen="S18" onclick="showBridge('S18')">Chat &amp; Media</button>
+    <button class="nav-btn" data-screen="S19" onclick="showBridge('S19')">MCP &amp; Playbooks</button>
+    <button class="nav-btn" data-screen="S20" onclick="showBridge('S20')">Workflows &amp; IDEs</button>
 
     <div class="sidebar-footer">
       <div><strong>Plan:</strong> <span id="sidebar-tier">free</span></div>
@@ -620,12 +628,22 @@
         </div>
       </div>
     </section>
+    <section id="bridge-pane" class="screen">
+      <div id="bridge-banner" class="card">
+        <h1>AI Bridge</h1>
+        <p id="bridge-message" class="lead" role="status"></p>
+        <button id="bridge-retry" class="btn btn-secondary" onclick="showBridge(bridgeScreen)" hidden>Retry</button>
+      </div>
+      <iframe id="bridge-frame" class="bridge-frame" title="TetherPane AI Bridge" hidden></iframe>
+    </section>
   </main>
 
   <div class="toast" id="toast"></div>
 
   <script>
     let currentState = null;
+    let bridgeScreen = null;
+    let bridgeRequest = 0;
 
     function toast(msg) {
       const el = document.getElementById('toast');
@@ -636,11 +654,56 @@
     }
 
     function showScreen(id) {
+      bridgeRequest++;
       document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
       document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.screen === id));
       const target = document.getElementById(id);
       if (target) target.classList.add('active');
     }
+
+    function selectBridgeTab(screen) {
+      bridgeScreen = screen;
+      document.querySelectorAll('.nav-btn').forEach(button => {
+        button.classList.toggle('active', button.dataset.screen === screen);
+      });
+    }
+
+    async function showBridge(screen) {
+      showScreen('bridge-pane');
+      selectBridgeTab(screen);
+      const request = bridgeRequest;
+      const banner = document.getElementById('bridge-banner');
+      const message = document.getElementById('bridge-message');
+      const retry = document.getElementById('bridge-retry');
+      const frame = document.getElementById('bridge-frame');
+      banner.hidden = false;
+      retry.hidden = true;
+      frame.hidden = true;
+      message.textContent = 'Checking AI Bridge availability…';
+      let status;
+      try {
+        status = await api('/local/v1/bridge/status');
+      } catch {
+        status = null;
+      }
+      if (request !== bridgeRequest) return;
+      if (status?.available) {
+        frame.src = '/bridge/?screen=' + screen;
+        frame.hidden = false;
+        banner.hidden = true;
+      } else {
+        message.textContent = status?.reason === 'python_not_found'
+          ? 'Install Python 3.12 or later and restart TetherPane to use the AI Bridge.'
+          : 'The AI Bridge is unavailable. Try again in a moment.';
+        retry.hidden = false;
+      }
+    }
+
+    document.getElementById('bridge-frame').addEventListener('load', function () {
+      if (!document.getElementById('bridge-pane').classList.contains('active')) return;
+      const screen = new URLSearchParams(this.contentWindow.location.search).get('screen');
+      if (['S17', 'S18', 'S19', 'S20'].includes(screen) && !this.hidden) selectBridgeTab(screen);
+    });
 
     async function api(path, opts = {}) {
       const res = await fetch(path, {

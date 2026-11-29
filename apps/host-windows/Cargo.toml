@@ -14,6 +14,7 @@ hex.workspace = true
 image.workspace = true
 qrcode.workspace = true
 rand.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -49,5 +50,4 @@ windows = { version = "0.58", features = [
 ] }
 
 [dev-dependencies]
-reqwest.workspace = true
 tetherpane-relay = { path = "../relay" }
