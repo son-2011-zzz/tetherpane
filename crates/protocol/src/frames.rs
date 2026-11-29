@@ -1,0 +1,358 @@
+use serde::{Deserialize, Serialize};
+
+use crate::error::ProtocolError;
+
+/// Current wire protocol version.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// 2-byte magic prefix `"RD"` (`0x52, 0x44`) for binary media frames.
+pub const RD_MAGIC: [u8; 2] = [0x52, 0x44];
+
+/// Fixed header length in bytes: 2 (magic) + 1 (type) + 1 (flags) + 4 (seq) + 8 (ts_ms).
+pub const RD_HEADER_LEN: usize = 16;
+
+/// Header flag bits for media frames.
+pub mod frame_flags {
+    pub const NONE: u8 = 0;
+    pub const CODEC_H264: u8 = 1 << 0;
+    pub const CODEC_MJPEG: u8 = 1 << 1;
+    pub const CHROMA_444: u8 = 1 << 2;
+    pub const AUDIO_PCM_48K_STEREO: u8 = 1 << 3;
+    pub const AUDIO_OPUS: u8 = 1 << 4;
+}
+
+/// Binary media frame type byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum FrameType {
+    VideoKey = 1,
+    VideoDelta = 2,
+    Audio = 3,
+    E2eeWrapped = 4,
+}
+
+impl TryFrom<u8> for FrameType {
+    type Error = ProtocolError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::VideoKey),
+            2 => Ok(Self::VideoDelta),
+            3 => Ok(Self::Audio),
+            4 => Ok(Self::E2eeWrapped),
+            other => Err(ProtocolError::InvalidFrameType(other)),
+        }
+    }
+}
+
+/// 16-byte big-endian binary media frame (`RD` magic + metadata + payload).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryFrame {
+    pub frame_type: FrameType,
+    pub flags: u8,
+    pub seq: u32,
+    pub ts_ms: u64,
+    pub payload: Vec<u8>,
+}
+
+impl BinaryFrame {
+    pub fn new(frame_type: FrameType, flags: u8, seq: u32, ts_ms: u64, payload: Vec<u8>) -> Self {
+        Self {
+            frame_type,
+            flags,
+            seq,
+            ts_ms,
+            payload,
+        }
+    }
+
+    /// Encode into 16-byte big-endian header followed by payload bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(RD_HEADER_LEN + self.payload.len());
+        buf.extend_from_slice(&RD_MAGIC);
+        buf.push(self.frame_type as u8);
+        buf.push(self.flags);
+        buf.extend_from_slice(&self.seq.to_be_bytes());
+        buf.extend_from_slice(&self.ts_ms.to_be_bytes());
+        buf.extend_from_slice(&self.payload);
+        buf
+    }
+
+    /// Decode from big-endian wire bytes.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        if bytes.len() < RD_HEADER_LEN {
+            return Err(ProtocolError::FrameTooShort {
+                expected: RD_HEADER_LEN,
+                actual: bytes.len(),
+            });
+        }
+        if bytes[0] != RD_MAGIC[0] || bytes[1] != RD_MAGIC[1] {
+            return Err(ProtocolError::InvalidMagic(bytes[0], bytes[1]));
+        }
+        let frame_type = FrameType::try_from(bytes[2])?;
+        let flags = bytes[3];
+        let seq = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let ts_ms = u64::from_be_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        let payload = bytes[RD_HEADER_LEN..].to_vec();
+        Ok(Self {
+            frame_type,
+            flags,
+            seq,
+            ts_ms,
+            payload,
+        })
+    }
+}
+
+/// Capabilities advertised by the client in `hello`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientCapabilities {
+    #[serde(default = "default_codecs")]
+    pub codecs: Vec<String>,
+    pub max_w: u32,
+    pub max_h: u32,
+    pub max_fps: u32,
+    #[serde(default)]
+    pub chroma_444: bool,
+    #[serde(default)]
+    pub stylus: bool,
+    #[serde(default = "default_true")]
+    pub audio: bool,
+}
+
+fn default_codecs() -> Vec<String> {
+    vec!["h264".to_string(), "mjpeg".to_string()]
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Negotiated stream parameters returned by the host in `welcome`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NegotiatedStream {
+    pub codec: String,
+    pub w: u32,
+    pub h: u32,
+    pub fps: u32,
+    #[serde(default)]
+    pub chroma_444: bool,
+}
+
+/// Physical or virtual display descriptor sent in `welcome` and `GET /local/v1/displays`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayDescriptor {
+    pub id: String,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub dpi_scale: u32,
+    pub is_primary: bool,
+    pub is_virtual: bool,
+    pub active: bool,
+}
+
+/// Mouse button identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    X1,
+    X2,
+}
+
+/// Modifier key states attached to key events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyModifiers {
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub meta: bool,
+}
+
+/// Phase of a touch-drag gesture (supports 320ms hold-drag + right-click lift + two-finger drag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchDragPhase {
+    Down,
+    Move,
+    HoldDragStart,
+    HoldDragMove,
+    Up,
+    Cancel,
+    TwoFingerDrag,
+}
+
+/// Input event variants carried inside `{ "type": "input", "seq": 1, "event": { "kind": "..." } }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InputEvent {
+    MouseMove {
+        x: f32,
+        y: f32,
+        #[serde(default = "default_true")]
+        normalized: bool,
+        #[serde(default)]
+        display_id: Option<String>,
+    },
+    MouseBtn {
+        button: MouseButton,
+        pressed: bool,
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+    },
+    Wheel {
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+    },
+    Key {
+        #[serde(default)]
+        code: String,
+        #[serde(default)]
+        vk: Option<u16>,
+        pressed: bool,
+        #[serde(default)]
+        modifiers: KeyModifiers,
+    },
+    Text {
+        text: String,
+    },
+    Stylus {
+        x: f32,
+        y: f32,
+        pressure: f32,
+        #[serde(default)]
+        tilt_x: f32,
+        #[serde(default)]
+        tilt_y: f32,
+        #[serde(default = "default_true")]
+        in_contact: bool,
+        #[serde(default)]
+        eraser: bool,
+    },
+    TouchDrag {
+        phase: TouchDragPhase,
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        hold_ms: u32,
+        #[serde(default = "default_fingers")]
+        fingers: u8,
+        #[serde(default)]
+        dx: f32,
+        #[serde(default)]
+        dy: f32,
+    },
+}
+
+fn default_fingers() -> u8 {
+    1
+}
+
+/// Control actions carried inside `{ "type": "control", "action": "...", ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ControlAction {
+    SwitchMonitor {
+        display_id: String,
+    },
+    TogglePrivacy {
+        enabled: bool,
+    },
+    ToggleAudio {
+        enabled: bool,
+    },
+    RequestIdr,
+    VirtualDisplay {
+        enabled: bool,
+        #[serde(default = "default_vd_w")]
+        width: u32,
+        #[serde(default = "default_vd_h")]
+        height: u32,
+        #[serde(default = "default_vd_hz")]
+        refresh_hz: u32,
+        #[serde(default = "default_vd_dpi")]
+        dpi_scale: u32,
+    },
+    KvmClipboard {
+        mime: String,
+        data_b64: String,
+        #[serde(default)]
+        seq: u64,
+    },
+}
+
+fn default_vd_w() -> u32 {
+    1920
+}
+fn default_vd_h() -> u32 {
+    1080
+}
+fn default_vd_hz() -> u32 {
+    60
+}
+fn default_vd_dpi() -> u32 {
+    150
+}
+
+/// Top-level JSON WebSocket text control frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ControlMessage {
+    Hello {
+        protocol_version: u32,
+        client_ephemeral_pub_b64: String,
+        device_id: String,
+        capabilities: ClientCapabilities,
+    },
+    Welcome {
+        protocol_version: u32,
+        host_ephemeral_pub_b64: String,
+        session_id: String,
+        negotiated: NegotiatedStream,
+        displays: Vec<DisplayDescriptor>,
+    },
+    Input {
+        seq: u64,
+        event: InputEvent,
+    },
+    Control {
+        #[serde(flatten)]
+        action: ControlAction,
+    },
+    Ping {
+        ts_ms: u64,
+    },
+    Pong {
+        ts_ms: u64,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+impl ControlMessage {
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        Ok(serde_json::to_string(self)?)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, ProtocolError> {
+        Ok(serde_json::from_str(text)?)
+    }
+}
