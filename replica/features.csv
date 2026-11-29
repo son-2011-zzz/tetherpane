@@ -46,3 +46,9 @@ Audio auto-ducking and passive hotword wake control,voice,could,yes,no,
 macOS and Linux desktop hosts,platforms,should,yes,skip,Out of scope: Initial release targets Windows Host + Android Client only
 iOS mobile client (.IPA / App Store),platforms,should,yes,skip,Out of scope: Initial release targets Android Client only
 Original brand identity assets playbooks and existing user network,assets,could,yes,skip,Clean-room rule: brand name palette assets and user base cannot be copied
+Text-sharp 4:4:4 preset and live latency/FPS HUD badge on mobile stream,streaming,should,no,no,Entrepreneur fix #1: crisp IDE text + visible ms telemetry
+Safe display-topology rollback on host disconnect or driver error,display,must,no,no,Entrepreneur fix #2: prevents stranded virtual display state
+One-click virtual display resolution and DPI presets (1080p/2K/4K/tablet),display,should,no,no,Entrepreneur fix #3: zero manual driver editing
+Actionable text transcript card alongside every voice TTS response,voice,must,no,no,Entrepreneur fix #4: readable in silent meetings
+One-click subscription cancel and self-serve GDPR data wipe,billing,must,no,no,Entrepreneur fix #5: transparent billing & privacy
+UTF-8 IME-safe text input fallback across mixed OS keyboard locales,input,must,no,no,Entrepreneur fix #6: fixes Vietnamese/CJK remote typing
