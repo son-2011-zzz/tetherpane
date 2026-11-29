@@ -19,7 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -300,7 +300,7 @@ fun SettingsBillingScreen(
                         Text("Manage Ultra on Web Portal", color = TetherPaneColors.TierUltra)
                         Spacer(modifier = Modifier.size(6.dp))
                         Icon(
-                            imageVector = Icons.Rounded.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = "Open web portal",
                             tint = TetherPaneColors.TierUltra,
                             modifier = Modifier.size(16.dp),
