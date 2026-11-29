@@ -13,9 +13,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,6 +71,8 @@ fun InputQualityDrawer(
     onSelectInputMode: (InputMode) -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onQualityChange: (StreamQualityConfig) -> Unit,
+    onApplyTextSharp444Preset: () -> Unit = {},
+    onToggleAdaptiveBitrate: (Boolean) -> Unit = {},
     onUpgradeClick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -104,6 +108,79 @@ fun InputQualityDrawer(
                 style = MaterialTheme.typography.headlineMedium,
                 color = StageDeskColors.TextPrimary,
             )
+
+            // Entrepreneur Fix #1: 1-Tap Text-Sharp 4:4:4 Preset + Adaptive Bitrate Toggle
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = StageDeskColors.SurfaceVariant),
+                border = BorderStroke(1.dp, StageDeskColors.Primary.copy(alpha = 0.55f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = StageDeskColors.Primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Text-Sharp 4:4:4 IDE Preset",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = StageDeskColors.TextPrimary,
+                            )
+                        }
+                        if (!chroma444Allowed) {
+                            TierLockChip(requiredTier = SubscriptionTier.ULTRA)
+                        }
+                    }
+                    Text(
+                        text = "Eliminates blurry code/IDE subpixel text by switching to crisp 4:4:4 chroma and locked high bitrate.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = StageDeskColors.TextSecondary,
+                    )
+                    Button(
+                        onClick = onApplyTextSharp444Preset,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(
+                            if (controls.quality.chroma444) {
+                                "Text-Sharp 4:4:4 Active"
+                            } else {
+                                "Apply 1-Tap Text-Sharp 4:4:4 Preset"
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Adaptive Bitrate (smooth Wi-Fi/5G handoff)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StageDeskColors.TextPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = controls.quality.adaptiveBitrate,
+                            onCheckedChange = onToggleAdaptiveBitrate,
+                        )
+                    }
+                }
+            }
 
             // Segmented Input Mode selector
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

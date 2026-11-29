@@ -93,6 +93,7 @@ fun LiveStreamScreen(
     val connectionState by viewModel.connectionState.collectAsState()
     val controls by viewModel.streamControls.collectAsState()
     val lastRttMs by viewModel.lastRttMs.collectAsState()
+    val liveFps by viewModel.liveFps.collectAsState()
     val account by viewModel.account.collectAsState()
 
     var showInputQualityDrawer by remember { mutableStateOf(false) }
@@ -258,7 +259,7 @@ fun LiveStreamScreen(
             else -> Unit
         }
 
-        // 3. Top-right live stream telemetry pill
+        // 3. Top-right Live Latency (ms) + FPS HUD Pill (Entrepreneur Fix #1)
         val connectedState = connectionState as? ConnectionState.Connected
         if (connectedState != null) {
             Row(
@@ -267,14 +268,19 @@ fun LiveStreamScreen(
                     .padding(14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val transportLabel = buildString {
+                val rttDisplay = lastRttMs?.let { "${it}ms" } ?: "--ms"
+                val fpsDisplay = if (liveFps > 0) liveFps else connectedState.negotiated.fps
+                val chromaTag = if (controls.quality.chroma444) " · 4:4:4" else ""
+                val hudLabel = buildString {
                     append(if (connectedState.path == TransportPath.LAN) "LAN" else "E2EE RELAY")
                     append(" · ")
-                    append("${connectedState.negotiated.w}x${connectedState.negotiated.h}@${connectedState.negotiated.fps}")
-                    lastRttMs?.let { append(" · ${it}ms") }
+                    append("$rttDisplay · ${fpsDisplay}fps")
+                    append(" · ")
+                    append("${connectedState.negotiated.w}x${connectedState.negotiated.h}")
+                    append(chromaTag)
                 }
                 StatusBadge(
-                    label = transportLabel,
+                    label = hudLabel,
                     variant = if (connectedState.path == TransportPath.LAN) {
                         BadgeVariant.ONLINE_LAN
                     } else {
@@ -349,7 +355,8 @@ fun LiveStreamScreen(
                     viewModel.sendShortcutKey("Backspace")
                 } else if (updated.length > keyboardInputBuffer.length) {
                     val delta = updated.substring(keyboardInputBuffer.length)
-                    viewModel.sendTextInput(delta)
+                    // Entrepreneur Fix #6: UTF-8 IME-safe text input fallback (Vietnamese/CJK/emoji)
+                    viewModel.sendUtf8TextInput(delta)
                 }
                 keyboardInputBuffer = if (updated.length > 32) "" else updated
             },
@@ -365,6 +372,8 @@ fun LiveStreamScreen(
             onSelectInputMode = { viewModel.setInputMode(it) },
             onSensitivityChange = { viewModel.setTrackpadSensitivity(it) },
             onQualityChange = { viewModel.updateQuality(it) },
+            onApplyTextSharp444Preset = { viewModel.applyTextSharp444Preset() },
+            onToggleAdaptiveBitrate = { viewModel.toggleAdaptiveBitrate(it) },
             onUpgradeClick = {
                 showInputQualityDrawer = false
                 onOpenUpgrade()

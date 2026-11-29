@@ -25,9 +25,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -86,6 +88,8 @@ import java.util.concurrent.Executors
 fun HostDiscoveryScreen(
     viewModel: StageDeskViewModel,
     onOpenStream: (hostId: String) -> Unit,
+    onOpenVoiceStudio: () -> Unit = {},
+    onOpenChatHub: () -> Unit = {},
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -137,6 +141,20 @@ fun HostDiscoveryScreen(
                     titleContentColor = StageDeskColors.TextPrimary,
                 ),
                 actions = {
+                    IconButton(onClick = onOpenVoiceStudio) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Voice Studio",
+                            tint = StageDeskColors.Secondary,
+                        )
+                    }
+                    IconButton(onClick = onOpenChatHub) {
+                        Icon(
+                            imageVector = Icons.Rounded.Chat,
+                            contentDescription = "Chat and Media Hub",
+                            tint = StageDeskColors.Primary,
+                        )
+                    }
                     IconButton(onClick = { viewModel.startLanDiscovery() }) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,

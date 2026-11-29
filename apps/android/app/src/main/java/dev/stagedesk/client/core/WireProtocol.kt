@@ -33,6 +33,18 @@ object WireProtocol {
     const val PATH_LOCAL_PRIVACY_CURTAIN = "/local/v1/privacy-curtain"
     const val PATH_LOCAL_STREAM_WS = "/local/v1/stream"
 
+    // Local Voice, Chat & Chunked Media Bridge Endpoints (S17 & S18)
+    const val PATH_LOCAL_VOICE_CATALOG = "/local/v1/voice/catalog"
+    const val PATH_LOCAL_VOICE_SPEAK = "/local/v1/voice/speak"
+    const val PATH_LOCAL_VOICE_STOP = "/local/v1/voice/stop"
+    const val PATH_LOCAL_VOICE_TRANSCRIBE = "/local/v1/voice/transcribe"
+    const val PATH_LOCAL_VOICE_CLONE = "/local/v1/voice/clone"
+    const val PATH_LOCAL_CONVERSATIONS = "/local/v1/conversations"
+    const val PATH_LOCAL_MEDIA_INIT = "/local/v1/media/init"
+    const val PATH_LOCAL_MEDIA_CHUNK = "/local/v1/media/chunk"
+    const val PATH_LOCAL_MEDIA_COMPLETE = "/local/v1/media/complete"
+    const val PATH_LOCAL_MEDIA_ABORT = "/local/v1/media/abort"
+
     const val PATH_RELAY_TUNNEL_WS = "/relay/v1/tunnel"
     const val PATH_INTERNAL_KILL_SESSION = "/internal/v1/kill-session"
 
@@ -207,6 +219,7 @@ data class InputEventDto(
     val key: String? = null,
     val code: Int? = null,
     val text: String? = null,
+    val utf8: String? = null,
     val modifiers: List<String>? = null,
     val pressure: Double? = null,
     val tilt: Double? = null,
@@ -237,7 +250,10 @@ data class InputEventDto(
             InputEventDto(kind = KIND_KEY, key = key, action = action, code = code, modifiers = modifiers)
 
         fun text(text: String) =
-            InputEventDto(kind = KIND_TEXT, text = text)
+            InputEventDto(kind = KIND_TEXT, utf8 = text)
+
+        fun utf8Text(utf8: String) =
+            InputEventDto(kind = KIND_TEXT, utf8 = utf8)
 
         fun stylus(
             x: Double,
@@ -410,4 +426,178 @@ data class SubscriptionDto(
 data class GooglePlayVerifyResponse(
     val subscription: SubscriptionDto,
     @SerialName("entitlement_ticket") val entitlementTicket: String? = null,
+)
+
+// --- S17 Voice Studio (STT / 56-Voice TTS / Local Voice Cloning) DTOs ---
+
+@Serializable
+data class VoiceCatalogItemDto(
+    @SerialName("voice_id") val voiceId: String,
+    val lang: String,
+    @SerialName("display_name") val displayName: String,
+    val style: String = "neutral",
+    val gender: String = "neutral",
+)
+
+@Serializable
+data class VoiceCatalogResponse(
+    val languages: List<String> = listOf("en", "vi", "fr", "de", "ja", "ko", "zh"),
+    val voices: List<VoiceCatalogItemDto> = emptyList(),
+)
+
+@Serializable
+data class VoiceSpeakRequest(
+    val text: String,
+    val lang: String,
+    @SerialName("voice_id") val voiceId: String,
+    @SerialName("voice_slot_id") val voiceSlotId: String? = null,
+)
+
+@Serializable
+data class VoiceSpeakResponse(
+    @SerialName("audio_wav_b64") val audioWavB64: String = "",
+    @SerialName("redacted_text") val redactedText: String = "",
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+)
+
+@Serializable
+data class VoiceStopResponse(
+    val stopped: Boolean = true,
+)
+
+@Serializable
+data class VoiceTranscribeRequest(
+    @SerialName("audio_wav_b64") val audioWavB64: String,
+    val lang: String,
+)
+
+@Serializable
+data class VoiceTranscribeResponse(
+    val text: String,
+    val lang: String,
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+)
+
+@Serializable
+data class VoiceCloneRequest(
+    @SerialName("slot_name") val slotName: String,
+    val lang: String,
+    @SerialName("reference_wav_b64") val referenceWavB64: String,
+)
+
+@Serializable
+data class VoiceCloneResponse(
+    @SerialName("slot_id") val slotId: String,
+    @SerialName("slot_name") val slotName: String = "",
+    val lang: String = "en",
+    @SerialName("embedding_sha256") val embeddingSha256: String,
+    @SerialName("raw_audio_deleted") val rawAudioDeleted: Boolean = true,
+)
+
+// --- S18 Chat Sync & Chunked Media Upload DTOs ---
+
+@Serializable
+data class ConversationSummaryDto(
+    val id: String,
+    val title: String,
+    val pinned: Boolean = false,
+    val starred: Boolean = false,
+    val archived: Boolean = false,
+    @SerialName("updated_at") val updatedAt: String = "",
+    @SerialName("message_count") val messageCount: Int = 0,
+)
+
+@Serializable
+data class ConversationsListResponse(
+    val conversations: List<ConversationSummaryDto> = emptyList(),
+)
+
+@Serializable
+data class ConversationActionRequest(
+    val action: String, // create | rename | pin | star | archive | delete
+    @SerialName("conversation_id") val conversationId: String? = null,
+    val title: String? = null,
+)
+
+@Serializable
+data class ConversationActionResponse(
+    val conversation: ConversationSummaryDto? = null,
+    val deleted: Boolean = false,
+)
+
+@Serializable
+data class ChatMessageDto(
+    val id: String,
+    @SerialName("conversation_id") val conversationId: String,
+    val role: String, // user | assistant
+    val text: String,
+    val lang: String = "en",
+    @SerialName("brain_source") val brainSource: String = "local_agent",
+    @SerialName("redacted_text") val redactedText: String? = null,
+    @SerialName("tts_played") val ttsPlayed: Boolean = false,
+    @SerialName("action_summary") val actionSummary: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class SendMessageRequest(
+    val text: String,
+    val lang: String = "en",
+    @SerialName("brain_source") val brainSource: String = "local_agent",
+    @SerialName("speak_reply") val speakReply: Boolean = true,
+)
+
+@Serializable
+data class SendMessageResponse(
+    @SerialName("user_msg") val userMsg: ChatMessageDto,
+    @SerialName("assistant_msg") val assistantMsg: ChatMessageDto,
+)
+
+@Serializable
+data class MediaInitRequest(
+    @SerialName("conversation_id") val conversationId: String? = null,
+    @SerialName("file_name") val fileName: String,
+    @SerialName("mime_type") val mimeType: String,
+    @SerialName("total_bytes") val totalBytes: Long,
+    @SerialName("sha256_hex") val sha256Hex: String,
+)
+
+@Serializable
+data class MediaInitResponse(
+    @SerialName("upload_id") val uploadId: String,
+    @SerialName("chunk_size") val chunkSize: Int = 262_144,
+)
+
+@Serializable
+data class MediaChunkRequest(
+    @SerialName("upload_id") val uploadId: String,
+    val index: Int,
+    @SerialName("chunk_b64") val chunkB64: String,
+)
+
+@Serializable
+data class MediaChunkResponse(
+    @SerialName("uploaded_chunks") val uploadedChunks: Int,
+)
+
+@Serializable
+data class MediaCompleteRequest(
+    @SerialName("upload_id") val uploadId: String,
+)
+
+@Serializable
+data class MediaCompleteResponse(
+    @SerialName("media_id") val mediaId: String,
+    @SerialName("sha256_hex") val sha256Hex: String,
+    @SerialName("size_bytes") val sizeBytes: Long,
+)
+
+@Serializable
+data class MediaAbortRequest(
+    @SerialName("upload_id") val uploadId: String,
+)
+
+@Serializable
+data class MediaAbortResponse(
+    val aborted: Boolean = true,
 )

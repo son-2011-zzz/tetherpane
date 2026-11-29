@@ -65,6 +65,17 @@ class GestureController(
 ) {
     companion object {
         const val HOLD_THRESHOLD_MS: Long = 320L
+
+        /**
+         * Entrepreneur Fix #6: UTF-8 IME-safe text input event builder.
+         * Preserves Vietnamese diacritics, CJK, and emoji as `{"kind":"text","utf8":"..."}`
+         * so remote typing works reliably regardless of the host Windows keyboard locale.
+         */
+        fun buildUtf8TextEvent(rawText: String): InputEventDto? {
+            if (rawText.isEmpty()) return null
+            val normalized = java.text.Normalizer.normalize(rawText, java.text.Normalizer.Form.NFC)
+            return InputEventDto.utf8Text(normalized)
+        }
     }
 
     var cursorX: Double = 0.5

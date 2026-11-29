@@ -10,9 +10,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.stagedesk.client.data.StageDeskViewModel
+import dev.stagedesk.client.ui.ChatMediaHubScreen
 import dev.stagedesk.client.ui.HostDiscoveryScreen
 import dev.stagedesk.client.ui.LiveStreamScreen
 import dev.stagedesk.client.ui.SettingsBillingScreen
+import dev.stagedesk.client.ui.VoiceStudioScreen
 import dev.stagedesk.client.ui.WelcomePermissionsScreen
 import dev.stagedesk.client.ui.theme.StageDeskTheme
 
@@ -21,6 +23,8 @@ object StageDeskRoutes {
     const val HOSTS = "hosts"
     const val STREAM = "stream/{hostId}"
     const val SETTINGS = "settings"
+    const val VOICE = "voice"
+    const val CHAT = "chat"
 
     fun streamRoute(hostId: String): String = "stream/${java.net.URLEncoder.encode(hostId, "UTF-8")}"
 }
@@ -55,6 +59,12 @@ fun StageDeskApp(
                     onOpenStream = { hostId ->
                         navController.navigate(StageDeskRoutes.streamRoute(hostId))
                     },
+                    onOpenVoiceStudio = {
+                        navController.navigate(StageDeskRoutes.VOICE)
+                    },
+                    onOpenChatHub = {
+                        navController.navigate(StageDeskRoutes.CHAT)
+                    },
                     onOpenSettings = {
                         navController.navigate(StageDeskRoutes.SETTINGS)
                     },
@@ -70,6 +80,26 @@ fun StageDeskApp(
                     hostId = hostId,
                     viewModel = viewModel,
                     onExitStream = { navController.popBackStack() },
+                    onOpenUpgrade = { navController.navigate(StageDeskRoutes.SETTINGS) },
+                )
+            }
+
+            composable(StageDeskRoutes.VOICE) {
+                VoiceStudioScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenUpgrade = { navController.navigate(StageDeskRoutes.SETTINGS) },
+                    onSendTranscriptToChat = { transcript ->
+                        viewModel.sendChatMessage(transcript)
+                        navController.navigate(StageDeskRoutes.CHAT)
+                    },
+                )
+            }
+
+            composable(StageDeskRoutes.CHAT) {
+                ChatMediaHubScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navController.popBackStack() },
                     onOpenUpgrade = { navController.navigate(StageDeskRoutes.SETTINGS) },
                 )
             }
