@@ -425,7 +425,7 @@ data class SubscriptionDto(
 @Serializable
 data class GooglePlayVerifyResponse(
     val subscription: SubscriptionDto,
-    @SerialName("entitlement_ticket") val entitlementTicket: String? = null,
+    @SerialName("entitlement_ticket_token") val entitlementTicket: String? = null,
 )
 
 // --- S17 Voice Studio (STT / 56-Voice TTS / Local Voice Cloning) DTOs ---

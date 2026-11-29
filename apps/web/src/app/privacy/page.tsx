@@ -10,6 +10,12 @@ export const metadata: Metadata = {
 
 const subprocessors = [
   {
+    name: 'Vercel',
+    role: 'Web portal and API hosting',
+    data: 'Web requests, account session metadata, and service logs for the TetherPane portal.',
+    retention: 'Service logs are subject to the production hosting configuration.',
+  },
+  {
     name: 'Supabase',
     role: 'Authentication & PostgreSQL account metadata',
     data: 'Account email, display name, subscription tier, linked host fingerprints, and paired device public-key fingerprints protected by Row Level Security.',
@@ -135,10 +141,11 @@ export default function PrivacyPolicyPage() {
         </div>
         <p className="max-w-3xl text-sm text-text-muted">
           When you opt into a cloud account, paid subscription, or 4G/5G relay, TetherPane uses
-          strictly these five infrastructure subprocessors:
+          the infrastructure subprocessors listed below:
         </p>
 
-        <div className="overflow-x-auto rounded-lg border border-border bg-surface-elevated shadow-card">
+        <div role="region" aria-labelledby="subprocessors-heading" tabIndex={0}
+          className="overflow-x-auto rounded-lg border border-border bg-surface-elevated shadow-card">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border bg-surface">

@@ -1,0 +1,75 @@
+## Parity: 60.2 / 100
+
+features 60.2  (44 counted, must-haves 4 of 23 done)
+
+Not shippable yet: 19 must-have features are not done.
+
+## By area, weakest first
+- pairing                       50.0  (2 features)
+- streaming                     50.0  (5 features)
+- audio                         50.0  (1 features)
+- input                         50.0  (4 features)
+- privacy                       50.0  (2 features)
+- display                       50.0  (3 features)
+- relay                         50.0  (2 features)
+- billing                       50.0  (2 features)
+- chat                          50.0  (1 features)
+- automation                    50.0  (1 features)
+- host                          50.0  (1 features)
+- commercial                    50.0  (2 features)
+- voice                         65.0  (4 features)
+- account                       68.8  (3 features)
+- kvm                           70.0  (3 features)
+- security                      75.0  (2 features)
+- agent-bridge                  87.5  (4 features)
+- media                        100.0  (1 features)
+- playbooks                    100.0  (1 features)
+
+## Missing, in build order
+- [must] account: Sign up and sign in via email or Google OAuth on web portal, partial  (Email signup and sign-in passed; verified Google OAuth is pending.)
+- [must] audio: Stream low-latency PC system audio to Android client, partial  (Synthetic and WASAPI paths exist; Windows audio to a physical Android device unverified.)
+- [must] automation: Zero-Steal Ghost Pointer UIA/OCR desktop and browser tab automation preserving focus and cursor, partial  (Stubbed focus/cursor preservation tested; physical desktop/browser automation unverified.)
+- [must] billing: Manage Free Pro Premium and Ultra subscription checkout via Stripe, partial  (Local upgrade, Free gating, sandbox portal and downgrade passed; live Stripe keys and purchases pending.)
+- [must] chat: Multi-conversation chat sync (create rename pin star archive delete) between PC and mobile, partial  (Bridge conversation CRUD/history passed over HTTP; live PC-to-Android sync pending.)
+- [must] display: Spin up HiDPI virtual extended display on Windows host, partial  (Four preset profiles and topology rollback verified; virtual display driver/hardware pending.)
+- [must] display: Switch between connected physical monitors on Windows host, partial  (Display selection and coordinate mapping tests passed; physical multi-monitor switch unverified.)
+- [must] input: Control remote cursor via direct touch and virtual trackpad mode, partial  (Host dry-run pointer decoding passed; Android touch and trackpad behavior unverified.)
+- [must] input: Hold 320ms to drag windows or lift for right-click plus two-finger drag, partial  (Rust 320 ms hold/lift and drag handling passed; Android gestures unverified.)
+- [must] input: Toggle pinned on-screen keyboard shortcut bar without breaking viewport layout, partial  (Pinned Android bar is present; device viewport stability remains unverified.)
+- [must] pairing: Discover and connect to Windows host over local LAN without account, partial  (Android DNS-SD and manual address flow exist; host discovery advertisement and live LAN pairing unverified.)
+- [must] pairing: Pair Windows host with Android device via LAN QR code scan, partial  (Live host invite/redeem and peer stream passed; Android QR camera and device installation pending.)
+- [must] privacy: Blank host physical screen with privacy screen mode during remote control, partial  (Software curtain passed over HTTP; physical screen blanking unverified.)
+- [must] privacy: Rotate pairing keys and permanently delete user account and personal data, partial  (Entitlement rotation and local account wipe verified; production persistence and provider cancellation pending.)
+- [must] relay: Connect Android client to host over E2EE 4G/5G cloud relay, partial  (Ed25519 and E2EE byte forwarding passed on loopback; deployed host attachment and phone/4G/5G pending.)
+- [must] streaming: Recover automatically from display mode changes or UAC desktop switches during streaming, partial  (Host has DXGI recovery and fallback; live UAC and display-mode transitions unverified.)
+- [must] streaming: Stream Windows desktop screen with hardware-accelerated H.264/HEVC up to 1080p 30fps, partial  (Synthetic MJPEG/RD streaming verified; hardware H.264/HEVC encoding is unavailable.)
+- [must] voice: Local Neural Text-to-Speech with 56 voices across 7 languages and credential redaction, partial  (56 catalog voices, PCM fallback and credential redaction verified; trained neural speech unverified.)
+- [must] voice: Local Speech-to-Text (Whisper/ONNX) across 7 languages, partial  (Seven-language fixture/callback paths worked; real Whisper/ONNX model accuracy unverified.)
+- [should] account: Sync account profile and host list across up to 2 5 or 10 PCs by tier, partial  (Account API cap and list behavior passed; durable production/multi-PC sync unverified.)
+- [should] agent-bridge: Dual-Brain routing (Local AI Agent session vs BYOK Gemini/OpenAI/Anthropic API), partial  (Local and BYOK routing passed with fixtures; live agent and provider credentials unverified.)
+- [should] billing: Subscribe to Pro and Premium tiers via Google Play in-app billing on Android, partial  (Play Billing integration is present; signed APK and production receipt verification pending.)
+- [should] host: Pin and configure Windows Host auto-start and optional elevated UAC/lock-screen service mode, partial  (Windows startup and service scripts present; startup, lock screen and elevation unverified.)
+- [should] kvm: Support 2-way mouse and keyboard sharing across 2 Windows PCs on same OS, partial  (KVM topology and edge checks passed locally; two live Windows peers unverified.)
+- [should] relay: Prioritize cloud relay routing by subscription tier, partial  (Tickets carry validated tier priority and the relay stores it; throughput prioritization unverified.)
+- [should] security: Enforce hardware-bound Device Lock with per-device keys and instant revocation, partial  (Premium lock toggles, fingerprint enforcement and 403 revocation passed locally; physical hardware keys pending.)
+- [should] streaming: Stream Remote Desktop and Extended Display up to 2K 60fps, partial  (Pro resolution and FPS caps and 2K profile exercised; live 2K60 streaming unverified.)
+- [should] streaming: Stream Remote Desktop and Extended Display up to 4K 60fps, partial  (Premium resolution and FPS caps and 4K profile exercised; live 4K60 streaming unverified.)
+- [could] commercial: Track referral activations and payouts on web portal, no  (Referral activation and payouts are outside the implemented launch scope.)
+- [could] display: Stitch mixed-DPI multi-monitor layouts without cursor gaps, partial  (Mixed-DPI coordinate tests passed; gap-free physical monitor layout unverified.)
+- [could] input: Forward Wacom and stylus pen pressure and tilt input to host, partial  (Ultra stylus event fields and code path present; Wacom and Win32 pen injection unverified.)
+- [could] kvm: Share mouse and keyboard across up to 10 PCs and all 4 screen edges, partial  (KVM multi-edge capability and bounds implemented; ten-host four-edge operation unverified.)
+- [could] streaming: Stream Remote Desktop and Extended Display up to 4K 120fps with 4:4:4 chroma color, partial  (4K120 cap and 4:4:4 preview verified; sustained 4K120 and native chroma fidelity unverified.)
+- [could] voice: Audio auto-ducking and passive hotword wake control, partial  (Audio ducking and hotword state tests passed; live audio policy and passive microphone wake unverified.)
+
+## Left out on purpose (not scored)
+- macOS and Linux desktop hosts: Out of scope: Initial release targets Windows Host + Android Client only
+- iOS mobile client (.IPA / App Store): Out of scope: Initial release targets Android Client only
+- Original brand identity assets playbooks and existing user network: Clean-room rule: brand name palette assets and user base cannot be copied
+
+## Yours, not in the original (not scored)
+- Text-sharp 4:4:4 preset and live latency/FPS HUD badge on mobile stream
+- Safe display-topology rollback on host disconnect or driver error
+- One-click virtual display resolution and DPI presets (1080p/2K/4K/tablet)
+- Actionable text transcript card alongside every voice TTS response
+- One-click subscription cancel and self-serve GDPR data wipe
+- UTF-8 IME-safe text input fallback across mixed OS keyboard locales

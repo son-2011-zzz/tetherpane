@@ -96,8 +96,7 @@ export default function AccountPage() {
         return;
       }
       setDeleteOpen(false);
-      router.push('/?deleted=1');
-      router.refresh();
+      window.location.replace('/?deleted=1');
     } catch {
       setDeleteError('Unable to reach server to delete account.');
     } finally {

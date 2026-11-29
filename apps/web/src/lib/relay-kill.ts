@@ -65,17 +65,17 @@ export async function dispatchRelayKillSessions(
     return record;
   }
 
-  if (!baseUrl) {
-    // No external relay URL configured in local dev/vertical slice; record signed dispatch.
+  if (payload.session_ids.length === 0 && !payload.device_id) {
     record.delivered = true;
-    record.statusCode = 202;
+    return record;
+  }
+
+  if (!baseUrl) {
     getKillHistory().push(record);
     return record;
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -83,9 +83,8 @@ export async function dispatchRelayKillSessions(
         'X-Internal-Signature': signature,
       },
       body: rawBody,
-      signal: controller.signal,
+      signal: AbortSignal.timeout(3000),
     });
-    clearTimeout(timer);
     record.delivered = res.ok;
     record.statusCode = res.status;
   } catch {

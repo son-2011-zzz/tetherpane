@@ -54,7 +54,8 @@ export async function resolveAuthenticatedUser(
     }
   }
 
-  if (options?.allowDemoHeader !== false && req.headers.get('x-demo-session') === '1') {
+  if (process.env.NODE_ENV === 'development' && !process.env.DATABASE_URL &&
+      options?.allowDemoHeader !== false && req.headers.get('x-demo-session') === '1') {
     return store.getProfileById(DEMO_USER_ID);
   }
 

@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AuthForm, Button, type AuthFormSubmitPayload } from '@/components/ui';
 
+const showDemo = process.env.NODE_ENV === 'development';
+
 export default function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<'email-signin' | 'password-reset'>('email-signin');
@@ -91,7 +93,7 @@ export default function LoginPage() {
         error={error}
         successMessage={successMsg}
         onSubmit={handleSubmit}
-        onGoogleAuth={mode === 'email-signin' ? handleGoogleOAuth : undefined}
+        onGoogleAuth={showDemo && mode === 'email-signin' ? handleGoogleOAuth : undefined}
         onForgotPassword={() => {
           setError(null);
           setSuccessMsg(null);
@@ -121,7 +123,7 @@ export default function LoginPage() {
           </p>
         )}
 
-        <div className="mt-3 rounded-md border border-border bg-surface px-4 py-3 text-center text-xs text-text-muted max-w-[420px]">
+        {showDemo && <div className="mt-3 rounded-md border border-border bg-surface px-4 py-3 text-center text-xs text-text-muted max-w-[420px]">
           <p className="font-semibold text-text">Local Seeded Demo Account</p>
           <p className="mt-1 font-mono">alex@tetherpane.com / TetherPaneDemo2026!</p>
           <Button
@@ -133,7 +135,7 @@ export default function LoginPage() {
           >
             One-click sign in as Demo User
           </Button>
-        </div>
+        </div>}
       </div>
     </div>
   );

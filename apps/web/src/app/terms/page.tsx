@@ -61,7 +61,8 @@ export default function TermsOfServicePage() {
           the plan. Android viewers connect as paired clients.
         </p>
 
-        <div className="overflow-x-auto rounded-lg border border-border bg-surface-elevated shadow-card">
+        <div role="region" aria-labelledby="licensing-heading" tabIndex={0}
+          className="overflow-x-auto rounded-lg border border-border bg-surface-elevated shadow-card">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border bg-surface">

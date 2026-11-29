@@ -179,8 +179,9 @@ export default function PricingPage() {
       </section>
 
       <section>
-        <h2 className="text-xl font-bold text-text">Full Feature Comparison</h2>
-        <div className="mt-4 overflow-x-auto rounded-lg border border-border bg-surface-elevated shadow-card">
+        <h2 id="feature-comparison" className="text-xl font-bold text-text">Full Feature Comparison</h2>
+        <div role="region" aria-labelledby="feature-comparison" tabIndex={0}
+          className="mt-4 overflow-x-auto rounded-lg border border-border bg-surface-elevated shadow-card">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border bg-surface">

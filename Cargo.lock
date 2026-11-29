@@ -1443,7 +1443,6 @@ dependencies = [
  "tetherpane-protocol",
  "tokio",
  "tokio-tungstenite",
- "tower-http 0.5.2",
  "tracing",
  "tracing-subscriber",
  "uuid",

@@ -24,6 +24,9 @@ const rtdnPayloadSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const expectedToken = process.env.GOOGLE_PLAY_PUBSUB_VERIFICATION_TOKEN;
+    if (!expectedToken && (process.env.NODE_ENV === 'production' || process.env.DATABASE_URL)) {
+      return NextResponse.json({ error: 'webhook_unavailable' }, { status: 503 });
+    }
     if (expectedToken) {
       const auth = req.headers.get('authorization');
       if (auth !== `Bearer ${expectedToken}`) {

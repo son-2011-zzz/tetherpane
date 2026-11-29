@@ -1,3 +1,4 @@
+import { verify } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
 import { POST as authSessionPost } from '@/app/api/v1/auth/session/route';
@@ -59,7 +60,7 @@ async function createAuthedUser(email: string, tier: SubscriptionTier) {
     await getStore().updateSubscription(userId, {
       tier,
       provider: 'stripe',
-      provider_sub_id: `sub_test_${tier}`,
+      provider_sub_id: `sub_sandbox_${tier}`,
       status: 'active',
     });
   }
@@ -318,6 +319,16 @@ describe('TetherPane Control Plane API', () => {
       expect(ticket.allow_444_stylus).toBe(true);
       expect(ticket.max_fps).toBe(120);
       expect(verifyEntitlementTicket(ticket).valid).toBe(true);
+      expect(ticket.token).toBeDefined();
+      const [payloadB64, signatureB64] = (ticket.token ?? '').split('.');
+      const payloadBytes = Buffer.from(payloadB64, 'base64url');
+      expect(verify(null, payloadBytes, ticket.public_key_pem, Buffer.from(signatureB64, 'base64url'))).toBe(true);
+      expect(JSON.parse(payloadBytes.toString('utf8'))).toMatchObject({
+        ticket_id: ticket.id,
+        hardware_fp_hash: ticket.hardware_fp_hash,
+        issued_at_unix: Math.floor(Date.parse(ticket.issued_at) / 1000),
+        expires_at_unix: Math.floor(Date.parse(ticket.expires_at) / 1000),
+      });
 
       // Tampering with ticket tier must fail Ed25519 verification
       const tampered: SignedEntitlementTicket = { ...ticket, max_pcs: 999 };
@@ -380,8 +391,12 @@ describe('TetherPane Control Plane API', () => {
 
       const verifiedRelay = verifyRelayTicket(relayData.relay_ticket, relayData.public_key_pem);
       expect(verifiedRelay.valid).toBe(true);
-      expect(verifiedRelay.payload?.priority).toBe('priority');
-      expect(verifiedRelay.payload?.session_id).toBe(relayData.session_id);
+      expect(verifiedRelay.payload).toMatchObject({
+        priority: 3, session_id: relayData.session_id, role: 'client', device_id: dev.id,
+      });
+      expect(verifyRelayTicket(relayData.host_relay_ticket, relayData.public_key_pem).payload).toMatchObject({
+        priority: 3, session_id: relayData.session_id, role: 'host', device_id: hostBody.host.id,
+      });
 
       // Tampered relay ticket fails verification
       const tamperedRelay = `${relayData.relay_ticket.slice(0, -4)}AAAA`;
@@ -469,6 +484,25 @@ describe('TetherPane Control Plane API', () => {
   });
 
   describe('5. GDPR account deletion cascade', () => {
+    it('scopes account overview hosts and devices to the signed-in user', async () => {
+      const owner = await createAuthedUser('isolation-owner@example.test', 'free');
+      const viewer = await createAuthedUser('isolation-viewer@example.test', 'free');
+      const host = await registerHostPost(makeJsonReq('http://localhost/api/v1/hosts/register', 'POST', {
+        name: 'Owner workstation', hardware_fp_hash: 'owner-host-hardware',
+      }, owner.authHeaders));
+      const { host: { id } } = await host.json();
+      expect(host.status).toBe(201);
+      const device = await registerDevicePost(makeJsonReq('http://localhost/api/v1/devices/register', 'POST', {
+        device_name: 'Owner tablet', public_key_fp: 'owner-tablet-key', host_id: id,
+      }, owner.authHeaders));
+      expect(device.status).toBe(201);
+      const overview = await overviewGet(new NextRequest('http://localhost/api/v1/account/overview', {
+        headers: viewer.authHeaders,
+      }));
+      expect(overview.status).toBe(200);
+      expect(await overview.json()).toMatchObject({ hosts: [], devices: [] });
+    });
+
     it('cascades deletion across hosts, devices, and relay sessions and kills active tunnels', async () => {
       const email = 'gdpr-erase@tetherpane.com';
       const { userId, authHeaders } = await createAuthedUser(email, 'pro');

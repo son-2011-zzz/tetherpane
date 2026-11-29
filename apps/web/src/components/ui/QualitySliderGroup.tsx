@@ -42,7 +42,6 @@ export function QualitySliderGroup({
     <div
       className={cn(
         'rounded-md border border-border bg-surface p-4 space-y-3',
-        isDisabled && 'opacity-75',
         className,
       )}
     >
@@ -137,6 +136,7 @@ export function QualitySliderGroup({
           <button
             type="button"
             role="switch"
+            aria-label="Text-Sharp 4:4:4 chroma"
             aria-checked={chroma444}
             disabled={isDisabled}
             onClick={() => onChromaChange?.(!chroma444)}

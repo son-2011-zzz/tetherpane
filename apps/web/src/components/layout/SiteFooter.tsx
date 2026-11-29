@@ -51,7 +51,7 @@ export function SiteFooter() {
         <div className="mt-8 border-t border-border pt-6 text-xs text-text-muted flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <p>© {new Date().getFullYear()} TetherPane (tetherpane.com). All rights reserved.</p>
           <p>
-            Subprocessors: Supabase, Stripe, Google Play, Fly.io, Resend (zero cloud voice or
+            Subprocessors: Vercel, Supabase, Stripe, Google Play, Fly.io, Resend (zero cloud voice or
             plaintext media retention).
           </p>
         </div>

@@ -73,7 +73,7 @@ export default function SignupPage() {
         submitting={submitting}
         error={error}
         onSubmit={handleSubmit}
-        onGoogleAuth={handleGoogleOAuth}
+        onGoogleAuth={process.env.NODE_ENV === 'development' ? handleGoogleOAuth : undefined}
       />
 
       <p className="mt-5 text-sm text-text-muted">

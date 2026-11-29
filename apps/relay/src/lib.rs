@@ -236,6 +236,7 @@ async fn run_tunnel(socket: WebSocket, state: Arc<RelayState>, claims: RelayClai
 
     loop {
         tokio::select! {
+            biased;
             changed = kill_rx.changed() => {
                 if changed.is_ok() && *kill_rx.borrow() {
                     let _ = ws_tx.send(Message::Close(None)).await;
@@ -332,6 +333,8 @@ pub struct KillSessionRequest {
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
+    pub session_ids: Vec<String>,
+    #[serde(default)]
     pub device_id: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
@@ -373,17 +376,19 @@ async fn kill_session_handler(
         }
     };
 
-    if req.session_id.is_none() && req.device_id.is_none() {
+    let mut requested_sessions: HashSet<String> = req.session_ids.into_iter().collect();
+    if let Some(sid) = &req.session_id {
+        requested_sessions.insert(sid.clone());
+    }
+    if requested_sessions.is_empty() && req.device_id.is_none() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "session_id or device_id is required" })),
+            Json(json!({ "error": "session_id, session_ids or device_id is required" })),
         )
             .into_response();
     }
 
-    if let Some(sid) = &req.session_id {
-        state.revoked_sessions.write().unwrap().insert(sid.clone());
-    }
+    state.revoked_sessions.write().unwrap().extend(requested_sessions.iter().cloned());
     if let Some(did) = &req.device_id {
         state.revoked_devices.write().unwrap().insert(did.clone());
     }
@@ -392,7 +397,7 @@ async fn kill_session_handler(
     {
         let mut sessions = state.sessions.lock().unwrap();
         sessions.retain(|sid, slot| {
-            let match_session = req.session_id.as_deref() == Some(sid.as_str());
+            let match_session = requested_sessions.contains(sid);
             let match_device = req
                 .device_id
                 .as_deref()
