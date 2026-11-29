@@ -17,6 +17,13 @@ export async function POST(req: NextRequest) {
     const user = await resolveAuthenticatedUser(req);
     if (!user) return unauthorizedResponse();
 
+    if (process.env.NODE_ENV === 'production' || process.env.DATABASE_URL) {
+      return NextResponse.json(
+        { error: 'play_verification_unavailable', message: 'Google Play verification is unavailable.' },
+        { status: 503 },
+      );
+    }
+
     const parsed = await parseJsonBody(req, verifySchema);
     if ('response' in parsed) return parsed.response;
     const { purchase_token, product_id, host_id, hardware_fp_hash } = parsed.data;
@@ -52,6 +59,7 @@ export async function POST(req: NextRequest) {
       verified: true,
       subscription,
       entitlement_ticket,
+      entitlement_ticket_token: entitlement_ticket?.token ?? null,
     });
   } catch (err) {
     return handleRouteError(err);

@@ -47,6 +47,7 @@ export function StatusBadge({
   if (loading) {
     return (
       <span
+        role="status"
         aria-busy="true"
         aria-label="Loading status"
         className={cn(

@@ -51,6 +51,7 @@ export function DeviceRow({
     return (
       <div
         aria-busy="true"
+        role="status"
         aria-label="Loading device row"
         className={cn(
           'flex items-center justify-between gap-4 rounded-md border border-border bg-surface-elevated p-4 animate-pulse',
@@ -81,7 +82,6 @@ export function DeviceRow({
         selected
           ? 'border-accent bg-accent-subtle/40'
           : 'border-border bg-surface-elevated hover:bg-surface',
-        isRevoked && 'opacity-75',
         onSelect && 'cursor-pointer',
         className,
       )}

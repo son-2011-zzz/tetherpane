@@ -116,7 +116,15 @@ export interface AuditEventRecord {
   created_at: string;
 }
 
+const storeErrorTag = Symbol.for('tetherpane.store-error');
+
 export class StoreError extends Error {
+  readonly [storeErrorTag] = true;
+
+  static is(error: unknown): error is StoreError {
+    return error instanceof Error && storeErrorTag in error && error[storeErrorTag] === true;
+  }
+
   constructor(
     public readonly code: string,
     public readonly statusCode: number,
@@ -323,13 +331,17 @@ class MemoryTetherPaneStore {
     auth_provider: 'email' | 'google';
     password_hash?: string;
     initial_tier?: SubscriptionTier;
+    createOnly?: boolean;
   }): Promise<{ user: ProfileRecord; subscription: SubscriptionRecord }> {
-    const existing =
-      (input.id ? await this.getProfileById(input.id) : null) ??
-      (await this.getProfileByEmail(input.email));
+    const email = input.email.toLowerCase();
+    const existing = this.state.profiles.find((profile) => input.id === profile.id && !profile.deleted_at) ??
+      this.state.profiles.find((profile) => email === profile.email && !profile.deleted_at);
     const now = new Date().toISOString();
 
     if (existing) {
+      if (input.createOnly) {
+        throw new StoreError('email_exists', 409, 'An account with this email already exists.');
+      }
       if (input.display_name) existing.display_name = input.display_name;
       existing.updated_at = now;
       const sub = await this.getOrCreateSubscription(existing.id, input.initial_tier ?? 'free');
@@ -339,7 +351,7 @@ class MemoryTetherPaneStore {
 
     const user: ProfileRecord = {
       id: input.id ?? crypto.randomUUID(),
-      email: input.email.toLowerCase(),
+      email,
       display_name: input.display_name ?? input.email.split('@')[0],
       auth_provider: input.auth_provider,
       password_hash: input.password_hash,
@@ -948,11 +960,14 @@ class MemoryTetherPaneStore {
       kvm_links: number;
     };
   }> {
-    const profile = await this.getProfileById(userId);
-    if (!profile) {
+    if (!this.state.profiles.some((profile) => profile.id === userId && !profile.deleted_at)) {
       throw new StoreError('not_found', 404, 'Account not found');
     }
 
+    return this.purgeAccountSnapshot(userId);
+  }
+
+  protected purgeAccountSnapshot(userId: string) {
     const sub = this.state.subscriptions.find((s) => s.user_id === userId) ?? null;
     const activeSessions = this.state.relaySessions.filter(
       (s) => s.user_id === userId && s.status !== 'closed',
@@ -981,7 +996,7 @@ class MemoryTetherPaneStore {
 
     this.persist();
     return {
-      deleted: true,
+      deleted: true as const,
       provider_sub_id: sub?.provider_sub_id ?? null,
       provider: sub?.provider ?? 'none',
       terminated_session_ids: terminatedSessionIds,
@@ -1064,18 +1079,22 @@ class PostgresTetherPaneStore extends MemoryTetherPaneStore {
       .where(and(eq(schema.entitlementTickets.userId, userId), isNull(schema.entitlementTickets.revokedAt)));
 
     await db.delete(schema.profiles).where(eq(schema.profiles.id, userId));
+    const snapshot = this.purgeAccountSnapshot(userId);
+    const provider = sub?.provider;
 
     return {
       deleted: true as const,
-      provider_sub_id: sub?.providerSubId ?? null,
-      provider: (sub?.provider as 'none' | 'stripe' | 'google_play') ?? 'none',
-      terminated_session_ids: openSessions.map((r) => r.id),
+      provider_sub_id: sub?.providerSubId ?? snapshot.provider_sub_id,
+      provider: provider === 'none' || provider === 'stripe' || provider === 'google_play'
+        ? provider
+        : snapshot.provider,
+      terminated_session_ids: [...new Set([...openSessions.map((r) => r.id), ...snapshot.terminated_session_ids])],
       wiped_counts: {
-        hosts: hostRows.length,
-        devices: deviceRows.length,
-        entitlements: entRows.length,
-        relay_sessions: openSessions.length,
-        kvm_links: 0,
+        hosts: hostRows.length + snapshot.wiped_counts.hosts,
+        devices: deviceRows.length + snapshot.wiped_counts.devices,
+        entitlements: entRows.length + snapshot.wiped_counts.entitlements,
+        relay_sessions: openSessions.length + snapshot.wiped_counts.relay_sessions,
+        kvm_links: snapshot.wiped_counts.kvm_links,
       },
     };
   }

@@ -693,23 +693,12 @@ async fn handle_stream_session(
     };
 
     let caps = state.tier_caps();
-    let codec = if client_caps
-        .codecs
-        .iter()
-        .any(|c| c.eq_ignore_ascii_case("mjpeg"))
-    {
-        "mjpeg".to_string()
-    } else if client_caps
-        .codecs
-        .iter()
-        .any(|c| c.eq_ignore_ascii_case("h264"))
-    {
-        "h264".to_string()
-    } else {
-        "mjpeg".to_string()
-    };
+    if !client_caps.codecs.iter().any(|codec| codec.eq_ignore_ascii_case("mjpeg")) {
+        send_ws_error(&mut ws_tx, "unsupported_codec", "This host supports MJPEG.".into()).await;
+        return;
+    }
     let negotiated = NegotiatedStream {
-        codec: codec.clone(),
+        codec: "mjpeg".to_string(),
         w: client_caps.max_w.min(caps.max_res_w).max(320),
         h: client_caps.max_h.min(caps.max_res_h).max(180),
         fps: client_caps.max_fps.min(caps.max_fps).clamp(5, 120),
@@ -868,7 +857,6 @@ async fn handle_stream_session(
                 let captured = capture.capture_frame(
                     negotiated.w,
                     negotiated.h,
-                    &negotiated.codec,
                     negotiated.chroma_444,
                 );
                 inner_seq = inner_seq.wrapping_add(1);

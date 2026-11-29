@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { resolveAuthenticatedUser, unauthorizedResponse } from '@/lib/auth';
-import { getEd25519KeyPair, signRelayTicket } from '@/lib/crypto';
+import { getEd25519KeyPair, signRelayTicket, type RelayTicketPayload } from '@/lib/crypto';
 import { handleRouteError, parseJsonBody } from '@/lib/http';
 import { getStore } from '@/lib/store';
 import { TIER_SPECS } from '@/lib/tiers';
@@ -28,22 +28,23 @@ export async function POST(req: NextRequest) {
 
     const priority =
       tierSpec.relayPriority === 'priority'
-        ? 'priority'
+        ? 3
         : tierSpec.relayPriority === 'high'
-          ? 'high'
-          : 'standard';
+          ? 2
+          : 1;
 
-    const relay_ticket = signRelayTicket({
+    const claims: Omit<RelayTicketPayload, 'role' | 'device_id'> = {
       session_id: session.id,
       user_id: user.id,
       host_id: session.host_id,
-      client_device_id: session.client_device_id,
       region: session.region,
       tier,
       priority,
-      issued_at: issuedAt.toISOString(),
-      expires_at: expiresAt.toISOString(),
-    });
+      issued_at_unix: Math.floor(issuedAt.getTime() / 1000),
+      expires_at_unix: Math.floor(expiresAt.getTime() / 1000),
+    };
+    const relayTicket = signRelayTicket({ ...claims, role: 'client', device_id: session.client_device_id });
+    const hostRelayTicket = signRelayTicket({ ...claims, role: 'host', device_id: session.host_id });
 
     const relayBase =
       process.env.NEXT_PUBLIC_RELAY_WS_URL?.replace(/\/$/, '') || 'ws://127.0.0.1:48300';
@@ -53,7 +54,8 @@ export async function POST(req: NextRequest) {
         session_id: session.id,
         region: session.region,
         relay_ws_url: `${relayBase}/relay/v1/tunnel`,
-        relay_ticket,
+        relay_ticket: relayTicket,
+        host_relay_ticket: hostRelayTicket,
         ticket_header: 'X-Relay-Ticket',
         public_key_pem: getEd25519KeyPair().publicKeyPem,
         expires_at: expiresAt.toISOString(),

@@ -35,7 +35,8 @@ async fn end_to_end_qr_pairing_e2ee_stream_input_and_instant_revocation_403() {
     *state.bind_addr.write().unwrap() = addr.to_string();
 
     tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve host");
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await.expect("serve host");
     });
 
     let base_http = format!("http://{addr}");
@@ -49,6 +50,23 @@ async fn end_to_end_qr_pairing_e2ee_stream_input_and_instant_revocation_403() {
     assert!(html.contains("#0f766e"));
     assert!(html.contains("portrait-tablet"));
     assert!(html.contains("id=\"s01\"") && html.contains("id=\"s06\""));
+
+    let expired = state.create_pairing_invite(300);
+    state.invites.write().unwrap().get_mut(&expired.invite_id).unwrap().expires_at =
+        chrono::Utc::now() - chrono::Duration::seconds(1);
+    let rejected = http
+        .post(format!("{base_http}/local/v1/pairing/redeem"))
+        .json(&serde_json::json!({
+            "invite_id": expired.invite_id,
+            "nonce": expired.nonce,
+            "device_name": "Expired invite fixture",
+            "pubkey_ed25519": "expired-invite-test-key"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), 410);
+    assert!(state.devices.read().unwrap().is_empty());
 
     // 1. POST /local/v1/pairing/invite
     let invite: Value = http
@@ -178,6 +196,7 @@ async fn end_to_end_qr_pairing_e2ee_stream_input_and_instant_revocation_403() {
             displays,
         } => {
             assert_eq!(protocol_version, 1);
+            assert_eq!(negotiated.codec, "mjpeg");
             assert_eq!(negotiated.fps, 30);
             assert!(!displays.is_empty());
             (host_ephemeral_pub_b64, session_id)
@@ -263,6 +282,13 @@ async fn end_to_end_qr_pairing_e2ee_stream_input_and_instant_revocation_403() {
     ))
     .await
     .unwrap();
+    let text = "Xin chào Thế giới 你好";
+    ws.send(Message::Text(
+        ControlMessage::Input {
+            seq: 4,
+            event: InputEvent::Text { text: text.into() },
+        }.to_json().unwrap(),
+    )).await.unwrap();
     ws.send(Message::Text(
         ControlMessage::Control {
             action: ControlAction::TogglePrivacy { enabled: false },
@@ -299,6 +325,9 @@ async fn end_to_end_qr_pairing_e2ee_stream_input_and_instant_revocation_403() {
         state.input.recorded_actions().len() >= 3,
         "input events must be processed by InputInjector"
     );
+    assert!(state.input.recorded_actions().iter().any(|action| {
+        action.kind == "text" && action.detail == format!("len={}", text.chars().count())
+    }));
 
     // 8. DELETE /local/v1/devices/{deviceId} -> immediate disconnect + HTTP 403 on reconnect & redeem
     let del_resp: Value = http
@@ -398,7 +427,8 @@ async fn virtual_display_presets_and_ws_disconnect_topology_rollback() {
     *state.bind_addr.write().unwrap() = addr.to_string();
 
     tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("serve host");
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await.expect("serve host");
     });
 
     let base_http = format!("http://{addr}");

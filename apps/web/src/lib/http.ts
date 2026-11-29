@@ -37,7 +37,7 @@ export async function parseJsonBody<T extends ZodTypeAny>(
 }
 
 export function handleRouteError(err: unknown): NextResponse {
-  if (err instanceof StoreError) {
+  if (StoreError.is(err)) {
     return NextResponse.json(
       { error: err.code, message: err.message },
       { status: err.statusCode },

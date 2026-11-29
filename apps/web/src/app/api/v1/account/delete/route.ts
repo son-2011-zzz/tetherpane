@@ -28,20 +28,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const result = await getStore().deleteAccountCascade(user.id);
+    const store = getStore();
+    const subscription = await store.getOrCreateSubscription(user.id);
+    const providerId = subscription.provider_sub_id;
 
     let stripeCanceled = false;
     if (
-      result.provider === 'stripe' &&
-      result.provider_sub_id &&
-      process.env.STRIPE_SECRET_KEY &&
-      !result.provider_sub_id.startsWith('sub_demo_')
+      subscription.provider === 'stripe' &&
+      providerId &&
+      !providerId.startsWith('sub_demo_') &&
+      !providerId.startsWith('sub_sandbox_')
     ) {
-      const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-      await stripe.subscriptions.cancel(result.provider_sub_id);
+      const secret = process.env.STRIPE_SECRET_KEY;
+      if (!secret) {
+        return NextResponse.json(
+          { error: 'billing_unavailable', message: 'Stripe cancellation is currently unavailable.' },
+          { status: 503 },
+        );
+      }
+      const stripe = new Stripe(secret);
+      await stripe.subscriptions.cancel(providerId);
       stripeCanceled = true;
     }
 
+    const result = await store.deleteAccountCascade(user.id);
     const killDispatch = await dispatchRelayKillSessions({
       session_ids: result.terminated_session_ids,
       user_id: user.id,

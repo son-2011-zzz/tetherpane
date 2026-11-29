@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { attachSessionCookie, resolveAuthenticatedUser } from '@/lib/auth';
+import { attachSessionCookie, resolveAuthenticatedUser, unauthorizedResponse } from '@/lib/auth';
 import { hashPassword, signSessionCookieValue, verifyPassword } from '@/lib/crypto';
 import { getClientIp, handleRouteError, parseJsonBody } from '@/lib/http';
 import { checkRateLimit } from '@/lib/rate-limit';
-import { getStore } from '@/lib/store';
+import { DEMO_USER_EMAIL, DEMO_USER_ID, getStore } from '@/lib/store';
 
 const sessionSchema = z.object({
   mode: z.enum(['signin', 'signup', 'oauth', 'bootstrap']).default('bootstrap'),
@@ -31,7 +31,9 @@ export async function POST(req: NextRequest) {
 
     if (body.mode === 'signin') {
       const existing = await store.getProfileByEmail(body.email);
-      if (!existing || !body.password || !existing.password_hash || !verifyPassword(body.password, existing.password_hash)) {
+      if (!existing || (existing.id === DEMO_USER_ID &&
+          (process.env.NODE_ENV === 'production' || process.env.DATABASE_URL)) ||
+          !body.password || !existing.password_hash || !verifyPassword(body.password, existing.password_hash)) {
         return NextResponse.json(
           { error: 'invalid_credentials', message: 'Invalid email or password.' },
           { status: 401 },
@@ -49,13 +51,6 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.mode === 'signup') {
-      const existing = await store.getProfileByEmail(body.email);
-      if (existing) {
-        return NextResponse.json(
-          { error: 'email_exists', message: 'An account with this email already exists.' },
-          { status: 409 },
-        );
-      }
       if (!body.password) {
         return NextResponse.json(
           { error: 'validation_error', message: 'Password is required for email signup.' },
@@ -63,6 +58,7 @@ export async function POST(req: NextRequest) {
         );
       }
       const { user, subscription } = await store.upsertUserSession({
+        createOnly: true,
         email: body.email,
         display_name: body.display_name,
         auth_provider: 'email',
@@ -77,15 +73,22 @@ export async function POST(req: NextRequest) {
       return attachSessionCookie(res, user.id);
     }
 
-    // oauth or bootstrap
-    const existingAuth = await resolveAuthenticatedUser(req, { allowDemoHeader: false });
-    const { user, subscription } = await store.upsertUserSession({
-      id: existingAuth?.id,
-      email: body.email,
-      display_name: body.display_name,
-      auth_provider: body.mode === 'oauth' ? 'google' : body.auth_provider,
-      password_hash: body.password ? hashPassword(body.password) : undefined,
-    });
+    // The development OAuth mock may open only the seeded workspace.
+    let user;
+    if (body.mode === 'oauth') {
+      if (process.env.NODE_ENV !== 'development' || process.env.DATABASE_URL ||
+          body.email.toLowerCase() !== DEMO_USER_EMAIL) {
+        return NextResponse.json(
+          { error: 'oauth_unavailable', message: 'Google sign-in is unavailable.' },
+          { status: 403 },
+        );
+      }
+      user = await store.getProfileById(DEMO_USER_ID);
+    } else {
+      user = await resolveAuthenticatedUser(req, { allowDemoHeader: false });
+    }
+    if (!user) return unauthorizedResponse();
+    const subscription = await store.getOrCreateSubscription(user.id);
     const { password_hash: _omit, ...safeUser } = user;
     void _omit;
     const res = NextResponse.json({

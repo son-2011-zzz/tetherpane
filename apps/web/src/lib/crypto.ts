@@ -22,18 +22,20 @@ export interface EntitlementTicketPayload {
 export interface SignedEntitlementTicket extends EntitlementTicketPayload {
   signature_ed25519: string;
   public_key_pem: string;
+  token?: string;
 }
 
 export interface RelayTicketPayload {
   session_id: string;
   user_id: string;
   host_id: string;
-  client_device_id: string;
+  device_id: string;
+  role: 'host' | 'client';
   region: string;
   tier: SubscriptionTier;
-  priority: 'standard' | 'high' | 'priority';
-  issued_at: string;
-  expires_at: string;
+  priority: 1 | 2 | 3;
+  issued_at_unix: number;
+  expires_at_unix: number;
 }
 
 interface KeyPairBundle {
@@ -90,10 +92,18 @@ export function signEntitlementTicket(
   const { privateKey, publicKeyPem } = getEd25519KeyPair();
   const message = Buffer.from(canonicalize(payload), 'utf8');
   const sig = crypto.sign(null, message, privateKey);
+  const { id, issued_at, expires_at, kvm_mode, ...claims } = payload;
   return {
     ...payload,
     signature_ed25519: sig.toString('base64url'),
     public_key_pem: publicKeyPem,
+    token: signCompactTicket({
+      ...claims,
+      ticket_id: id,
+      issued_at_unix: Math.floor(Date.parse(issued_at) / 1000),
+      expires_at_unix: Math.floor(Date.parse(expires_at) / 1000),
+      kvm_mode: { none: 'none', same_os_2: 'same_os2', cross_os_2: 'cross_os2', multi_4edge: 'multi4_edge' }[kvm_mode],
+    }),
   };
 }
 
@@ -107,7 +117,7 @@ export function verifyEntitlementTicket(
     return { valid: false, reason: 'ticket_expired' };
   }
 
-  const { signature_ed25519, public_key_pem, ...payload } = ticket;
+  const { signature_ed25519, public_key_pem, token: _token, ...payload } = ticket;
   const pubPem = overridePublicKeyPem ?? public_key_pem ?? getEd25519KeyPair().publicKeyPem;
   try {
     const publicKey = crypto.createPublicKey(pubPem);
@@ -120,11 +130,15 @@ export function verifyEntitlementTicket(
   }
 }
 
-export function signRelayTicket(payload: RelayTicketPayload): string {
+function signCompactTicket(payload: object): string {
   const { privateKey } = getEd25519KeyPair();
-  const payloadB64 = Buffer.from(canonicalize(payload), 'utf8').toString('base64url');
-  const sig = crypto.sign(null, Buffer.from(payloadB64, 'utf8'), privateKey);
-  return `${payloadB64}.${sig.toString('base64url')}`;
+  const bytes = Buffer.from(canonicalize(payload), 'utf8');
+  const sig = crypto.sign(null, bytes, privateKey);
+  return `${bytes.toString('base64url')}.${sig.toString('base64url')}`;
+}
+
+export function signRelayTicket(payload: RelayTicketPayload): string {
+  return signCompactTicket(payload);
 }
 
 export function verifyRelayTicket(
@@ -140,19 +154,13 @@ export function verifyRelayTicket(
     const publicKey = overridePublicKeyPem
       ? crypto.createPublicKey(overridePublicKeyPem)
       : getEd25519KeyPair().publicKey;
-    const ok = crypto.verify(
-      null,
-      Buffer.from(payloadB64, 'utf8'),
-      publicKey,
-      Buffer.from(sigB64, 'base64url'),
-    );
+    const bytes = Buffer.from(payloadB64, 'base64url');
+    const ok = crypto.verify(null, bytes, publicKey, Buffer.from(sigB64, 'base64url'));
     if (!ok) {
       return { valid: false, reason: 'invalid_signature' };
     }
-    const payload = JSON.parse(
-      Buffer.from(payloadB64, 'base64url').toString('utf8'),
-    ) as RelayTicketPayload;
-    if (Date.parse(payload.expires_at) <= Date.now()) {
+    const payload = JSON.parse(bytes.toString('utf8')) as RelayTicketPayload;
+    if (!Number.isInteger(payload.expires_at_unix) || payload.expires_at_unix <= Date.now() / 1000) {
       return { valid: false, reason: 'ticket_expired' };
     }
     return { valid: true, payload };
@@ -258,8 +266,14 @@ export function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
+function sessionSecret(): string | undefined {
+  return process.env.SESSION_COOKIE_SECRET ||
+    (process.env.NODE_ENV === 'production' ? undefined : 'dev-tetherpane-session-secret-change-in-prod');
+}
+
 export function signSessionCookieValue(userId: string): string {
-  const secret = process.env.SESSION_COOKIE_SECRET ?? 'dev-tetherpane-session-secret-change-in-prod';
+  const secret = sessionSecret();
+  if (!secret) throw new Error('SESSION_COOKIE_SECRET is required in production.');
   const payload = Buffer.from(
     JSON.stringify({ sub: userId, iat: Math.floor(Date.now() / 1000) }),
     'utf8',
@@ -272,7 +286,8 @@ export function verifySessionCookieValue(value: string | undefined | null): stri
   if (!value) return null;
   const [payload, sig] = value.split('.');
   if (!payload || !sig) return null;
-  const secret = process.env.SESSION_COOKIE_SECRET ?? 'dev-tetherpane-session-secret-change-in-prod';
+  const secret = sessionSecret();
+  if (!secret) return null;
   const expected = crypto.createHmac('sha256', secret).update(payload, 'utf8').digest('base64url');
   const a = Buffer.from(sig, 'utf8');
   const b = Buffer.from(expected, 'utf8');

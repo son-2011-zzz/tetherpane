@@ -65,7 +65,6 @@ impl CaptureEngine {
         &mut self,
         target_w: u32,
         target_h: u32,
-        codec: &str,
         chroma_444: bool,
     ) -> EncodedVideoFrame {
         self.frame_counter = self.frame_counter.wrapping_add(1);
@@ -78,11 +77,7 @@ impl CaptureEngine {
         } else {
             FrameType::VideoDelta
         };
-        let mut flags = if codec.eq_ignore_ascii_case("h264") {
-            frame_flags::CODEC_H264
-        } else {
-            frame_flags::CODEC_MJPEG
-        };
+        let mut flags = frame_flags::CODEC_MJPEG;
         if chroma_444 {
             flags |= frame_flags::CHROMA_444;
         }
@@ -94,12 +89,7 @@ impl CaptureEngine {
                     if let Ok(jpeg) = encode_rgb_jpeg(&rgb, w, h, if chroma_444 { 92 } else { 78 }) {
                         return EncodedVideoFrame {
                             frame_type,
-                            flags: if codec.eq_ignore_ascii_case("h264") {
-                                // Emit MJPEG bytes with MJPEG flag so any decoder/browser can render immediately
-                                frame_flags::CODEC_MJPEG | if chroma_444 { frame_flags::CHROMA_444 } else { 0 }
-                            } else {
-                                flags
-                            },
+                            flags,
                             width: w,
                             height: h,
                             payload: jpeg,

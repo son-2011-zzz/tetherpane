@@ -1,6 +1,8 @@
 # Dependencies & build artifacts
 node_modules/
 .next/
+apps/web/test-results/
+*.tsbuildinfo
 out/
 dist/
 build/
@@ -25,6 +27,7 @@ target/
 Thumbs.db
 __pycache__/
 *.pyc
+*.egg-info/
 .vscode/
 .idea/
 

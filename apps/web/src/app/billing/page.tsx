@@ -229,7 +229,7 @@ export default function BillingPage() {
       <section className="space-y-4">
         <div className="flex items-center gap-2">
           <Receipt className="h-5 w-5 text-accent" aria-hidden="true" />
-          <h2 className="text-lg font-semibold text-text">Invoice History</h2>
+          <h2 id="invoice-history" className="text-lg font-semibold text-text">Invoice History</h2>
         </div>
 
         {data.invoices.length === 0 ? (
@@ -237,7 +237,8 @@ export default function BillingPage() {
             No invoices yet. Invoices appear here after your first paid billing cycle.
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-border bg-surface-elevated shadow-card">
+          <div role="region" aria-labelledby="invoice-history" tabIndex={0}
+            className="overflow-x-auto rounded-lg border border-border bg-surface-elevated shadow-card">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-border bg-surface">

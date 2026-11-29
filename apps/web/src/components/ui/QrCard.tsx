@@ -117,7 +117,7 @@ export function QrCard({
           <div
             aria-busy="true"
             aria-label="Generating pairing QR code"
-            className="flex h-40 w-40 animate-pulse items-center justify-center rounded-md bg-surface-subtle text-xs text-text-muted"
+            className="flex h-40 w-40 items-center justify-center rounded-md bg-surface-subtle text-xs text-text-muted"
           >
             Generating…
           </div>

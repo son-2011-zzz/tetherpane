@@ -30,6 +30,20 @@ export async function POST(req: NextRequest) {
     const appOrigin = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
 
     if (tier === 'free') {
+      const current = await store.getOrCreateSubscription(user.id);
+      const providerId = current.provider_sub_id;
+      if (current.provider === 'stripe' && providerId &&
+          !providerId.startsWith('sub_demo_') && !providerId.startsWith('sub_sandbox_')) {
+        const secret = process.env.STRIPE_SECRET_KEY;
+        if (!secret) {
+          return NextResponse.json(
+            { error: 'billing_unavailable', message: 'Stripe cancellation is currently unavailable.' },
+            { status: 503 },
+          );
+        }
+        const stripe = new Stripe(secret);
+        await stripe.subscriptions.cancel(providerId);
+      }
       const sub = await store.updateSubscription(
         user.id,
         {
@@ -75,7 +89,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Zero-env vertical-slice sandbox checkout simulation
+    if (process.env.NODE_ENV === 'production' || process.env.DATABASE_URL) {
+      return NextResponse.json(
+        { error: 'billing_unavailable', message: 'Stripe Checkout is currently unavailable.' },
+        { status: 503 },
+      );
+    }
+
+    // Local sandbox checkout simulation.
     const spec = TIER_SPECS[tier];
     const priceCents = interval === 'year' ? spec.annualPriceCents : spec.priceCents;
     const sub = await store.updateSubscription(
