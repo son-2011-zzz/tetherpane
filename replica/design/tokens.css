@@ -1,0 +1,82 @@
+/* StageDesk Clean-Room Design Tokens
+ * Generated from replica/design/tokens.json
+ * All components MUST consume these custom properties (no raw hex in UI code).
+ */
+
+:root {
+  /* Color roles */
+  --color-bg: #ffffff;
+  --color-surface: #f5f7fa;
+  --color-surface-elevated: #ffffff;
+  --color-surface-subtle: #eef1f6;
+  --color-border: #dce1e8;
+  --color-border-input: #76808f;
+  --color-text: #111622;
+  --color-text-muted: #505a6b;
+  --color-accent: #2b52d9;
+  --color-accent-hover: #2141b3;
+  --color-accent-subtle: #edf1fe;
+  --color-on-accent: #ffffff;
+  --color-danger: #b8242a;
+  --color-danger-hover: #961c21;
+  --color-danger-subtle: #fdf0f0;
+  --color-on-danger: #ffffff;
+  --color-success: #176e43;
+  --color-success-subtle: #eaf7f0;
+  --color-warning: #8f5400;
+  --color-warning-subtle: #fef6e6;
+  --color-canvas: #0f1420;
+  --color-canvas-surface: #1a2233;
+  --color-on-canvas: #f3f6fb;
+  --color-on-canvas-muted: #a8b4c8;
+
+  /* Typography */
+  --font-sans: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;
+  --leading-xs: 1rem;
+  --text-sm: 0.875rem;
+  --leading-sm: 1.25rem;
+  --text-base: 1rem;
+  --leading-base: 1.5rem;
+  --text-lg: 1.25rem;
+  --leading-lg: 1.75rem;
+  --text-xl: 1.75rem;
+  --leading-xl: 2.125rem;
+  --text-display: 2.5rem;
+  --leading-display: 2.875rem;
+
+  /* Spacing scale (4px base) */
+  --space-0: 0px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  /* Shadows */
+  --shadow-card: 0 1px 2px rgba(17, 22, 34, 0.06), 0 1px 3px rgba(17, 22, 34, 0.10);
+  --shadow-pop: 0 12px 32px rgba(17, 22, 34, 0.16);
+  --shadow-floating: 0 16px 40px rgba(15, 20, 32, 0.34);
+
+  /* Motion */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 320ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Layout */
+  --layout-max-width: 1200px;
+  --layout-header-height: 64px;
+  --layout-sidebar-width: 248px;
+}
