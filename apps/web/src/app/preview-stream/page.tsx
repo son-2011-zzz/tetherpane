@@ -31,7 +31,7 @@ type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'loopback' 
 
 export default function PreviewStreamPage() {
   const [hydrated, setHydrated] = useState(false);
-  const [wsUrl, setWsUrl] = useState('ws://127.0.0.1:48200/local/v1/stream');
+  const [wsUrl, setWsUrl] = useState('ws://127.0.0.1:19420/local/v1/stream');
   const [peerTicket, setPeerTicket] = useState('dev-local-peer-ticket');
   const [connState, setConnState] = useState<ConnectionState>('disconnected');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);

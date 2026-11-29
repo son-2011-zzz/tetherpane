@@ -2,6 +2,7 @@ package dev.tetherpane.client.core
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -73,6 +74,18 @@ class VoiceChatBridgeClient(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     companion object {
+        const val DEFAULT_PORT = 18790
+
+        fun baseUrlForHost(hostUrl: String?): String {
+            val host = hostUrl?.toHttpUrlOrNull()
+            return if (host != null) {
+                val address = if (':' in host.host) "[${host.host}]" else host.host
+                "http://$address:$DEFAULT_PORT"
+            } else {
+                "http://127.0.0.1:$DEFAULT_PORT"
+            }
+        }
+
         val SUPPORTED_LANGUAGES: List<Pair<String, String>> = listOf(
             "en" to "English",
             "vi" to "Tiếng Việt",

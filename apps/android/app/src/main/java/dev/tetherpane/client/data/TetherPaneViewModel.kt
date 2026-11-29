@@ -243,10 +243,9 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun resolveLocalBridgeBaseUrl(): String =
-        activeTarget?.lanBaseHttpUrl
-            ?: _pairedHosts.value.firstOrNull()?.lanBaseHttpUrl
-            ?: "http://127.0.0.1:9443"
+    private fun resolveLocalBridgeBaseUrl(): String = VoiceChatBridgeClient.baseUrlForHost(
+        activeTarget?.lanBaseHttpUrl ?: _pairedHosts.value.firstOrNull()?.lanBaseHttpUrl,
+    )
 
     private fun resolveLocalPeerTicket(): String =
         activeTarget?.peerTicket
@@ -338,7 +337,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     fun connectDiscoveredLanHost(host: DiscoveredLanHost): HostConnectionTarget {
         val existing = _pairedHosts.value.firstOrNull { it.lanBaseHttpUrl == host.baseHttpUrl }
         val target = HostConnectionTarget(
-            hostId = existing?.hostId ?: host.serviceName,
+            hostId = existing?.hostId ?: host.hostId ?: host.baseHttpUrl,
             hostName = existing?.hostName ?: host.serviceName,
             lanBaseHttpUrl = host.baseHttpUrl,
             peerTicket = existing?.peerTicket.orEmpty(),

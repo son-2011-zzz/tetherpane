@@ -1,8 +1,5 @@
 package dev.tetherpane.client.core
 
-import android.content.Context
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,14 +44,6 @@ sealed interface ConnectionState {
     data class Revoked(val reason: String) : ConnectionState
     data class Error(val message: String) : ConnectionState
 }
-
-data class DiscoveredLanHost(
-    val serviceName: String,
-    val hostAddress: String,
-    val port: Int,
-    val baseHttpUrl: String,
-    val wsUrl: String,
-)
 
 data class HostConnectionTarget(
     val hostId: String,
@@ -547,98 +536,3 @@ class RemoteTransportClient(
 }
 
 class DeviceRevokedException(message: String) : IOException(message)
-
-/**
- * NSD / mDNS Local Network discovery helper browsing `_tetherpane._tcp.` on Android Wi-Fi/LAN.
- */
-class LanDiscoveryManager(context: Context) {
-    companion object {
-        const val SERVICE_TYPE = "_tetherpane._tcp."
-    }
-
-    private val nsdManager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
-    private val _discoveredHosts = MutableStateFlow<List<DiscoveredLanHost>>(emptyList())
-    val discoveredHosts: StateFlow<List<DiscoveredLanHost>> = _discoveredHosts.asStateFlow()
-
-    private val _isScanning = MutableStateFlow(false)
-    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
-
-    private var discoveryListener: NsdManager.DiscoveryListener? = null
-
-    fun startDiscovery() {
-        val manager = nsdManager ?: return
-        if (discoveryListener != null) return
-
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {
-                _isScanning.value = true
-            }
-
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!serviceInfo.serviceType.contains("_tetherpane")) return
-                resolveService(manager, serviceInfo)
-            }
-
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                _discoveredHosts.value = _discoveredHosts.value.filterNot {
-                    it.serviceName == serviceInfo.serviceName
-                }
-            }
-
-            override fun onDiscoveryStopped(serviceType: String) {
-                _isScanning.value = false
-            }
-
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                _isScanning.value = false
-                stopDiscovery()
-            }
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                _isScanning.value = false
-            }
-        }
-
-        discoveryListener = listener
-        runCatching {
-            manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-        }.onFailure {
-            discoveryListener = null
-            _isScanning.value = false
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun resolveService(manager: NsdManager, info: NsdServiceInfo) {
-        runCatching {
-            manager.resolveService(
-                info,
-                object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-
-                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        val hostAddr = serviceInfo.host?.hostAddress ?: return
-                        val port = serviceInfo.port
-                        val entry = DiscoveredLanHost(
-                            serviceName = serviceInfo.serviceName,
-                            hostAddress = hostAddr,
-                            port = port,
-                            baseHttpUrl = "http://$hostAddr:$port",
-                            wsUrl = "ws://$hostAddr:$port${WireProtocol.PATH_LOCAL_STREAM_WS}",
-                        )
-                        val existing = _discoveredHosts.value.filterNot { it.serviceName == entry.serviceName }
-                        _discoveredHosts.value = existing + entry
-                    }
-                },
-            )
-        }
-    }
-
-    fun stopDiscovery() {
-        val manager = nsdManager ?: return
-        val listener = discoveryListener ?: return
-        discoveryListener = null
-        _isScanning.value = false
-        runCatching { manager.stopServiceDiscovery(listener) }
-    }
-}

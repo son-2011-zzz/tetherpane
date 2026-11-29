@@ -69,6 +69,7 @@ import dev.tetherpane.client.core.GatedFeature
 import dev.tetherpane.client.core.QrCodeAnalyzer
 import dev.tetherpane.client.core.SubscriptionTier
 import dev.tetherpane.client.core.TierCapabilities
+import dev.tetherpane.client.core.WireProtocol
 import dev.tetherpane.client.data.TetherPaneViewModel
 import dev.tetherpane.client.ui.components.BadgeVariant
 import dev.tetherpane.client.ui.components.StatusBadge
@@ -78,7 +79,7 @@ import java.util.concurrent.Executors
 
 /**
  * S08 — Android Host Discovery & QR Scanner
- * - Auto-discovered LAN hosts (mDNS/NSD)
+ * - Auto-discovered LAN hosts (mDNS/NSD and UDP)
  * - CameraX + ZXing QR scanner redeeming POST /local/v1/pairing/redeem
  * - Cloud-synced PCs list for 4G/5G E2EE Relay
  * - Manual LAN IP fallback dialog
@@ -261,7 +262,7 @@ fun HostDiscoveryScreen(
                     }
                 }
 
-                // Auto-discovered LAN hosts (mDNS / NSD)
+                // Auto-discovered LAN hosts
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -302,7 +303,7 @@ fun HostDiscoveryScreen(
                         )
                     }
                 } else {
-                    items(discoveredLanHosts, key = { "${it.serviceName}-${it.hostAddress}" }) { host ->
+                    items(discoveredLanHosts, key = { it.baseHttpUrl }) { host ->
                         HostCard(
                             title = host.serviceName,
                             subtitle = "${host.hostAddress}:${host.port}",
@@ -571,7 +572,7 @@ private fun ManualLanConnectDialog(
     onDismiss: () -> Unit,
 ) {
     var ip by remember { mutableStateOf("192.168.1.100") }
-    var portText by remember { mutableStateOf("9443") }
+    var portText by remember { mutableStateOf(WireProtocol.DEFAULT_HOST_PORT.toString()) }
     var peerTicket by remember { mutableStateOf("") }
 
     AlertDialog(
@@ -603,7 +604,7 @@ private fun ManualLanConnectDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val port = portText.toIntOrNull() ?: 9443
+                    val port = portText.toIntOrNull() ?: WireProtocol.DEFAULT_HOST_PORT
                     onConnect(ip, port, peerTicket)
                 },
                 enabled = ip.isNotBlank(),

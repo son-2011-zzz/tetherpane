@@ -20,6 +20,13 @@ import org.junit.Test
 class VoiceChatClientTest {
 
     @Test
+    fun bridgeUsesItsOwnPortOnTheSelectedHost() {
+        assertEquals("http://127.0.0.1:18790", VoiceChatBridgeClient.baseUrlForHost(null))
+        assertEquals("http://192.168.0.2:18790", VoiceChatBridgeClient.baseUrlForHost("http://192.168.0.2:19420"))
+        assertEquals("http://[::1]:18790", VoiceChatBridgeClient.baseUrlForHost("http://[::1]:19420"))
+    }
+
+    @Test
     fun defaultVoiceCatalog_contains7LanguagesAnd56Voices() {
         val catalog = VoiceChatBridgeClient.default56VoiceCatalog()
         assertEquals(56, catalog.size)
