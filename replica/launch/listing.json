@@ -1,0 +1,13 @@
+{
+  "avoid": [
+    "Hey Dani",
+    "HeyDani",
+    "Dani",
+    "StageDesk"
+  ],
+  "google_play": {
+    "title": "TetherPane: PC Display & Voice",
+    "short_description": "Crisp 4:4:4 Windows remote screen, extended display, and local voice bridge.",
+    "full_description": "TetherPane connects your Android phone or tablet to your Windows workstation over local Wi-Fi or an end-to-end encrypted relay.\n\nBuilt for developers and creators who need sharp text and responsive control away from their desk:\n- Crisp remote desktop and HiDPI virtual extended display with 1-click resolution presets (1080p, 2K, 4K, 4:4:4 text mode)\n- Direct touch, 320ms hold-and-drag window control, virtual trackpad, and a pinned keyboard bar that keeps your screen stable\n- Host privacy screen blanking and low-latency Windows system audio\n- Local-first voice transcription and 56 neural voices across 7 languages with credential redaction and instant raw-audio deletion for custom speaker slots\n- Synced multi-conversation chat, chunked file and video sharing, and local 13-tool MCP automation for connected coding tools\n- Hardware-bound Device Lock with immediate one-tap revocation\n\nStart on local Wi-Fi with zero account required. Upgrade to Pro ($4.99/mo), Premium ($9.99/mo), or Ultra ($19.90/mo) for encrypted mobile relay, multi-PC sharing, and higher frame rates, with one-click cancellation anytime."
+  }
+}

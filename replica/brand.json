@@ -1,0 +1,15 @@
+{
+  "brand_name": "TetherPane",
+  "avoid": [
+    "Hey Dani",
+    "HeyDani",
+    "heydani",
+    "Dani",
+    "StageDesk",
+    "stagedesk"
+  ],
+  "domains": [
+    "heydani.me"
+  ],
+  "colors": []
+}
