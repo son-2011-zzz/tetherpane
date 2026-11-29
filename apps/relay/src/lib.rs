@@ -189,6 +189,12 @@ async fn ws_tunnel_handler(
 }
 
 async fn run_tunnel(socket: WebSocket, state: Arc<RelayState>, claims: RelayClaims) {
+    enum TunnelEnd {
+        RelayClose(&'static str),
+        PeerClose,
+        Disconnected,
+    }
+
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // Tier-aware bounded queue capacity (Pro=64, Premium=128, Ultra=256).
@@ -227,20 +233,19 @@ async fn run_tunnel(socket: WebSocket, state: Arc<RelayState>, claims: RelayClai
     let (mut close_rx, mut pending) = match registration {
         Ok(registered) => registered,
         Err(reason) => {
-            send_tunnel_message(&mut ws_tx, close_message(reason)).await;
+            close_tunnel(&mut ws_tx, &mut ws_rx, reason).await;
             return;
         }
     };
 
-    let peer_sent_close = loop {
+    let end = loop {
         tokio::select! {
             biased;
             _ = close_rx.changed() => {
-                let reason = *close_rx.borrow();
-                if let Some(reason) = reason {
-                    send_tunnel_message(&mut ws_tx, close_message(reason)).await;
-                }
-                break false;
+                break match *close_rx.borrow() {
+                    Some(reason) => TunnelEnd::RelayClose(reason),
+                    None => TunnelEnd::Disconnected,
+                };
             }
             outbound = async {
                 match pending.next() {
@@ -251,10 +256,10 @@ async fn run_tunnel(socket: WebSocket, state: Arc<RelayState>, claims: RelayClai
                 match outbound {
                     Some(msg) => {
                         if !send_tunnel_message(&mut ws_tx, msg).await {
-                            break false;
+                            break TunnelEnd::Disconnected;
                         }
                     }
-                    None => break false,
+                    None => break TunnelEnd::Disconnected,
                 }
             }
             inbound = ws_rx.next() => {
@@ -271,22 +276,47 @@ async fn run_tunnel(socket: WebSocket, state: Arc<RelayState>, claims: RelayClai
                     }
                     Some(Ok(Message::Ping(p))) => {
                         if !send_tunnel_message(&mut ws_tx, Message::Pong(p)).await {
-                            break false;
+                            break TunnelEnd::Disconnected;
                         }
                     }
                     Some(Ok(Message::Pong(_))) => {}
-                    Some(Ok(Message::Close(_))) => break true,
-                    None | Some(Err(_)) => break false,
+                    Some(Ok(Message::Close(_))) => break TunnelEnd::PeerClose,
+                    None | Some(Err(_)) => break TunnelEnd::Disconnected,
                 }
             }
         }
     };
 
     cleanup_peer(&state, &claims, &peer_in_tx);
-    if peer_sent_close {
-        // Flush Tungstenite's automatic close response after releasing the slot.
-        let _ = tokio::time::timeout(Duration::from_millis(250), ws_tx.flush()).await;
+    match end {
+        TunnelEnd::RelayClose(reason) => close_tunnel(&mut ws_tx, &mut ws_rx, reason).await,
+        TunnelEnd::PeerClose => {
+            // Flush Tungstenite's automatic close response after releasing the slot.
+            let _ = tokio::time::timeout(Duration::from_millis(250), ws_tx.flush()).await;
+        }
+        TunnelEnd::Disconnected => {}
     }
+}
+
+async fn close_tunnel(
+    tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    rx: &mut futures_util::stream::SplitStream<WebSocket>,
+    reason: &'static str,
+) {
+    let _ = tokio::time::timeout(Duration::from_millis(300), async {
+        tx.feed(close_message(reason)).await?;
+        tx.flush().await?;
+
+        // Consume in-flight frames until the peer acknowledges the close. Unread
+        // data at socket drop can reset the TCP connection on Windows.
+        while let Some(Ok(message)) = rx.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+        Ok::<(), axum::Error>(())
+    })
+    .await;
 }
 
 fn close_message(reason: &'static str) -> Message {
