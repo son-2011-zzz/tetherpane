@@ -60,6 +60,7 @@ summary {cursor:pointer;color:var(--muted)}
 .brand {display:inline-flex;align-items:baseline;gap:5px;width:max-content;color:var(--text);text-decoration:none;font-size:1.15rem;letter-spacing:-.04em}
 .brand strong {font-weight:750}
 .brand-sparkle {color:var(--accent);font-size:.76em}
+[data-theme=light] .brand-sparkle {color:#9a4e0e}
 #pc-indicator {padding:.12rem .47rem;font-size:.7rem;white-space:nowrap}
 .drawer-toggle {display:grid;place-items:center;width:35px;height:35px;flex:none;padding:0;background:transparent;border-color:transparent;color:var(--muted)}
 .top-center,.segments {display:inline-flex;flex-wrap:wrap;gap:3px;border-radius:11px;padding:3px;border:1px solid var(--line);background:var(--bg);width:max-content;max-width:100%}
@@ -174,7 +175,7 @@ dialog header {margin-bottom:.65rem}
 .port.loop {color:var(--accent)}
 .sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:1030px) {.top-center [data-go=acp] .nav-title{display:none}}
-@media(max-width:925px) {.zoom{bottom:70px}.remote-layout{grid-template-columns:1fr}:root{--rail:201px}.stack{padding-inline:15px}}
+@media(max-width:925px) {.zoom{bottom:76px}.remote-layout{grid-template-columns:1fr}:root{--rail:201px}.stack{padding-inline:15px}}
 @media(max-width:690px) {:root{--rail:55px}.rail{padding:9px 4px}.rail button{padding:9px;justify-content:center}.rail nav button span,.rail footer{display:none}.topbar{padding-inline:8px;gap:4px}.card{padding:13px}.hardware{grid-template-columns:1fr 1fr}.chat-page{padding:5px}}
 @media(max-width:650px) {.top-left,.top-actions{gap:3px}.top-center{padding:2px;gap:1px}.top-center button{padding:.26rem .34rem}.top-center .nav-title{display:none}.nav-glyph{display:inline}.drawer-toggle,#theme-toggle{width:28px;height:28px}#language-menu{padding:.28rem .38rem}.brand{font-size:1rem}#pc-indicator{max-width:102px;white-space:normal;justify-content:center;text-align:center}#pc-indicator::before{flex:none}}
 @media(prefers-reduced-motion:reduce) {.orb{animation:none}}

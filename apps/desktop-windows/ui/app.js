@@ -4,7 +4,15 @@
   const $ = id => document.getElementById(id);
   const val = id => $(id).value;
   const on = id => $(id).checked;
-  const show = (id, value) => { $(id).textContent = value; };
+  const localizedValues = new Map();
+  function show(id, value) {
+    localizedValues.delete(id);
+    $(id).textContent = value;
+  }
+  function showLocalized(id, label) {
+    show(id, t(label));
+    localizedValues.set(id, label);
+  }
   const pending = new Map();
   let requestId = 0;
 
@@ -35,7 +43,7 @@
   function notify(message, error = false) {
     const node = $("notice");
     clearTimeout(noticeTimer);
-    node.textContent = t(message);
+    showLocalized("notice", message);
     node.classList.toggle("error", error);
     node.hidden = false;
     noticeTimer = setTimeout(() => { node.hidden = true; }, 7000);
@@ -316,7 +324,8 @@
     sharingEnabled = Boolean(state.sharing);
     privacyEnabled = Boolean(state.privacy);
     renderSharingButtons();
-    $("lan-address").value = discovery?.address || state.lan_addrs?.[0] || "";
+    $("lan-address").value = discovery?.lan_address || state.lan_addrs?.[0] ||
+      (state.lan_addresses?.[0] ? state.lan_addresses[0] + ":19420" : "");
     for (const id of ["generate-qr", "virtual-enable", "virtual-disable", "toggle-privacy", "clip-push", "clip-pull"]) $(id).disabled = !state.sharing;
     if (!state.sharing) {
       invite = null;
@@ -331,7 +340,7 @@
     show("qr-empty", t(state.sharing ? "Preparing invite…" : "Sharing is off"));
     $("pair-lan-check").hidden = !state.sharing || !$("lan-address").value;
     $("pair-pc-id").hidden = !localPcId;
-    show("pair-pc-id", localPcId ? "PC ID: " + localPcId.slice(0,8) : "");
+    show("pair-pc-id", localPcId ? t("PC ID") + " · " + localPcId.slice(0,8) : "");
     const digits = String(state.pc_code_9digit ?? state.pc_code ?? "").replace(/\D/g, "");
     show("pc-code", /^\d{9}$/.test(digits) ? digits.match(/.{3}/g).join("  ") : "—");
     $("copy-code").disabled = !/^\d{9}$/.test(digits);
@@ -423,10 +432,18 @@
     await copy(new TextDecoder().decode(fromBase64(clipboard.data_b64)));
   });
 
-  click("scan", async () => list("scan-results", await ipc("viewer.scan"), peer => [
-    element("span", peer.host_name + " · " + peer.address),
-    button("Select", () => { $("address").value = peer.address; $("use-relay").checked = false; $("ticket").focus(); }),
-  ], "No PCs appeared on this network."));
+  let scannedPeers;
+  function renderScanResults() {
+    if (!scannedPeers) return;
+    list("scan-results", scannedPeers, peer => [
+      element("span", peer.host_name + " · " + peer.address),
+      button(t("Select"), () => { $("address").value = peer.address; $("use-relay").checked = false; $("ticket").focus(); }),
+    ], t("No PCs appeared on this network."));
+  }
+  click("scan", async () => {
+    scannedPeers = await ipc("viewer.scan");
+    renderScanResults();
+  });
 
   let deviceId;
   let mode;
@@ -466,7 +483,7 @@
     await releaseInput();
     lastFrame = null;
     showViewer({ connected: false });
-    show("viewer-state", "Connecting…");
+    showLocalized("viewer-state", "Connecting…");
     try {
       const quality = { sharp: on("sharp"), high_quality: on("high-quality") };
       const result = kind === "loopback" ? await ipc("viewer.loopback", quality)
@@ -485,9 +502,10 @@
     stream = status;
     updateStatus();
     show("hud", (status.rtt_ms ?? "—") + " ms · " + (status.fps ?? 0) + " FPS");
-    show("encryption", status.connected ? "E2EE" + (status.negotiated?.chroma_444 ? " · 4:4:4" : "") : "Disconnected");
+    if (status.connected) show("encryption", "E2EE" + (status.negotiated?.chroma_444 ? " · 4:4:4" : ""));
+    else showLocalized("encryption", "Disconnected");
     $("viewer-state").hidden = status.connected && lastFrame !== null && !status.notice;
-    show("viewer-state", status.error || status.notice || (status.connected ? "Waiting for first frame…" : "Connect to a PC to view its screen."));
+    showLocalized("viewer-state", status.error || status.notice || (status.connected ? "Waiting for first frame…" : "Connect to a PC to view the screen."));
     if (!status.connected) context.clearRect(0, 0, canvas.width, canvas.height);
     for (const id of ["remote-display", "remote-privacy", "send-ime"]) $(id).disabled = !status.connected;
     if (session !== status.session_id) {
@@ -602,7 +620,7 @@
   function voiceOptions() {
     const lang = val("language") || language;
     const items = [...systemVoices.filter(item => !item.lang || item.lang.startsWith(lang)).map(item => ({...item, voice_id: item.voice_id ?? item.id})), ...catalog.voices.filter(item => item.lang === lang),
-      ...clones.filter(item => item.lang === lang).map(item => ({ voice_id: item.id, name: item.name + " · Personal" }))];
+      ...clones.filter(item => item.lang === lang).map(item => ({ voice_id: item.id, name: item.name + " · " + t("Personal") }))];
     choose("voice-profile", items, item => item.voice_id, item => item.name);
   }
   change("language", voiceOptions);
@@ -610,7 +628,8 @@
     const result = await speakText(val("speech-text"), on("speech-muted"));
     const card = result.transcript_card || {display_text:redactText(val("speech-text")),redacted:true};
     show("transcript", card.display_text);
-    show("transcript-meta", card.redacted ? "Credentials redacted" : card.voice_id);
+    if (card.redacted) showLocalized("transcript-meta", "Credentials redacted");
+    else show("transcript-meta", card.voice_id);
     $("copy-transcript").disabled = false;
   });
   click("speech-stop", stopSpeech);
@@ -624,7 +643,8 @@
   }
   click("transcribe", async () => {
     const result = await ipc("voice.stt", { audio_wav_b64: await voicePayload(), lang: val("language") });
-    show("stt-output", result.text || "No speech energy detected.");
+    if (result.text) show("stt-output", result.text);
+    else showLocalized("stt-output", "No speech energy detected.");
   });
   click("clone", async () => {
     const voice = await ipc("voice.clone.create", { audio_wav_b64: await voicePayload(), lang: val("language"), name: val("clone-name") });
@@ -1051,10 +1071,16 @@
   }
 
 
+  let playbookState;
   async function loadPlaybooks() {
-    const result = await ipc("playbook.list");
-    list("playbook-list", result.playbooks, item => [element("span", item.target + " · Verified")],
-      result.staged_count ? result.staged_count + " contributions staged for review." : "No verified playbooks installed.");
+    playbookState = await ipc("playbook.list");
+    renderPlaybooks();
+  }
+  function renderPlaybooks() {
+    if (!playbookState) return;
+    const { playbooks, staged_count } = playbookState;
+    list("playbook-list", playbooks, item => [element("span", item.target + " · " + t("Verified"))],
+      staged_count ? `${staged_count} ${t("contributions staged for review.")}` : t("No verified playbooks installed."));
   }
   for (const [id, install] of [["playbook-verify", false], ["playbook-install", true]]) {
     click(id, async () => {
@@ -1081,9 +1107,10 @@
     renderDevices();
   }
   function renderDevices() {
+    const statuses = new Map([["paired", "Paired"], ["active", "Active"], ["revoked", "Revoked"]]);
     show("relay-state", relayState.attached ? t("Attached") : relayState.last_error || t("No relay attached"));
     list("devices", pairedDevices, device => [
-      element("span", device.device_name + " · " + t(device.status || "Connected")),
+      element("span", device.device_name + " · " + t(statuses.get(device.status) ?? "Connected")),
       button(t(device.device_lock_enforced ? "Unlock" : "Device Lock"), async () => {
         await ipc("share.device.lock", { id: device.device_id, enabled: !device.device_lock_enforced }); await loadAccount();
       }),
@@ -1110,10 +1137,14 @@
     conversation = undefined;
     chats = [];
     sessions = [];
+    playbookState = undefined;
+    $("playbook-list").replaceChildren();
     sample?.fill(0); sample = null; mode = null;
     $("ticket").value = "";
     $("speech-text").value = "";
-    show("transcript", "Your redacted transcript appears here.");
+    $("copy-transcript").disabled = true;
+    showLocalized("transcript", "Your redacted transcript appears here.");
+    show("transcript-meta", "");
     showViewer({ connected: false });
     $("clear-dialog").close();
     try { localStorage.removeItem("tetherpane-prefs"); } catch {}
@@ -1330,13 +1361,14 @@
   });
   click("project",() => { project = prompt(t("Project path"),project)?.trim() ?? project; });
   function renderLog() {
-    $("log-lines").replaceChildren(...graphLog.map(line => element("p",line)));
+    $("log-lines").replaceChildren(...graphLog.map(labels => element("p",labels.map(t).join(" · "))));
   }
   click("workflow-log-toggle",() => { $("workflow-log").hidden = !$("workflow-log").hidden; });
   change("unlimited-loops",() => { $("loop-limit").disabled = on("unlimited-loops"); });
   function syncGraph(result) {
     for (const key of ["status","paused_node_id","executed_nodes","node_outputs","total_tokens"]) if (key in result) graph[key] = result[key];
-    graphLog.push(t("Workflow") + " · " + t(graph.status || "Idle"));
+    const statuses = new Map([["idle", "Idle"], ["running", "Running"], ["paused", "Paused"], ["completed", "Completed"]]);
+    graphLog.push(["Workflow", statuses.get(graph.status) ?? "Idle"]);
     renderGraph();
   }
   async function approveGate() {
@@ -1374,7 +1406,7 @@
           if (!error.message.includes("text, redact, gate, or output nodes")) throw error;
           if (nodes.some(node => !["text","redact","gate","output","coordinator","agent"].includes(node.kind))) throw new Error(t("The installed backend cannot execute this node type."));
           result = await ipc("workflow.create",{...params,nodes:nodes.map(node => ["coordinator","agent"].includes(node.kind) ? {...node, kind:"output",config:{...node.config,visual_kind:node.kind}} : node)});
-          graphLog.push(t("This backend forwards coordinator and agent inputs through the local workflow."));
+          graphLog.push(["This backend forwards coordinator and agent inputs through the local workflow."]);
         }
         graph.id = result.id; graph.dirty = false;
         if (task) $("workflow-task").value = "";
@@ -1455,7 +1487,7 @@ Disconnected|Đã ngắt kết nối|Déconnecté|Getrennt|未接続|연결 끊�
 Viewer|Trình xem|Visionneuse|Ansicht|ビューアー|뷰어|查看器
 Monitor|Màn hình|Écran|Monitor|モニター|모니터|显示器
 Send text with IME|Gửi văn bản bằng IME|Envoyer du texte avec IME|Text per IME senden|IME でテキストを送信|IME로 텍스트 보내기|通过输入法发送文本
-Connect to a PC to view its screen.|Kết nối với PC để xem màn hình.|Connectez-vous à un PC pour voir son écran.|Verbinden Sie sich mit einem PC, um seinen Bildschirm zu sehen.|画面を見るには PC に接続してください。|화면을 보려면 PC에 연결하세요.|连接电脑后即可查看屏幕。
+Connect to a PC to view the screen.|Kết nối với PC để xem màn hình.|Connectez-vous à un PC pour voir son écran.|Verbinden Sie sich mit einem PC, um seinen Bildschirm zu sehen.|画面を見るには PC に接続してください。|화면을 보려면 PC에 연결하세요.|连接电脑后即可查看屏幕。
 PC Connection & Extended Display|Kết nối PC & Màn hình mở rộng|Connexion PC et écran étendu|PC-Verbindung und erweiterte Anzeige|PC 接続と拡張ディスプレイ|PC 연결 및 확장 디스플레이|电脑连接与扩展显示
 This PC’s 9-digit code|Mã 9 chữ số của PC này|Code à 9 chiffres de ce PC|Neunstelliger Code dieses PCs|この PC の9桁コード|이 PC의 9자리 코드|此电脑的 9 位代码
 Copy code|Sao chép mã|Copier le code|Code kopieren|コードをコピー|코드 복사|复制代码
@@ -1675,6 +1707,34 @@ Remove|Gỡ|Retirer|Entfernen|削除|제거|移除
 No screen edges configured.|Chưa thiết lập cạnh màn hình.|Aucun bord d’écran configuré.|Keine Bildschirmränder eingerichtet.|画面の端は未設定です。|설정된 화면 가장자리가 없습니다.|尚未配置屏幕边缘。
 Revoke this device’s access?|Thu hồi quyền truy cập của thiết bị này?|Révoquer l’accès de cet appareil ?|Zugriff dieses Geräts widerrufen?|このデバイスのアクセスを取り消しますか？|이 기기의 접근 권한을 취소할까요?|撤销此设备的访问权限？
 Copied.|Đã sao chép.|Copié.|Kopiert.|コピーしました。|복사했습니다.|已复制。
+No verified playbooks installed.|Chưa cài đặt kịch bản đã xác minh.|Aucun guide vérifié installé.|Keine verifizierten Playbooks installiert.|検証済みのプレイブックはインストールされていません。|설치된 검증 플레이북이 없습니다.|尚未安装已验证的操作手册。
+contributions staged for review.|đóng góp đang chờ xét duyệt.|contribution(s) en attente de révision.|Beiträge zur Prüfung vorgemerkt.|件の投稿が審査待ちです。|개의 기여가 검토 대기 중입니다.|项贡献等待审核。
+Verified|Đã xác minh|Vérifié|Verifiziert|検証済み|검증됨|已验证
+Verified playbook installed.|Đã cài đặt kịch bản đã xác minh.|Guide vérifié installé.|Verifiziertes Playbook installiert.|検証済みのプレイブックをインストールしました。|검증된 플레이북을 설치했습니다.|已安装已验证的操作手册。
+Ed25519 signature verified.|Đã xác minh chữ ký Ed25519.|Signature Ed25519 vérifiée.|Ed25519-Signatur verifiziert.|Ed25519 署名を検証しました。|Ed25519 서명을 검증했습니다.|已验证 Ed25519 签名。
+Structural anchors scrubbed and staged.|Đã làm sạch các điểm neo cấu trúc và đưa vào hàng chờ.|Repères structurels anonymisés et mis en attente.|Strukturanker bereinigt und vorgemerkt.|構造アンカーを匿名化し、審査待ちにしました。|구조 앵커에서 민감 정보를 제거하고 검토 대기열에 추가했습니다.|已清理结构锚点并提交审核。
+Paired|Đã ghép nối|Associé|Gekoppelt|ペアリング済み|페어링됨|已配对
+Revoked|Đã thu hồi|Révoqué|Widerrufen|アクセス取り消し済み|액세스 취소됨|已撤销
+Personal|Cá nhân|Personnelle|Persönlich|パーソナル|개인|个人
+Credentials redacted|Đã che thông tin xác thực|Identifiants masqués|Zugangsdaten geschwärzt|認証情報をマスクしました|인증 정보를 가렸습니다|已遮盖凭据
+Record a sample or choose a WAV file smaller than 48 MiB.|Hãy ghi âm mẫu hoặc chọn tệp WAV nhỏ hơn 48 MiB.|Enregistrez un échantillon ou choisissez un fichier WAV de moins de 48 Mio.|Nehmen Sie eine Probe auf oder wählen Sie eine WAV-Datei unter 48 MiB.|サンプルを録音するか、48 MiB 未満の WAV ファイルを選択してください。|샘플을 녹음하거나 48 MiB 미만의 WAV 파일을 선택하세요.|请录制样本或选择小于 48 MiB 的 WAV 文件。
+Personal voice created. Raw WAV purged.|Đã tạo giọng cá nhân và xóa tệp WAV gốc.|Voix personnalisée créée. Fichier WAV d’origine supprimé.|Persönliche Stimme erstellt. Original-WAV gelöscht.|パーソナル音声を作成し、元の WAV を削除しました。|개인 음성을 만들고 원본 WAV를 삭제했습니다.|已创建个人声音并清除原始 WAV。
+Personal voice created.|Đã tạo giọng cá nhân.|Voix personnalisée créée.|Persönliche Stimme erstellt.|パーソナル音声を作成しました。|개인 음성을 만들었습니다.|已创建个人声音。
+Sample ready.|Mẫu ghi âm đã sẵn sàng.|Échantillon prêt.|Aufnahme bereit.|サンプルの準備ができました。|샘플이 준비되었습니다.|样本已就绪。
+Select|Chọn|Sélectionner|Auswählen|選択|선택|选择
+No PCs appeared on this network.|Không tìm thấy PC nào trên mạng này.|Aucun PC détecté sur ce réseau.|Keine PCs in diesem Netzwerk gefunden.|このネットワークで PC が見つかりませんでした。|이 네트워크에서 PC를 찾지 못했습니다.|在此网络中未发现电脑。
+Scan LAN and select a PC first.|Hãy quét mạng LAN và chọn một PC trước.|Scannez le réseau local et sélectionnez d’abord un PC.|Durchsuchen Sie zuerst das LAN und wählen Sie einen PC aus.|先に LAN を検索して PC を選択してください。|먼저 LAN을 검색한 후 PC를 선택하세요.|请先扫描局域网并选择一台电脑。
+Clipboard text shared.|Đã chia sẻ văn bản trong bảng tạm.|Texte du presse-papiers partagé.|Zwischenablagetext geteilt.|クリップボードのテキストを共有しました。|클립보드 텍스트를 공유했습니다.|已共享剪贴板文本。
+No shared text is available.|Không có văn bản được chia sẻ.|Aucun texte partagé disponible.|Kein geteilter Text verfügbar.|共有テキストがありません。|공유된 텍스트가 없습니다.|没有可用的共享文本。
+PC paired. Connect when ready.|Đã ghép nối PC. Hãy kết nối khi sẵn sàng.|PC associé. Connectez-vous quand vous êtes prêt.|PC gekoppelt. Stellen Sie die Verbindung her, wenn Sie bereit sind.|PC とペアリングしました。準備ができたら接続してください。|PC를 페어링했습니다. 준비되면 연결하세요.|电脑已配对，准备就绪后即可连接。
+Completed|Đã hoàn thành|Terminé|Abgeschlossen|完了|완료|已完成
+Connecting…|Đang kết nối…|Connexion en cours…|Verbindung wird hergestellt…|接続中…|연결 중…|正在连接…
+Waiting for first frame…|Đang chờ khung hình đầu tiên…|En attente de la première image…|Erstes Bild wird erwartet…|最初のフレームを待機中…|첫 프레임을 기다리는 중…|正在等待首帧…
+PC ID|ID của PC|Identifiant du PC|PC-ID|PC ID|PC ID|电脑 ID
+Open this screen in TetherPane.|Hãy mở màn hình này trong TetherPane.|Ouvrez cet écran dans TetherPane.|Öffnen Sie diesen Bildschirm in TetherPane.|この画面は TetherPane で開いてください。|TetherPane에서 이 화면을 여세요.|请在 TetherPane 中打开此界面。
+This action timed out.|Thao tác đã hết thời gian chờ.|Le délai de cette action a expiré.|Zeitlimit für diese Aktion überschritten.|操作がタイムアウトしました。|작업 시간이 초과되었습니다.|操作超时。
+Attachment data is incomplete.|Dữ liệu tệp đính kèm chưa đầy đủ.|Les données de la pièce jointe sont incomplètes.|Die Anhangsdaten sind unvollständig.|添付ファイルのデータが不完全です。|첨부 파일 데이터가 불완전합니다.|附件数据不完整。
+Local data cleared.|Đã xóa dữ liệu cục bộ.|Données locales effacées.|Lokale Daten gelöscht.|ローカルデータを消去しました。|로컬 데이터를 지웠습니다.|已清除本地数据。
 `.trim().split("\n").map(line => {const [key,...values] = line.split("|"); return [key,values];}));
   const langOrder = ["vi","fr","de","ja","ko","zh"];
   function t(text) { return translations.get(text)?.[langOrder.indexOf(language)] || text; }
@@ -1695,11 +1755,13 @@ Copied.|Đã sao chép.|Copié.|Kopiert.|コピーしました。|복사했습�
     document.documentElement.lang = language;
     for (const [node,text,before,after] of localizedText) node.data = before + t(text) + after;
     for (const [node,name,text] of localizedAttributes) node.setAttribute(name,t(text));
+    for (const [id,label] of localizedValues) $(id).textContent = t(label);
     show("language-menu",language.toUpperCase() + " ▾");
     updateStatus();
     show("share-state",t(statusText === "Ready" ? "Active" : "Paused"));
     show("qr-empty",t(statusText === "Ready" ? "Preparing invite…" : "Sharing is off"));
     renderSharingButtons(); renderDisplays(); renderInvite(); renderLinks(); renderDevices();
+    renderPlaybooks(); renderLog(); renderScanResults();
     renderIdes(); renderSessions(); renderMessages(); renderHardware(); renderGraph(); renderNodePicker();
     if (!chats.length) choose("chats",[{id:"",title:t("New conversation")}],item => item.id,item => item.title);
   }

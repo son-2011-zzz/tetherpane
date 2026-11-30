@@ -177,7 +177,15 @@ struct Upload {
     hash: Sha256,
     size: u64,
     written: u64,
+    mobile: Option<MobileUpload>,
 }
+
+struct MobileUpload {
+    device_id: String,
+    next_index: u64,
+}
+
+pub const MOBILE_CHUNK_SIZE: usize = 262_144;
 
 pub struct Assistant {
     root: PathBuf,
@@ -372,10 +380,10 @@ impl Assistant {
                 Ok(json!(chat))
             }),
             "chat.delete" => self.with_state(true, |s| Ok(json!({"deleted": s.chats.remove(text(p, "id")?).is_some()}))),
-            "media.begin" => self.media_begin(p),
-            "media.chunk" => self.media_chunk(p),
-            "media.finish" => self.media_finish(p),
-            "media.cancel" => Ok(json!({"cancelled": self.uploads.lock().unwrap().remove(text(p, "upload_id")?).is_some()})),
+            "media.begin" => self.media_begin(p, None),
+            "media.chunk" => self.media_chunk(p, None),
+            "media.finish" => self.media_finish(p, None),
+            "media.cancel" => self.media_cancel(p, None),
             "media.read" => self.media_read(p),
             "playbook.verify" => {
                 let manifest = &p["manifest"];
@@ -447,9 +455,7 @@ impl Assistant {
                 Ok(json!(cfg))
             }
             "brain.reply" => {
-                let cfg = self.with_state(false, |s| Ok(s.brain.clone()))?;
-                let key = self.keys.lock().unwrap().get(&cfg.provider).cloned();
-                automation::respond(&self.http, &cfg, key.as_deref().map(String::as_str), p).await
+                self.brain_reply(p, None).await
             }
             "ide.scan" | "ide.detect" => {
                 let root = self.ide_root()?;
@@ -492,7 +498,19 @@ impl Assistant {
         }
     }
 
-    fn media_begin(&self, p: &Value) -> AppResult<Value> {
+    pub async fn brain_reply(&self, p: &Value, source: Option<&str>) -> AppResult<Value> {
+        let mut cfg = self.with_state(false, |s| Ok(s.brain.clone()))?;
+        match source {
+            None => {}
+            Some("local_agent") => cfg.source = "local".into(),
+            Some("byok_llm") => cfg.source = "byok".into(),
+            Some(_) => return Err("Unknown brain source".into()),
+        }
+        let key = self.keys.lock().unwrap().get(&cfg.provider).cloned();
+        automation::respond(&self.http, &cfg, key.as_deref().map(String::as_str), p).await
+    }
+
+    pub fn media_begin(&self, p: &Value, device_id: Option<&str>) -> AppResult<Value> {
         let filename = text(p, "filename")?
             .split(['/', '\\'])
             .next_back()
@@ -529,12 +547,16 @@ impl Assistant {
                 hash: Sha256::new(),
                 size,
                 written: 0,
+                mobile: device_id.map(|device_id| MobileUpload {
+                    device_id: device_id.to_owned(),
+                    next_index: 0,
+                }),
             },
         );
         Ok(json!({"upload_id": id}))
     }
 
-    fn media_chunk(&self, p: &Value) -> AppResult<Value> {
+    pub fn media_chunk(&self, p: &Value, device_id: Option<&str>) -> AppResult<Value> {
         let chunk = text(p, "data_b64")?;
         if chunk.len() > 1_398_104 {
             return Err("Attachment chunks must be at most 1 MiB".into());
@@ -547,9 +569,20 @@ impl Assistant {
         let current = uploads
             .get_mut(text(p, "upload_id")?)
             .ok_or("Upload not found")?;
-        if p["offset"].as_u64() != Some(current.written)
-            || current.written + bytes.len() as u64 > current.size
-        {
+        current.check_owner(device_id)?;
+        if let Some(mobile) = &current.mobile {
+            // Android sends one empty chunk for an empty attachment.
+            let empty_file = current.size == 0 && mobile.next_index == 0;
+            if p["index"].as_u64() != Some(mobile.next_index)
+                || (bytes.is_empty() && !empty_file)
+                || bytes.len() > MOBILE_CHUNK_SIZE
+            {
+                return Err("Unexpected attachment chunk index or length".into());
+            }
+        } else if p["offset"].as_u64() != Some(current.written) {
+            return Err("Unexpected attachment chunk offset".into());
+        }
+        if bytes.len() as u64 > current.size - current.written {
             return Err("Unexpected attachment chunk offset or length".into());
         }
         let file = current.file.as_file_mut();
@@ -557,13 +590,18 @@ impl Assistant {
         file.write_all(&bytes)?;
         current.hash.update(&bytes);
         current.written += bytes.len() as u64;
+        if let Some(mobile) = &mut current.mobile {
+            mobile.next_index += 1;
+            return Ok(json!({"uploaded_chunks": mobile.next_index}));
+        }
         Ok(json!({"received": current.written}))
     }
 
-    fn media_finish(&self, p: &Value) -> AppResult<Value> {
+    pub fn media_finish(&self, p: &Value, device_id: Option<&str>) -> AppResult<Value> {
         let mut uploads = self.uploads.lock().unwrap();
         let key = text(p, "upload_id")?;
         let upload = uploads.get(key).ok_or("Upload not found")?;
+        upload.check_owner(device_id)?;
         if upload.written != upload.size {
             return Err("Attachment upload is incomplete".into());
         }
@@ -595,6 +633,15 @@ impl Assistant {
         })
     }
 
+    pub fn media_cancel(&self, p: &Value, device_id: Option<&str>) -> AppResult<Value> {
+        let mut uploads = self.uploads.lock().unwrap();
+        let key = text(p, "upload_id")?;
+        if let Some(upload) = uploads.get(key) {
+            upload.check_owner(device_id)?;
+        }
+        Ok(json!({"cancelled": uploads.remove(key).is_some()}))
+    }
+
     fn media_read(&self, p: &Value) -> AppResult<Value> {
         let digest = check_digest(text(p, "sha256")?)?;
         let offset = p["offset"].as_u64().unwrap_or_default();
@@ -609,6 +656,15 @@ impl Assistant {
         Ok(
             json!({"data_b64": STANDARD.encode(&bytes), "next_offset": offset + bytes.len() as u64, "size": size}),
         )
+    }
+}
+
+impl Upload {
+    fn check_owner(&self, device_id: Option<&str>) -> AppResult<()> {
+        if self.mobile.as_ref().map(|mobile| mobile.device_id.as_str()) != device_id {
+            return Err("Upload not found".into());
+        }
+        Ok(())
     }
 }
 

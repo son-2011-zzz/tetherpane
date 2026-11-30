@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use axum::http::Method;
 use serde::Deserialize;
@@ -91,7 +95,7 @@ impl Viewing {
 }
 
 pub struct App {
-    pub assistant: Assistant,
+    pub assistant: Arc<Assistant>,
     sharing: Mutex<Sharing>,
     viewing: Mutex<Viewing>,
     root: PathBuf,
@@ -101,7 +105,7 @@ pub struct App {
 
 impl App {
     pub fn new(root: PathBuf, smoke: bool, synthetic: bool) -> AppResult<Arc<Self>> {
-        let assistant = Assistant::open(root.clone(), smoke)?;
+        let assistant = Arc::new(Assistant::open(root.clone(), smoke)?);
         let local = LocalHost::new(
             host::offline_address(),
             synthetic,
@@ -150,7 +154,8 @@ impl App {
                 false,
                 Some(host::identity_path(&self.root)),
             )?;
-            let host = Host::start(self.smoke, false, local.clone()).await?;
+            let host =
+                Host::start(self.smoke, false, local.clone(), self.assistant.clone()).await?;
             if !self.smoke {
                 host::attach_configured_relay(&local).await;
             }
@@ -208,9 +213,9 @@ impl App {
         }))
     }
 
-    fn lan_addresses(&self) -> AppResult<Vec<String>> {
+    fn lan_addresses(&self) -> AppResult<Vec<IpAddr>> {
         if self.smoke {
-            return Ok(vec!["192.0.2.1".into()]);
+            return Ok(vec![Ipv4Addr::new(192, 0, 2, 1).into()]);
         }
         let addresses = if_addrs::get_if_addrs()?
             .into_iter()
@@ -219,7 +224,7 @@ impl App {
                 (!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()).then_some(ip)
             })
             .collect::<std::collections::BTreeSet<_>>();
-        Ok(addresses.into_iter().map(|ip| ip.to_string()).collect())
+        Ok(addresses.into_iter().collect())
     }
 
     pub async fn dispatch(&self, method: &str, p: &Value) -> AppResult<Value> {
@@ -236,7 +241,21 @@ impl App {
                     code / 1_000 % 1_000,
                     code % 1_000
                 ));
-                dashboard["lan_addresses"] = json!(self.lan_addresses()?);
+                let port = self
+                    .sharing
+                    .lock()
+                    .await
+                    .running
+                    .as_ref()
+                    .map_or(host::offline_address().port(), |host| {
+                        host.http_address().port()
+                    });
+                let addresses = self.lan_addresses()?;
+                dashboard["lan_addrs"] = json!(addresses
+                    .iter()
+                    .map(|ip| SocketAddr::new(*ip, port))
+                    .collect::<Vec<_>>());
+                dashboard["lan_addresses"] = json!(addresses);
                 dashboard["prefs"] = self.assistant.dispatch("prefs.get", &Value::Null).await?;
                 dashboard["ides"] =
                     self.assistant.dispatch("ide.scan", &Value::Null).await?["ides"].take();
@@ -265,12 +284,17 @@ impl App {
             }
             "share.discovery" => {
                 let sharing = self.sharing.lock().await;
-                let addr = if let Some(running) = &sharing.running {
-                    running.probe_address().await
+                let (addr, lan) = if let Some(running) = &sharing.running {
+                    let lan = self
+                        .lan_addresses()?
+                        .into_iter()
+                        .find(IpAddr::is_ipv4)
+                        .map(|ip| SocketAddr::new(ip, running.http_address().port()));
+                    (running.probe_address().await, lan)
                 } else {
-                    None
+                    (None, None)
                 };
-                Ok(json!({"address": addr}))
+                Ok(json!({"address": addr, "lan_address": lan}))
             }
             "share.invite" => {
                 self.local_api(Method::POST, "/local/v1/pairing/invite", p, true)
@@ -440,7 +464,7 @@ impl App {
         let mut viewing = self.viewing.lock().await;
         viewing.disconnect().await?;
         let state = LocalHost::new("127.0.0.1:0".parse()?, self.synthetic, true, None)?;
-        let preview = Host::start(self.smoke, true, state.clone()).await?;
+        let preview = Host::start(self.smoke, true, state.clone(), self.assistant.clone()).await?;
         let connect = async {
             let invite = state
                 .api(
@@ -455,7 +479,7 @@ impl App {
                 .api(Method::POST, "/local/v1/pairing/redeem", &pair)
                 .await?;
             Viewer::connect(
-                &preview.address.to_string(),
+                &preview.http_address().to_string(),
                 false,
                 text(&reply, "peer_ticket")?,
                 text(&reply, "device_id")?,

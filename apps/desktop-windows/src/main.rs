@@ -9,6 +9,7 @@ mod gui;
 mod host;
 mod ipc;
 mod mcp;
+mod mobile;
 mod smoke;
 #[cfg(test)]
 mod tests;

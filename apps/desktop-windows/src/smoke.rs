@@ -149,16 +149,21 @@ async fn exercise_ui(app: &App, checks: &mut Value) -> AppResult<()> {
         text(&invite, "qr_svg")?.contains("<svg"),
         "Pairing QR not generated",
     )?;
-    require(
-        ask(app, "share.discovery", json!({})).await?["address"].is_string(),
-        "UDP listener not open",
-    )?;
+    let discovery = ask(app, "share.discovery", json!({})).await?;
+    require(discovery["address"].is_string(), "UDP listener not open")?;
     let peers = ask(app, "viewer.scan", json!({})).await?;
     require(
         peers[0]["host_id"] == invite["host_id"],
         "UDP discovery missed this PC",
     )?;
     let address = text(&peers[0], "address")?;
+    let port = address.parse::<std::net::SocketAddr>()?.port();
+    let lan_address = format!("192.0.2.1:{port}");
+    require(
+        discovery["lan_address"] == lan_address
+            && ask(app, "dashboard.overview", json!({})).await?["lan_addrs"][0] == lan_address,
+        "Manual Setup address did not use the sharing HTTP port",
+    )?;
     let response = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
@@ -176,6 +181,11 @@ async fn exercise_ui(app: &App, checks: &mut Value) -> AppResult<()> {
         ask(app, "share.devices", json!({})).await?["devices"][0]["device_id"] == *id,
         "Pairing did not register",
     )?;
+    let mut bridge = BridgeClient::new(address)?;
+    bridge.check_auth().await?;
+    bridge.ticket = Some(text(&pair, "peer_ticket")?.to_owned());
+    exercise_mobile_bridge(app, &bridge).await?;
+    checks["mobile_http_bridge"] = json!(true);
     for enabled in [true, false] {
         ask(app, "share.device.lock", json!({"id":id,"enabled":enabled})).await?;
         require(
@@ -232,8 +242,10 @@ async fn exercise_ui(app: &App, checks: &mut Value) -> AppResult<()> {
     ask(app, "viewer.disconnect", json!({})).await?;
     ask(app, "share.set", json!({"enabled":false})).await?;
     require(
-        ask(app, "share.discovery", json!({})).await?["address"].is_null(),
-        "UDP listener remained open",
+        ask(app, "share.discovery", json!({})).await? == json!({"address":null,"lan_address":null})
+            && ask(app, "dashboard.overview", json!({})).await?["lan_addrs"][0]
+                == "192.0.2.1:19420",
+        "Sharing addresses were incorrect after pausing",
     )?;
     require(
         app.dispatch("share.invite", &json!({})).await.is_err(),
@@ -287,6 +299,314 @@ async fn exercise_ui(app: &App, checks: &mut Value) -> AppResult<()> {
     checks["sharing"] =
         json!({"udp":true,"qr":true,"desktop_pairing":true,"device_revocation":true});
     checks["viewer"] = json!({"e2ee":true,"fps":frame["status"]["fps"],"rtt_ms":frame["status"]["rtt_ms"],"chroma_444":true,"utf8_input":true});
+    Ok(())
+}
+
+pub(crate) struct BridgeClient {
+    http: reqwest::Client,
+    base: String,
+    pub(crate) ticket: Option<String>,
+}
+
+impl BridgeClient {
+    pub(crate) fn new(address: &str) -> AppResult<Self> {
+        Ok(Self {
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(8))
+                .build()?,
+            base: format!("http://{address}/local/v1"),
+            ticket: None,
+        })
+    }
+
+    pub(crate) async fn request(
+        &self,
+        path: &str,
+        body: Option<Value>,
+    ) -> AppResult<reqwest::Response> {
+        let url = format!("{}{path}", self.base);
+        let mut request = match body {
+            Some(body) => self.http.post(url).json(&body),
+            None => self.http.get(url),
+        };
+        if let Some(ticket) = &self.ticket {
+            request = request.header("X-Peer-Ticket", ticket);
+        }
+        Ok(request.send().await?)
+    }
+
+    pub(crate) async fn check_auth(&mut self) -> AppResult<()> {
+        for (ticket, expected) in [(None, 401), (Some("invalid-ticket".into()), 403)] {
+            self.ticket = ticket;
+            for (path, body) in [
+                ("/voice/catalog", None),
+                ("/conversations", None),
+                ("/media/init", Some(json!({}))),
+            ] {
+                require(
+                    self.request(path, body).await?.status() == expected,
+                    "Mobile bridge accepted a missing or invalid ticket",
+                )?;
+            }
+        }
+        self.ticket = None;
+        Ok(())
+    }
+
+    async fn json(&self, path: &str, body: Option<Value>) -> AppResult<Value> {
+        Ok(self
+            .request(path, body)
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+}
+
+pub(crate) async fn exercise_mobile_bridge(app: &App, bridge: &BridgeClient) -> AppResult<()> {
+    let catalog = bridge.json("/voice/catalog", None).await?;
+    require(
+        catalog["languages"] == json!(["en", "vi", "fr", "de", "ja", "ko", "zh"])
+            && catalog["voices"].as_array().is_some_and(|voices| {
+                voices.len() == 56
+                    && voices.iter().all(|item| {
+                        ["voice_id", "lang", "display_name", "style", "gender"]
+                            .iter()
+                            .all(|key| item[key].is_string())
+                    })
+            }),
+        "Mobile voice catalog did not match the Android schema",
+    )?;
+    let wav = STANDARD.encode(voice::pcm_wav(&[4096; 1600], 16_000));
+    let stt = bridge
+        .json(
+            "/voice/transcribe",
+            Some(json!({"audio_wav_b64":wav,"lang":"vi"})),
+        )
+        .await?;
+    require(
+        stt["lang"] == "vi" && stt["duration_ms"] == 100 && !text(&stt, "text")?.is_empty(),
+        "Mobile transcription did not return the detected language and duration",
+    )?;
+    let slot = bridge
+        .json(
+            "/voice/clone",
+            Some(json!({
+                "slot_name":"Phone sample","lang":"vi","reference_wav_b64":wav,
+            })),
+        )
+        .await?;
+    let slot_id = text(&slot, "slot_id")?;
+    let slots = ask(app, "voice.clone.list", json!({})).await?;
+    let embedding = serde_json::to_vec(&slots["slots"][0]["embedding"])?;
+    let catalog = bridge.json("/voice/catalog", None).await?;
+    require(
+        slot["slot_name"] == "Phone sample"
+            && slot["lang"] == "vi"
+            && slot["raw_audio_deleted"] == true
+            && slots["slots"][0]["id"] == slot_id
+            && slot["embedding_sha256"] == hex::encode(Sha256::digest(embedding))
+            && catalog["voices"].as_array().is_some_and(|voices| {
+                voices.iter().any(|item| {
+                    item["voice_id"] == slot_id && item["display_name"] == "Phone sample"
+                })
+            }),
+        "Mobile voice clone did not appear in the shared catalog with a verified embedding",
+    )?;
+    let spoken = bridge
+        .json(
+            "/voice/speak",
+            Some(json!({
+                "text":"Keep password=hush and Bearer topsecret safe.",
+                "lang":"vi","voice_id":"vi_aria","voice_slot_id":slot_id,
+            })),
+        )
+        .await?;
+    let redacted = text(&spoken, "redacted_text")?;
+    let audio = STANDARD.decode(text(&spoken, "audio_wav_b64")?)?;
+    require(
+        redacted.contains("[redacted]")
+            && !redacted.contains("hush")
+            && !redacted.contains("topsecret")
+            && spoken["duration_ms"] == voice::Pcm::parse(&audio)?.duration_ms(),
+        "Mobile speech was not redacted or returned an invalid duration",
+    )?;
+    require(
+        bridge.json("/voice/stop", Some(json!({}))).await? == json!({"stopped":true}),
+        "Mobile voice stop failed",
+    )?;
+    ask(app, "voice.clone.delete", json!({"id":slot_id})).await?;
+
+    let created = bridge
+        .json(
+            "/conversations",
+            Some(json!({"action":"create","title":"Phone"})),
+        )
+        .await?;
+    let chat_id = text(&created["conversation"], "id")?;
+    for (action, field, expected) in [
+        ("rename", "title", json!("Shared chat")),
+        ("pin", "pinned", json!(true)),
+        ("star", "starred", json!(true)),
+    ] {
+        let updated = bridge
+            .json(
+                "/conversations",
+                Some(json!({
+                    "action":action,"conversation_id":chat_id,"title":"Shared chat",
+                })),
+            )
+            .await?;
+        require(
+            updated["conversation"][field] == expected,
+            "Mobile conversation mutation failed",
+        )?;
+    }
+    let messages = bridge.json(&format!("/conversations/{chat_id}/messages"), Some(json!({
+        "text":"Hello from mobile","lang":"vi","brain_source":"local_agent","speak_reply":true,
+    }))).await?;
+    let chats = ask(app, "chat.list", json!({})).await?;
+    let mobile_chats = bridge.json("/conversations", None).await?;
+    for (key, role, index) in [("user_msg", "user", 0), ("assistant_msg", "assistant", 1)] {
+        let message = &messages[key];
+        let stored = &chats[0]["messages"][index];
+        require(
+            message["id"] == stored["id"]
+                && message["text"] == stored["content"]
+                && !text(message, "text")?.is_empty()
+                && message["conversation_id"] == chat_id
+                && message["role"] == role
+                && message["lang"] == "vi"
+                && message["brain_source"] == "local_agent"
+                && message["tts_played"] == false
+                && message["created_at"].is_string(),
+            "Mobile message did not match the desktop chat",
+        )?;
+    }
+    require(
+        mobile_chats["conversations"][0]["id"] == chat_id
+            && mobile_chats["conversations"][0]["message_count"] == 2
+            && mobile_chats["conversations"][0]["updated_at"].is_string(),
+        "Mobile conversation listing did not reflect the new messages",
+    )?;
+
+    let chunks = [vec![0x5a; 1337], vec![0x19; 262_144], vec![0xbc; 83]];
+    let bytes = chunks.concat();
+    let digest = hex::encode(Sha256::digest(&bytes));
+    let init = json!({
+        "conversation_id":chat_id,"file_name":"phone.bin","mime_type":"application/octet-stream",
+        "total_bytes":bytes.len(),"sha256_hex":digest,
+    });
+    let upload = bridge.json("/media/init", Some(init.clone())).await?;
+    require(
+        upload["chunk_size"] == 262_144,
+        "Mobile media chunk size was incorrect",
+    )?;
+    let id = &upload["upload_id"];
+    let rejected = bridge
+        .request(
+            "/media/chunk",
+            Some(json!({
+                "upload_id":id,"index":1,"chunk_b64":STANDARD.encode(b"early"),
+            })),
+        )
+        .await?;
+    require(
+        rejected.status() == 400,
+        "An out-of-order media chunk was accepted",
+    )?;
+    for (index, chunk) in chunks.iter().enumerate() {
+        let result = bridge
+            .json(
+                "/media/chunk",
+                Some(json!({
+                    "upload_id":id,"index":index,"chunk_b64":STANDARD.encode(chunk),
+                })),
+            )
+            .await?;
+        require(
+            result["uploaded_chunks"] == index + 1,
+            "Incorrect mobile chunk count",
+        )?;
+    }
+    let complete = bridge
+        .json("/media/complete", Some(json!({"upload_id":id})))
+        .await?;
+    let media = ask(app, "media.read", json!({"sha256":digest})).await?;
+    let chat = ask(app, "chat.get", json!({"id":chat_id})).await?;
+    require(
+        complete == json!({"media_id":digest,"sha256_hex":digest,"size_bytes":bytes.len()})
+            && STANDARD.decode(text(&media, "data_b64")?)? == bytes
+            && chat["messages"][2]["attachment"]["sha256"] == digest
+            && chat["messages"][2]["attachment"]["verified"] == true,
+        "Mobile attachment did not match verified desktop storage",
+    )?;
+    let cancelled = bridge.json("/media/init", Some(init)).await?;
+    let cancelled_id = &cancelled["upload_id"];
+    require(
+        bridge
+            .json("/media/abort", Some(json!({"upload_id":cancelled_id})))
+            .await?
+            == json!({"aborted":true})
+            && bridge
+                .request(
+                    "/media/chunk",
+                    Some(json!({
+                        "upload_id":cancelled_id,"index":0,"chunk_b64":STANDARD.encode(&chunks[0]),
+                    })),
+                )
+                .await?
+                .status()
+                == 400,
+        "Mobile upload abort failed",
+    )?;
+    let empty_digest = hex::encode(Sha256::digest([]));
+    let empty = bridge
+        .json("/media/init", Some(json!({
+            "file_name":"empty.bin","mime_type":"application/octet-stream","total_bytes":0,"sha256_hex":empty_digest,
+        })))
+        .await?;
+    let empty_chunk = bridge
+        .json(
+            "/media/chunk",
+            Some(json!({"upload_id":empty["upload_id"],"index":0,"chunk_b64":""})),
+        )
+        .await?;
+    let empty_completed = bridge
+        .json(
+            "/media/complete",
+            Some(json!({"upload_id":empty["upload_id"]})),
+        )
+        .await?;
+    require(
+        empty_chunk["uploaded_chunks"] == 1
+            && empty_completed["sha256_hex"] == empty_digest
+            && empty_completed["size_bytes"] == 0,
+        "Mobile upload did not support an empty attachment",
+    )?;
+    let archived = bridge
+        .json(
+            "/conversations",
+            Some(json!({"action":"archive","conversation_id":chat_id})),
+        )
+        .await?;
+    require(
+        archived["conversation"]["archived"] == true
+            && bridge.json("/conversations", None).await?["conversations"] == json!([]),
+        "Archived mobile conversation remained visible",
+    )?;
+    let deleted = bridge
+        .json(
+            "/conversations",
+            Some(json!({"action":"delete","conversation_id":chat_id})),
+        )
+        .await?;
+    require(
+        deleted == json!({"conversation":null,"deleted":true})
+            && ask(app, "chat.list", json!({"include_archived":true})).await? == json!([]),
+        "Mobile conversation was not deleted from desktop",
+    )?;
     Ok(())
 }
 
