@@ -29,7 +29,7 @@
 <button data-page="acp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 2c0 6-4 10-10 10 6 0 10 4 10 10 0-6 4-10 10-10-6 0-10-4-10-10Z"/></svg><span>Command Center (ACP)</span></button>
 <button data-page="assistant"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 12h3l3-7 4 14 3-7h5"/></svg><span>Assistant & Audio</span></button>
 <button data-page="appearance"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><span>Appearance & Info</span></button></nav>
-  <footer><button class="upgrade" data-dialog="plans">Upgrade Pro / Premium / Ultra</button><small>TetherPane · v0.1.0</small></footer>
+  <footer><small>TetherPane · v0.1.0</small></footer>
 </aside>
 <aside id="drawer" class="drawer" hidden>
   <div class="spread"><h2>Sessions</h2><div class="row"><button id="pinned-only" aria-label="Pinned only" aria-pressed="false">⚑</button><button id="drawer-refresh" aria-label="Refresh">↻</button><button id="drawer-close" aria-label="Close">×</button></div></div>
@@ -92,6 +92,7 @@
           </div>
           <div class="row">
             <label class="check"><input id="sharp" type="checkbox">Text-Sharp 4:4:4</label>
+            <label class="check"><input id="high-quality" type="checkbox">4K @ 120 fps</label>
             <label class="inline-label">Monitor<select id="remote-display" disabled></select></label>
             <label class="check"><input id="remote-privacy" type="checkbox" disabled>Privacy Curtain</label>
           </div>
@@ -123,7 +124,7 @@
         <div id="kvm-edges" class="list"></div>
         <div class="row"><button id="kvm-save">Save topology</button><button id="clip-push">Share clipboard text</button><button id="clip-pull">Copy shared text</button></div></div>
     </article>
-    <article class="card"><header class="spread"><h2>Plan &amp; Devices</h2><button class="upgrade" data-dialog="plans">Upgrade Pro / Premium / Ultra</button></header><span id="tier" class="badge"></span><p id="tier-summary"></p><div id="devices" class="list"></div></article>
+    <article class="card"><header class="spread"><h2>Plan &amp; Devices</h2><span class="badge online">✦ Ultra · Full Unlocked</span></header><p>4K @ 120 fps · 4:4:4 · 4 virtual display presets · 4-edge KVM · Unlimited voice and media</p><div id="devices" class="list"></div></article>
   </section>
   <section id="chat" class="page chat-page" hidden>
     <article class="card chat-card">
@@ -132,7 +133,7 @@
       <div id="messages" class="messages" aria-live="polite"></div>
       <div class="composer">
         <label class="sr-only" for="message">Message</label><textarea id="message" rows="2" placeholder="Message TetherPane…"></textarea>
-        <div class="spread"><div class="row"><button data-file="image/*">Image</button><button data-file="video/*">Video</button><button data-file="">File</button><small id="media-limit"></small></div>
+        <div class="spread"><div class="row"><button data-file="image/*">Image</button><button data-file="video/*">Video</button><button data-file="">File</button><small>File and video size: Unlimited</small></div>
         <div class="row"><button id="chat-mic" class="mic" aria-label="Microphone">🎙</button><button class="primary" id="send-chat">Send</button></div></div>
         <input id="chat-file" type="file" hidden><input id="chat-wav" type="file" accept=".wav,audio/wav" hidden>
       </div>
@@ -175,7 +176,7 @@
           <output id="stt-output"></output>
           <h3>Personal voices</h3>
           <label>Voice name<input id="clone-name" placeholder="My voice"></label>
-          <div class="row"><button id="clone">Create from sample</button><span id="clone-slots" class="badge"></span></div>
+          <div class="row"><button id="clone">Create from sample</button><span class="badge">Voice slots: Unlimited</span></div>
           <div id="clones" class="list"></div>
 </article>
     <article class="card"><h2>MCP Tools &amp; Signed Playbooks</h2><div id="tools-list" class="pill-grid"></div><div class="spread"><h3>Signed Playbooks</h3><button data-dialog="playbooks">Verify / Stage Playbook</button></div><div id="playbook-list" class="list"></div></article>
@@ -187,7 +188,6 @@
     <article class="card"><h2>Terms, Privacy &amp; Local Data</h2><div class="row"><button data-legal="terms">Security Terms</button><button data-legal="privacy">Privacy Policy</button><button data-legal="licenses">Third-Party Licenses</button><button class="danger" data-dialog="clear-dialog">Clear Local Data</button></div></article>
   </section>
 </main>
-<dialog id="plans"><header class="spread"><h2>Plans &amp; Upgrades</h2><button data-close aria-label="Close">×</button></header><div class="segments" id="billing"><button data-value="monthly">Monthly</button><button data-value="yearly">Yearly −17%</button></div><div id="plan-cards" class="plan-cards"></div><footer class="spread"><button data-close>Cancel</button><div class="row"><button id="sync-qr">Sync QR</button><button data-dialog="entitlement-dialog">Install entitlement</button></div></footer></dialog>
 <dialog id="keys"><header class="spread"><h2>API &amp; Keys</h2><button data-close aria-label="Close">×</button></header><label>Assistant source<select id="brain-source"><option value="local">Local</option><option value="byok">Use my API key</option></select></label>
           <label>Provider<select id="brain-provider"><option value="gemini">Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
           <label>Model override<input id="brain-model" placeholder="Use provider default"></label>
@@ -202,7 +202,6 @@
           <label>Anchors<textarea id="playbook-anchors" rows="3" placeholder='{"selector": "#primary"}'></textarea></label>
           <button id="playbook-stage">Scrub and stage</button>
 </dialog>
-<dialog id="entitlement-dialog"><header class="spread"><h2>Install entitlement</h2><button data-close aria-label="Close">×</button></header><label>Signed entitlement<input id="entitlement" type="password" autocomplete="off"></label><button id="entitlement-install">Install entitlement</button></dialog>
 <dialog id="clear-dialog"><header class="spread"><h2>Clear Local Data</h2><button data-close aria-label="Close">×</button></header><p>Clear conversations, voices, workflows, paired devices, and local settings?</p><div class="row"><button data-close>Cancel</button><button class="danger" id="clear">Clear Local Data</button></div></dialog>
 <dialog id="legal"><header class="spread"><h2>Information</h2><button data-close aria-label="Close">×</button></header><div id="legal-copy"></div></dialog>
 <dialog id="tool-sheet"><header class="spread"><h2>MCP Tool</h2><button data-close aria-label="Close">×</button></header><p id="tool-description"></p><form id="mcp-form"><div id="tool-parameters"></div><div class="row"><button type="button" id="copy-mcp">Copy command</button><button class="primary">Run Tool</button></div></form><output id="tool-result"></output></dialog>

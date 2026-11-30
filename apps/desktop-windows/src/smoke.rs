@@ -129,17 +129,20 @@ async fn exercise_ui(app: &App, checks: &mut Value) -> AppResult<()> {
         json!({"display_id": displays["displays"][0]["id"]}),
     )
     .await?;
-    for enabled in [true, false] {
-        let value = ask(
-            app,
-            "share.display.virtual",
-            json!({"preset":"1080p","enabled":enabled}),
-        )
-        .await?;
-        require(
-            value["profile"]["enabled"] == enabled,
-            "Virtual display state did not change",
-        )?;
+    let presets = ["1080p", "2K", "4K", "portrait-tablet"];
+    for preset in presets {
+        for enabled in [true, false] {
+            let value = ask(
+                app,
+                "share.display.virtual",
+                json!({"preset":preset,"enabled":enabled}),
+            )
+            .await?;
+            require(
+                value["profile"]["enabled"] == enabled && value["profile"]["preset"] == preset,
+                "Virtual display preset or enabled state did not apply",
+            )?;
+        }
     }
     let invite = ask(app, "share.invite", json!({"ttl_sec":60})).await?;
     require(
@@ -173,21 +176,37 @@ async fn exercise_ui(app: &App, checks: &mut Value) -> AppResult<()> {
         ask(app, "share.devices", json!({})).await?["devices"][0]["device_id"] == *id,
         "Pairing did not register",
     )?;
-    ask(app, "share.device.lock", json!({"id":id,"enabled":false})).await?;
+    for enabled in [true, false] {
+        ask(app, "share.device.lock", json!({"id":id,"enabled":enabled})).await?;
+        require(
+            ask(app, "share.devices", json!({})).await?["devices"][0]["device_lock_enforced"]
+                == enabled,
+            "Paired device lock did not change",
+        )?;
+    }
     ask(app, "share.privacy", json!({"enabled":true})).await?;
     require(
         ask(app, "home", json!({})).await?["privacy"] == true,
         "Privacy Curtain did not activate",
     )?;
     ask(app, "share.privacy.toggle", json!({})).await?;
-    ask(
+    let edges: Vec<_> = ["top", "right", "bottom", "left"]
+        .into_iter()
+        .map(|edge| json!({"peer_host_id":format!("peer-{edge}"),"peer_name":edge,"os_platform":"windows","edge":edge,"status":"configured"}))
+        .collect();
+    let kvm = ask(
         app,
         "share.kvm.set",
-        json!({"enabled":false,"clipboard_sync_enabled":false,"peers":[]}),
+        json!({"enabled":true,"clipboard_sync_enabled":false,"peers":edges}),
     )
     .await?;
+    require(
+        kvm["mesh"]["enabled"] == true
+            && kvm["mesh"]["peers"] == json!(edges)
+            && ask(app, "share.kvm.get", json!({})).await?["allowed_kvm_mode"] == "multi4_edge",
+        "Four-edge KVM topology did not apply",
+    )?;
     for method in [
-        "share.kvm.get",
         "share.clipboard.get",
         "share.clipboard.clear",
         "share.relay.status",
@@ -195,12 +214,21 @@ async fn exercise_ui(app: &App, checks: &mut Value) -> AppResult<()> {
     ] {
         ask(app, method, json!({})).await?;
     }
-    ask(
+    let live = ask(
         app,
         "viewer.connect",
-        json!({"address":address,"ticket":pair["peer_ticket"],"device_id":id}),
+        json!({"address":address,"ticket":pair["peer_ticket"],"device_id":id,"sharp":true,"high_quality":true}),
     )
     .await?;
+    let negotiated = &live["status"]["negotiated"];
+    require(
+        negotiated["w"] == 3840
+            && negotiated["h"] == 2160
+            && negotiated["fps"] == 120
+            && negotiated["chroma_444"] == true,
+        "Live sharing did not negotiate 4K at 120 fps with 4:4:4",
+    )?;
+    checks["local_host_ultra"] = json!({"negotiated":negotiated,"virtual_display_presets":presets,"kvm_edges":edges.len(),"device_lock":true});
     ask(app, "viewer.disconnect", json!({})).await?;
     ask(app, "share.set", json!({"enabled":false})).await?;
     require(
@@ -263,6 +291,17 @@ async fn exercise_ui(app: &App, checks: &mut Value) -> AppResult<()> {
 }
 
 async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppResult<()> {
+    let capabilities = json!({"tier":"ultra","voice_slot_cap":null,"media_cap_bytes":null});
+    let status = ask(app, "assistant.status", json!({})).await?;
+    require(
+        capabilities
+            .as_object()
+            .unwrap()
+            .iter()
+            .all(|(key, expected)| status.get(key) == Some(expected)),
+        "Assistant did not start with unlimited Ultra capabilities",
+    )?;
+    checks["assistant_ultra"] = capabilities.clone();
     let catalog = ask(app, "voice.catalog", json!({})).await?;
     require(
         catalog["voices"].as_array().is_some_and(|v| v.len() == 56),
@@ -298,20 +337,27 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         slot["raw_audio_deleted"] == true,
         "Raw voice sample was retained",
     )?;
-    require(
-        app.dispatch("voice.clone.create", &input).await.is_err(),
-        "Free tier voice cap not enforced",
-    )?;
+    let second = ask(app, "voice.clone.create", input).await?;
     require(
         !fs::read_to_string(root.join("app/state.json"))?.contains(&audio),
         "Raw voice sample appeared in state",
     )?;
+    let voices = ask(app, "voice.clone.list", json!({})).await?;
+    let slots = voices["slots"]
+        .as_array()
+        .ok_or("Voice slots are missing")?;
     require(
-        ask(app, "voice.clone.list", json!({})).await?["slots"][0]["id"] == slot["id"],
-        "Voice slot was not persisted",
+        voices.get("cap") == Some(&Value::Null) && slots.len() == 2 && second["id"] != slot["id"],
+        "Multiple personal voice slots were not persisted",
     )?;
-    ask(app, "voice.clone.delete", json!({"id":slot["id"]})).await?;
-    checks["voice"] = json!({"languages":7,"voices":56,"redacted":true,"raw_audio_deleted":true});
+    for expected in [&slot, &second] {
+        require(
+            slots.iter().any(|voice| voice["id"] == expected["id"]),
+            "Voice slot was not persisted",
+        )?;
+        ask(app, "voice.clone.delete", json!({"id":expected["id"]})).await?;
+    }
+    checks["voice"] = json!({"languages":7,"voices":56,"redacted":true,"raw_audio_deleted":true,"personal_voices_created":slots.len()});
 
     let chat = ask(app, "chat.create", json!({"title":"Sample chat"})).await?;
     let id = &chat["id"];
@@ -320,29 +366,37 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         ask(app, method, json!({"id":id})).await?;
     }
     ask(app, "chat.message", json!({"id":id,"content":"Hello 你好"})).await?;
-    let bytes = b"attachment";
-    let digest = hex::encode(Sha256::digest(bytes));
+    let bytes = vec![0x5a; 6 * 1024 * 1024];
+    let digest = hex::encode(Sha256::digest(&bytes));
     let upload = ask(
         app,
         "media.begin",
         json!({"filename":"hello.txt","chat_id":id,"sha256":digest,"size":bytes.len()}),
     )
     .await?;
-    ask(
-        app,
-        "media.chunk",
-        json!({"upload_id":upload["upload_id"],"offset":0,"data_b64":STANDARD.encode(bytes)}),
-    )
-    .await?;
+    let chunk_size = 1024 * 1024;
+    for (index, chunk) in bytes.chunks(chunk_size).enumerate() {
+        ask(
+            app,
+            "media.chunk",
+            json!({"upload_id":upload["upload_id"],"offset":index*chunk_size,"data_b64":STANDARD.encode(chunk)}),
+        )
+        .await?;
+    }
     require(
         ask(app, "media.finish", upload).await?["sha256"] == digest,
         "Media SHA-256 failed",
     )?;
-    require(
-        ask(app, "media.read", json!({"sha256":digest})).await?["data_b64"]
-            == STANDARD.encode(bytes),
-        "Media read changed bytes",
-    )?;
+    for (offset, chunk) in (0..bytes.len())
+        .step_by(chunk_size)
+        .zip(bytes.chunks(chunk_size))
+    {
+        require(
+            ask(app, "media.read", json!({"sha256":digest,"offset":offset})).await?["data_b64"]
+                == STANDARD.encode(chunk),
+            "Media read changed bytes",
+        )?;
+    }
     let chat = ask(app, "chat.get", json!({"id":id})).await?;
     require(
         chat["pinned"] == true
@@ -356,7 +410,7 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         "Archived chat remained visible",
     )?;
     ask(app, "chat.delete", json!({"id":id})).await?;
-    checks["chat_media"] = json!({"crud":true,"sha256":digest});
+    checks["chat_media"] = json!({"crud":true,"sha256":digest,"attachment_bytes":bytes.len()});
 
     let manifest = signed_manifest()?;
     let keys = json!([manifest["public_key_b64"]]);
@@ -484,7 +538,10 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         "Ten IDEs did not link",
     )?;
     ask(app, "ide.detect", json!({})).await?;
-    ask(app, "account.tier", json!({"tier":"pro"})).await?;
+    require(
+        ask(app, "account.tier", json!({"tier":"pro"})).await? == capabilities,
+        "A legacy account request changed Ultra capabilities",
+    )?;
     ask(app, "account.startup", json!({"enabled":true})).await?;
     require(
         ask(app, "mcp.list", json!({})).await?["tools"]
