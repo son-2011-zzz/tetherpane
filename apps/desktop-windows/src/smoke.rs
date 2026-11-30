@@ -19,6 +19,17 @@ use crate::{
 };
 
 pub fn run(options: Options) -> AppResult<()> {
+    // The debug IPC futures used by the full smoke run exceed the default
+    // Windows executable stack. Give the local harness its own stack.
+    std::thread::Builder::new()
+        .name("tetherpane-smoke".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run_checks(options))?
+        .join()
+        .map_err(|_| "Smoke test thread panicked")?
+}
+
+fn run_checks(options: Options) -> AppResult<()> {
     let mut report = json!({"ok":false,"checks":{},"mcp_tools_count":0,"orphaned_processes":null});
     let result = (|| -> AppResult<()> {
         let temp = tempfile::tempdir()?;
@@ -401,8 +412,23 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         ask(app, "workflow.rollback", json!({"id":id})).await?["status"] == "idle",
         "Workflow rollback failed",
     )?;
-    ask(app, "workflow.list", json!({})).await?;
-    checks["workflows"] = json!({"approval":true,"rollback":true});
+    let renamed = ask(
+        app,
+        "workflow.rename",
+        json!({"id": id, "name": "  Review updated  "}),
+    )
+    .await?;
+    require(
+        renamed["name"] == "Review updated"
+            && ask(app, "workflow.list", json!({})).await?[0] == renamed,
+        "Workflow rename did not persist",
+    )?;
+    require(
+        ask(app, "workflow.delete", json!({"id": id})).await?["deleted"] == true
+            && ask(app, "workflow.list", json!({})).await? == json!([]),
+        "Workflow delete did not persist",
+    )?;
+    checks["workflows"] = json!({"approval":true,"rollback":true,"rename":true,"delete":true});
 
     ask(
         app,
@@ -414,11 +440,48 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         ask(app, "brain.reply", json!({"prompt":"Hello"})).await?["source"] == "local",
         "Local brain did not respond",
     )?;
+    let overview = ask(app, "dashboard.overview", json!({})).await?;
+    let code = overview["pc_code_9digit"].as_str().unwrap_or_default();
+    require(
+        regex::Regex::new(r"^[0-9]{3}-[0-9]{3}-[0-9]{3}$")?.is_match(code)
+            && overview["prefs"]["ui_theme"] == "dark",
+        "Dashboard PC code or preferences were incorrect",
+    )?;
+    require(
+        ask(
+            app,
+            "prefs.set",
+            json!({"ui_theme":"light", "auto_speak":false}),
+        )
+        .await?["ui_theme"]
+            == "light"
+            && ask(app, "prefs.get", json!({})).await?["auto_speak"] == false,
+        "Preferences did not persist",
+    )?;
+    require(
+        ask(app, "ide.scan", json!({})).await?["ides"]
+            .as_array()
+            .is_some_and(|items| {
+                items.len() == 10 && items.iter().all(|ide| ide["running"] == false)
+            }),
+        "IDE scan did not return ten deterministic targets",
+    )?;
+    let hardware = ask(app, "system.hardware", json!({})).await?;
+    let ocr = ask(app, "desktop.ocr", json!({})).await?;
+    require(
+        hardware == overview["hardware"]
+            && hardware["gpu_name"] == "CPU only"
+            && ocr["mock"] == true
+            && ocr["lines_count"] == 1,
+        "Hardware or OCR fixtures were incorrect",
+    )?;
     require(
         ask(app, "ide.link", json!({})).await?["targets"]
             .as_array()
-            .is_some_and(|items| items.len() == 7 && items.iter().all(|ide| ide["linked"] == true)),
-        "Seven IDEs did not link",
+            .is_some_and(|items| {
+                items.len() == 10 && items.iter().all(|ide| ide["linked"] == true)
+            }),
+        "Ten IDEs did not link",
     )?;
     ask(app, "ide.detect", json!({})).await?;
     ask(app, "account.tier", json!({"tier":"pro"})).await?;
@@ -435,7 +498,8 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         ask(app, "share.devices", json!({})).await?["devices"] == json!([]),
         "Clear Local Data left paired devices",
     )?;
-    checks["account_and_automation"] = json!({"ide_targets":7,"mcp_calls":13,"cleared":true});
+    checks["account_and_automation"] = json!({"ide_targets":10,"mcp_calls":13,"cleared":true,
+        "dashboard":true,"preferences":true,"hardware":true,"ocr":true});
     Ok(())
 }
 

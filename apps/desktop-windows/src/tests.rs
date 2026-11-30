@@ -39,16 +39,343 @@ fn embedded_assets_and_exact_origin() -> AppResult<()> {
     ] {
         assert_eq!(ipc::asset(&url.parse()?).0, 404);
     }
-    for title in [
-        "Home",
-        "Remote Control",
-        "This PC &amp; Displays",
-        "Voice &amp; Chat",
-        "AI Tools &amp; Automation",
-        "Account &amp; Settings",
-    ] {
-        assert!(ipc::HTML.contains(title));
+    for marker in ["Tether", "app.css", "app.js"] {
+        assert!(ipc::HTML.contains(marker));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn preferences_and_feedback_persist_and_reset() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    std::fs::write(temp.path().join("state.json"), "{}")?;
+    let app = App::new(temp.path().to_owned(), true, true)?;
+    let defaults = app.dispatch("prefs.get", &Value::Null).await?;
+    assert_eq!(
+        defaults,
+        json!({
+            "ui_theme":"dark", "ui_lang":"en", "talk_mode":"assistant", "brain_mode":"agent",
+            "compute_mode":"auto", "vision_model":"auto", "active_ide":"antigravity",
+            "auto_speak":true, "narrate_ide_tasks":true, "passive_hotword":true,
+            "play_on_pc":true, "auto_dubbing":false
+        })
+    );
+    for (brain, vision) in [
+        ("agent", "auto"),
+        ("byok", "auto_task"),
+        ("agent_direct", "qwen3_vl_2b"),
+        ("custom_key", "gui_owl_4b"),
+    ] {
+        let patched = app
+            .dispatch(
+                "prefs.set",
+                &json!({"brain_mode":brain,"vision_model":vision}),
+            )
+            .await?;
+        assert_eq!(patched["brain_mode"], brain);
+        assert_eq!(patched["vision_model"], vision);
+    }
+    let updated = app
+        .dispatch(
+            "prefs.set",
+            &json!({"ui_lang":"vi", "ui_theme":"light",
+        "active_ide":"goose_cli", "auto_speak":false}),
+        )
+        .await?;
+    assert_eq!(updated["ui_lang"], "vi");
+    assert_eq!(updated["auto_speak"], false);
+    assert_eq!(updated["play_on_pc"], true);
+    for bad in [
+        json!({"ui_theme":"dark","ui_lang":"invalid"}),
+        json!({"brain_mode":"unsupported"}),
+        json!({"vision_model":"unsupported"}),
+        json!({"auto_speak":"true"}),
+        json!({"active_ide":"unknown"}),
+        json!({"unknown":true}),
+        json!([]),
+    ] {
+        assert!(app.dispatch("prefs.set", &bad).await.is_err());
+    }
+    for bad in [
+        json!({"message":" "}),
+        json!({"message":"x".repeat(4001)}),
+        json!({}),
+    ] {
+        assert!(app.dispatch("prefs.feedback", &bad).await.is_err());
+    }
+    for index in 0..101 {
+        let response = app
+            .dispatch(
+                "prefs.feedback",
+                &json!({"message":format!("Feedback {index}")}),
+            )
+            .await?;
+        assert_eq!(response["saved"], true);
+    }
+    let reopened = Assistant::open(temp.path().to_owned(), true)?;
+    assert_eq!(reopened.dispatch("prefs.get", &Value::Null).await?, updated);
+    let persisted: Value = serde_json::from_slice(&std::fs::read(temp.path().join("state.json"))?)?;
+    let entries = persisted["feedback"].as_array().unwrap();
+    assert_eq!(entries.len(), 100);
+    assert_eq!(entries.first().unwrap()["message"], "Feedback 1");
+    assert_eq!(entries.last().unwrap()["message"], "Feedback 100");
+    app.dispatch("account.clear", &Value::Null).await?;
+    assert_eq!(
+        reopened.dispatch("prefs.get", &Value::Null).await?,
+        defaults
+    );
+    let persisted: Value = serde_json::from_slice(&std::fs::read(temp.path().join("state.json"))?)?;
+    assert_eq!(persisted["feedback"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ide_scan_link_and_sessions_use_local_fixtures() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let app = App::new(temp.path().to_owned(), true, true)?;
+    let scan = app.dispatch("ide.scan", &Value::Null).await?;
+    let ides = scan["ides"].as_array().unwrap();
+    let ids: Vec<_> = ides.iter().map(|ide| ide["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "antigravity",
+            "agy_cli",
+            "claude_code",
+            "codex",
+            "cursor",
+            "windsurf",
+            "gemini_cli",
+            "opencode",
+            "goose_cli",
+            "auggie_cli"
+        ]
+    );
+    assert!(ides
+        .iter()
+        .all(|ide| ide["status_badge"] == "Not installed" && ide["running"] == false));
+    let config = temp.path().join("ide-config/.config/goose/config.yaml");
+    std::fs::create_dir_all(config.parent().unwrap())?;
+    std::fs::write(&config, "extensions:\n  existing:\n    enabled: true\n")?;
+    for _ in 0..2 {
+        let result = app.dispatch("ide.link", &json!({})).await?;
+        assert!(result["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|ide| ide["linked"] == true));
+    }
+    let yaml: serde_yaml::Value = serde_yaml::from_slice(&std::fs::read(config)?)?;
+    assert_eq!(
+        yaml["extensions"]["existing"]["enabled"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        yaml["extensions"]["tetherpane"]["args"][0].as_str(),
+        Some("--mcp")
+    );
+    let scan = app.dispatch("ide.detect", &Value::Null).await?;
+    assert!(scan["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|ide| ide["status_badge"] == "Connected"));
+    let external = temp
+        .path()
+        .join("ide-config/.gemini/antigravity-cli/brain/session-a");
+    std::fs::create_dir_all(&external)?;
+    std::fs::write(external.join("secret.json"), "must never be returned")?;
+    let chat = app
+        .dispatch("chat.create", &json!({"title":"Local conversation"}))
+        .await?;
+    let sessions = app.dispatch("ide.sessions", &Value::Null).await?;
+    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(sessions["sessions"][0]["source"], "local");
+    assert_eq!(sessions["sessions"][0]["id"], chat["id"]);
+    let external = automation::ide_sessions(&temp.path().join("ide-config"), &Value::Null, false)?;
+    assert_eq!(external["sessions"][0]["id"], "session-a");
+    assert!(!external.to_string().contains("secret"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dashboard_hardware_ocr_and_voice_fixtures() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let app = App::new(temp.path().to_owned(), true, true)?;
+    let overview = app.dispatch("dashboard.overview", &Value::Null).await?;
+    let code = overview["pc_code_9digit"].as_str().unwrap();
+    assert!(regex::Regex::new(r"^[0-9]{3}-[0-9]{3}-[0-9]{3}$")?.is_match(code));
+    let reopened = App::new(temp.path().to_owned(), true, true)?;
+    assert_eq!(
+        reopened
+            .dispatch("dashboard.overview", &Value::Null)
+            .await?["pc_code_9digit"],
+        code
+    );
+    assert_eq!(
+        overview["pc_id"],
+        app.dispatch("home", &Value::Null).await?["pc_id"]
+    );
+    assert_eq!(overview["ides"].as_array().unwrap().len(), 10);
+    assert_eq!(overview["prefs"]["ui_theme"], "dark");
+    for address in overview["lan_addresses"].as_array().unwrap() {
+        assert!(!address
+            .as_str()
+            .unwrap()
+            .parse::<std::net::IpAddr>()?
+            .is_loopback());
+    }
+    let hardware = app.dispatch("system.hardware", &Value::Null).await?;
+    assert_eq!(overview["hardware"], hardware);
+    assert_eq!(hardware["gpu_name"], "CPU only");
+    assert_eq!(hardware["ram_total_gb"], 8.0);
+    assert_eq!(hardware["vram_mb"].as_u64(), Some(0));
+    assert_eq!(hardware["ram_mb"].as_u64(), Some(8192));
+    assert_eq!(hardware["free_disk_gb"].as_f64(), Some(20.0));
+    assert_eq!(hardware["ocr_languages"], json!(["en-US"]));
+    assert!(hardware["models"]["qwen3_vl_2b"].is_object());
+    assert!(hardware["models"]["gui_owl_4b"].is_object());
+    let ocr = app.dispatch("desktop.ocr", &Value::Null).await?;
+    assert_eq!(
+        ocr,
+        json!({"text":"TetherPane sample OCR text","lines_count":1,"lang":"en-US","mock":true})
+    );
+    let voices = app.dispatch("voice.system_voices", &Value::Null).await?;
+    assert_eq!(voices["system_voices"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        voices["voices"].as_array(),
+        voices["system_voices"].as_array()
+    );
+    assert_eq!(voices["mic_devices"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_keeps_visual_metadata_and_skips_visual_loop_edges() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let assistant = Assistant::open(temp.path().to_owned(), true)?;
+    let graph = json!({"name":"Review & QA", "viewport":{"zoom":0.8}, "status":"forged",
+        "nodes":[
+            {"id":"draft", "kind":"text", "config":{"text":"Draft"}, "position":{"x":12,"y":36}},
+            {"id":"review", "kind":"gate", "icon":"shield"},
+            {"id":"reject", "kind":"output", "label":"Reject (Loop)"}
+        ],
+        "edges":[
+            {"source":"draft", "target":"review"},
+            {"source":"review", "target":"reject"},
+            {"source":"reject", "target":"draft", "loop_edge":true, "label":"Revise"}
+        ]
+    });
+    let created = assistant.dispatch("workflow.create", &graph).await?;
+    assert_eq!(created["status"], "idle");
+    let reopened = Assistant::open(temp.path().to_owned(), true)?;
+    let persisted = reopened.dispatch("workflow.list", &Value::Null).await?;
+    assert_eq!(persisted[0]["viewport"], graph["viewport"]);
+    assert_eq!(
+        persisted[0]["nodes"][0]["position"],
+        graph["nodes"][0]["position"]
+    );
+    assert_eq!(persisted[0]["edges"][2], graph["edges"][2]);
+    let args = json!({"id":created["id"],"node_id":"review"});
+    assert_eq!(
+        reopened.dispatch("workflow.run", &args).await?["status"],
+        "paused_gate"
+    );
+    assert_eq!(
+        reopened.dispatch("workflow.approve_gate", &args).await?["node_outputs"]["reject"],
+        "Draft"
+    );
+    let mut cycle = graph;
+    cycle["edges"][2]["loop_edge"] = json!(false);
+    assert!(reopened.dispatch("workflow.create", &cycle).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_frontend_graph_can_run_rename_and_delete() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let app = App::new(temp.path().to_owned(), true, true)?;
+    let kinds = [
+        "text",
+        "coordinator",
+        "agent",
+        "tool",
+        "redact",
+        "build",
+        "gate",
+        "output",
+        "image",
+        "api",
+    ];
+    let mut nodes: Vec<_> = kinds
+        .iter()
+        .map(|kind| json!({"id":kind,"kind":kind}))
+        .collect();
+    nodes[0]["config"] = json!({"text":"password=secret"});
+    let mut edges: Vec<_> = kinds
+        .windows(2)
+        .map(|pair| json!({"source":pair[0],"target":pair[1]}))
+        .collect();
+    let visual = edges.len();
+    edges.push(json!({"source":"gate","target":"agent","visualOnly":true}));
+    let branch = edges.len();
+    edges.push(json!({"source":"api","target":"text","branch":"reject"}));
+    let graph = json!({"name":"Review & QA","nodes":nodes,"edges":edges});
+    for (edge, key, value) in [
+        (visual, "visualOnly", json!(false)),
+        (branch, "branch", json!("approve")),
+    ] {
+        let mut cycle = graph.clone();
+        cycle["edges"][edge][key] = value;
+        let error = app.dispatch("workflow.create", &cycle).await.unwrap_err();
+        assert_eq!(error.to_string(), "Workflow graph has a cycle");
+    }
+
+    let created = app.dispatch("workflow.create", &graph).await?;
+    assert_eq!(created["edges"], graph["edges"]);
+    let id = &created["id"];
+    let args = json!({"id":id,"node_id":"gate"});
+    assert_eq!(
+        app.dispatch("workflow.run", &args).await?["status"],
+        "paused_gate"
+    );
+    let completed = app.dispatch("workflow.approve_gate", &args).await?;
+    assert_eq!(completed["executed_nodes"], json!(kinds));
+    assert_eq!(completed["node_outputs"]["tool"], "password=secret");
+    assert_eq!(completed["node_outputs"]["api"], "[redacted]");
+
+    for name in [" ".to_owned(), "é".repeat(257)] {
+        assert!(app
+            .dispatch("workflow.rename", &json!({"id":id,"name":name}))
+            .await
+            .is_err());
+    }
+    assert!(app
+        .dispatch("workflow.rename", &json!({"id":"absent","name":"Valid"}))
+        .await
+        .is_err());
+    let renamed = app
+        .dispatch("workflow.rename", &json!({"id":id,"name":"  Review 2  "}))
+        .await?;
+    assert_eq!(renamed["name"], "Review 2");
+    assert_eq!(renamed["node_outputs"], completed["node_outputs"]);
+    let reopened = App::new(temp.path().to_owned(), true, true)?;
+    assert_eq!(
+        reopened.dispatch("workflow.list", &Value::Null).await?,
+        json!([renamed])
+    );
+    assert_eq!(
+        reopened.dispatch("workflow.delete", &args).await?,
+        json!({"deleted":true})
+    );
+    assert_eq!(
+        app.dispatch("workflow.delete", &args).await?,
+        json!({"deleted":false})
+    );
+    assert_eq!(
+        app.dispatch("workflow.list", &Value::Null).await?,
+        json!([])
+    );
     Ok(())
 }
 
@@ -118,6 +445,9 @@ contents
     assert_eq!(first["transcript_card"]["redacted"], true);
     let second = voice::speak(&json!({"text":spoken,"voice_id":"ja_noah"}), true, None)?;
     assert_eq!(first["wav_b64"], second["wav_b64"]);
+    let unknown =
+        voice::speak(&json!({"text":"Hello","voice_id":"fixture-en"}), true, None).unwrap_err();
+    assert_eq!(unknown.to_string(), "Unknown voice");
     Ok(())
 }
 

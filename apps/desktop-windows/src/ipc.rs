@@ -3,6 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use axum::http::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -188,26 +189,64 @@ impl App {
         (request.id, reply)
     }
 
+    async fn home(&self) -> AppResult<Value> {
+        let sharing = self.sharing.lock().await;
+        let status = sharing
+            .local
+            .api(Method::GET, "/local/v1/status", &Value::Null)
+            .await?;
+        let recent = self.assistant.dispatch("chat.list", &Value::Null).await?;
+        Ok(json!({
+            "sharing": sharing.running.is_some(), "sharing_error": sharing.error,
+            "pc_name": status["host_name"], "pc_id": status["host_id"], "privacy": status["privacy_active"],
+            "displays": status["displays_count"], "paired_devices": status["paired_devices_count"],
+            "sessions": status["active_sessions"],
+            "assistant": self.assistant.status()?,
+            "recent": recent.as_array().into_iter().flatten().take(4).map(|chat| json!({
+                "id": chat["id"], "title": chat["title"], "pinned": chat["pinned"],
+            })).collect::<Vec<_>>()
+        }))
+    }
+
+    fn lan_addresses(&self) -> AppResult<Vec<String>> {
+        if self.smoke {
+            return Ok(vec!["192.0.2.1".into()]);
+        }
+        let addresses = if_addrs::get_if_addrs()?
+            .into_iter()
+            .filter_map(|interface| {
+                let ip = interface.ip();
+                (!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()).then_some(ip)
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        Ok(addresses.into_iter().map(|ip| ip.to_string()).collect())
+    }
+
     pub async fn dispatch(&self, method: &str, p: &Value) -> AppResult<Value> {
         match method {
-            "home" => {
-                let sharing = self.sharing.lock().await;
-                let status = sharing
-                    .local
-                    .api(Method::GET, "/local/v1/status", &Value::Null)
+            "home" => self.home().await,
+            "dashboard.overview" => {
+                let mut dashboard = self.home().await?;
+                let host_id = text(&dashboard, "pc_id")?;
+                let digest = Sha256::digest(host_id);
+                let code = u32::from_be_bytes(digest[..4].try_into()?) % 1_000_000_000;
+                dashboard["pc_code_9digit"] = json!(format!(
+                    "{:03}-{:03}-{:03}",
+                    code / 1_000_000,
+                    code / 1_000 % 1_000,
+                    code % 1_000
+                ));
+                dashboard["lan_addresses"] = json!(self.lan_addresses()?);
+                dashboard["prefs"] = self.assistant.dispatch("prefs.get", &Value::Null).await?;
+                dashboard["ides"] =
+                    self.assistant.dispatch("ide.scan", &Value::Null).await?["ides"].take();
+                dashboard["hardware"] = self
+                    .assistant
+                    .dispatch("system.hardware", &Value::Null)
                     .await?;
-                let recent = self.assistant.dispatch("chat.list", &Value::Null).await?;
-                Ok(json!({
-                    "sharing": sharing.running.is_some(), "sharing_error": sharing.error,
-                    "pc_name": status["host_name"], "pc_id": status["host_id"], "privacy": status["privacy_active"],
-                    "displays": status["displays_count"], "paired_devices": status["paired_devices_count"],
-                    "sessions": status["active_sessions"],
-                    "assistant": self.assistant.status()?,
-                    "recent": recent.as_array().into_iter().flatten().take(4).map(|chat| json!({
-                        "id": chat["id"], "title": chat["title"], "pinned": chat["pinned"],
-                    })).collect::<Vec<_>>()
-                }))
+                Ok(dashboard)
             }
+
             "share.set" => {
                 self.set_sharing(
                     p["enabled"].as_bool().ok_or("Expected sharing state")?,

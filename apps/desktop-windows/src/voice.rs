@@ -206,6 +206,144 @@ pub fn transcribe(params: &Value) -> AppResult<Value> {
     )
 }
 
+pub async fn transcribe_live(
+    client: &reqwest::Client,
+    brain: &crate::automation::BrainConfig,
+    api_key: Option<&str>,
+    p: &Value,
+    headless: bool,
+) -> AppResult<Value> {
+    if headless {
+        return transcribe(p);
+    }
+    let lang = p["lang"].as_str().unwrap_or("en");
+    if !LANGUAGES.iter().any(|item| item.0 == lang) {
+        return Err("Unsupported language".into());
+    }
+    let bytes = wav_input(p)?;
+    let pcm = Pcm::parse(&bytes)?;
+    let rms = pcm.rms();
+    let duration = pcm.duration_ms();
+    let mut result = json!({"text": "", "lang": lang, "duration_ms": duration,
+        "sample_rate": pcm.rate, "channels": pcm.channels, "rms_energy": rms,
+        "engine": "rust_offline_pcm"});
+    if rms < 0.001 {
+        return Ok(result);
+    }
+    let provider = brain.provider.as_str();
+    let env_key = if brain.source == "byok" && api_key.is_none() {
+        let variable = match provider {
+            "openai" => Some("OPENAI_API_KEY"),
+            "gemini" => Some("GEMINI_API_KEY"),
+            _ => None,
+        };
+        variable
+            .and_then(|name| std::env::var(name).ok())
+            .map(Zeroizing::new)
+    } else {
+        None
+    };
+    let cloud = api_key
+        .or(env_key.as_deref().map(String::as_str))
+        .filter(|key| brain.source == "byok" && !key.trim().is_empty());
+    let hint = p["hint_text"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let (caption, engine) = if let Some(key) =
+        cloud.filter(|_| matches!(provider, "openai" | "gemini"))
+    {
+        brain.validate()?;
+        (
+            cloud_transcribe(client, brain, key, lang, &bytes).await?,
+            "cloud_byok_stt",
+        )
+    } else if let Some(hint) = hint {
+        (
+            hint.chars().take(16_000).collect(),
+            "webspeech_with_pcm_metrics",
+        )
+    } else {
+        #[cfg(windows)]
+        let native = {
+            let lang = lang.to_owned();
+            match tokio::task::spawn_blocking(move || native::transcribe(&lang, &bytes)).await? {
+                Ok(text) => Some(text),
+                Err(error) => {
+                    tracing::debug!(%error, "Windows dictation unavailable");
+                    None
+                }
+            }
+        };
+        #[cfg(not(windows))]
+        let native: Option<String> = None;
+        match native.filter(|value| !value.trim().is_empty()) {
+            Some(text) => (text, "windows_sapi"),
+            None => (format!("Speech captured ({duration}ms) — configure an OpenAI or Gemini key for cloud transcription"), "rust_offline_pcm"),
+        }
+    };
+    result["text"] = json!(redact_credentials_for_speech(caption.trim()));
+    result["engine"] = json!(engine);
+    Ok(result)
+}
+
+async fn cloud_transcribe(
+    client: &reqwest::Client,
+    brain: &crate::automation::BrainConfig,
+    key: &str,
+    lang: &str,
+    wav: &[u8],
+) -> AppResult<String> {
+    let request = if brain.provider == "openai" {
+        if wav.len() > 25_000_000 {
+            return Err("OpenAI transcription audio must be at most 25 MB".into());
+        }
+        let file = reqwest::multipart::Part::bytes(wav.to_vec())
+            .file_name("speech.wav")
+            .mime_str("audio/wav")?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", file)
+            .text("model", "whisper-1")
+            .text("language", lang.to_owned());
+        client
+            .post("https://api.openai.com/v1/audio/transcriptions")
+            .bearer_auth(key)
+            .multipart(form)
+    } else {
+        // Gemini's inline request limit includes base64 expansion and the prompt.
+        if wav.len() > 14_999_000 {
+            return Err("Gemini inline transcription requires a smaller WAV file".into());
+        }
+        let model = if brain.model.is_empty() {
+            "gemini-2.5-flash"
+        } else {
+            &brain.model
+        };
+        client
+            .post(format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            ))
+            .header("x-goog-api-key", key)
+            .json(&json!({"contents": [{"parts": [
+                {"text": "Transcribe the speech verbatim. Return only the spoken text."},
+                {"inlineData": {"mimeType": "audio/wav", "data": STANDARD.encode(wav)}}
+            ]}]}))
+    };
+    let data: Value = request.send().await?.error_for_status()?.json().await?;
+    if brain.provider == "openai" {
+        Ok(text(&data, "text")?.to_owned())
+    } else {
+        let parts = data["candidates"][0]["content"]["parts"]
+            .as_array()
+            .ok_or("Gemini returned no transcription")?;
+        Ok(parts
+            .iter()
+            .filter(|part| part["thought"] != true)
+            .filter_map(|part| part["text"].as_str())
+            .collect())
+    }
+}
+
 pub fn pcm_wav(samples: &[i16], rate: u32) -> Vec<u8> {
     let length = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + length as usize);
@@ -231,25 +369,81 @@ pub fn speak(params: &Value, headless: bool, personal: Option<&Value>) -> AppRes
         return Err("Speech text exceeds 2,000 characters".into());
     }
     let id = params["voice_id"].as_str().unwrap_or("en_aria");
-    let (pitch, rate) = if let Some(slot) = personal {
+    let (lang, gender, pitch, rate, system_id) = if let Some(slot) = personal {
         let embedding = &slot["embedding"];
         (
+            slot["lang"].as_str().unwrap_or("en"),
+            "",
             110. + embedding[17].as_f64().unwrap_or(0.15).clamp(0., 1.) * 220.,
             0.9 + embedding[16].as_f64().unwrap_or(0.1).clamp(0., 1.) * 0.25,
+            None,
         )
     } else {
-        let (lang, slug) = id.split_once('_').ok_or("Unknown voice")?;
-        let offset = LANGUAGES
-            .iter()
-            .position(|item| item.0 == lang)
-            .ok_or("Unknown voice language")?;
-        let (_, _, _, pitch, rate) = VOICES
-            .iter()
-            .find(|item| item.0 == slug)
-            .ok_or("Unknown voice")?;
-        (pitch + (offset as f64 - 3.) * 3., *rate)
+        let catalog_voice = id.split_once('_').and_then(|(lang, slug)| {
+            let offset = LANGUAGES.iter().position(|item| item.0 == lang)?;
+            let (_, gender, _, pitch, rate) = VOICES.iter().find(|item| item.0 == slug)?;
+            Some((
+                lang,
+                *gender,
+                pitch + (offset as f64 - 3.) * 3.,
+                *rate,
+                None,
+            ))
+        });
+        match catalog_voice {
+            Some(voice) => voice,
+            None if headless => return Err("Unknown voice".into()),
+            None => (
+                params["lang"].as_str().unwrap_or("en"),
+                "",
+                200.,
+                1.,
+                Some(id),
+            ),
+        }
     };
     let spoken = redact_credentials_for_speech(input);
+    #[cfg(windows)]
+    let native = if headless {
+        None
+    } else {
+        match native::synthesize(&spoken, lang, gender, pitch, rate, system_id) {
+            Ok(speech) => Some(speech),
+            Err(error) => {
+                tracing::debug!(%error, "Windows speech synthesis unavailable");
+                None
+            }
+        }
+    };
+    #[cfg(not(windows))]
+    let native: Option<(Vec<u8>, String, bool)> = {
+        let _ = (lang, gender, system_id);
+        None
+    };
+    let (wav, voice_name, matched, engine) = match native {
+        Some((wav, name, matched)) => (wav, name, matched, "windows_winrt_speech"),
+        None => (
+            offline_speech(&spoken, pitch, rate, headless),
+            id.to_owned(),
+            false,
+            "rust_offline_pcm",
+        ),
+    };
+    let audio = (!headless && params["play"] != false && params["muted"] != true)
+        .then(|| playback::start(wav.clone()))
+        .transpose()?
+        .unwrap_or(false);
+    let card = json!({"spoken_text": spoken, "display_text": spoken, "redacted": spoken != input, "voice_id": id});
+    let mut result = json!({"transcript_card": card, "wav_b64": STANDARD.encode(wav),
+        "played": audio, "engine": engine});
+    if !headless {
+        result["native_lang_matched"] = json!(matched);
+        result["voice_name"] = json!(voice_name);
+    }
+    Ok(result)
+}
+
+fn offline_speech(spoken: &str, pitch: f64, rate: f64, headless: bool) -> Vec<u8> {
     let sample_rate = 16_000;
     let unit = (sample_rate as f64 * 0.04 / rate) as usize;
     let samples = spoken
@@ -263,24 +457,305 @@ pub fn speak(params: &Value, headless: bool, personal: Option<&Value>) -> AppRes
                 let envelope = (std::f64::consts::PI * i as f64 / unit as f64).sin();
                 let angle =
                     std::f64::consts::TAU * (pitch + f64::from(character as u32 % 30) * 5.) * time;
-                ((angle.sin() + 0.22 * (angle * 2.).sin()) * 8000. * envelope) as i16
+                let mut signal = angle.sin() + 0.22 * (angle * 2.).sin();
+                if !headless {
+                    signal += 0.08 * (angle * 3.).sin() + 0.035 * (angle * 4.).sin();
+                }
+                (signal * 8000. * envelope) as i16
             })
         })
         .collect::<Vec<_>>();
-    let wav = pcm_wav(&samples, sample_rate);
-    let audio = (!headless && params["play"] != false && params["muted"] != true)
-        .then(|| playback::start(wav.clone()))
-        .transpose()?
-        .unwrap_or(false);
-    let card = json!({"spoken_text": spoken, "display_text": spoken, "redacted": spoken != input, "voice_id": id});
+    pcm_wav(&samples, sample_rate)
+}
+
+pub fn system_voices(headless: bool) -> AppResult<Value> {
+    let (voices, microphones) = if headless {
+        (
+            json!([
+                {"id": "fixture-en", "name": "English fixture", "lang": "en-US", "gender": "female"},
+                {"id": "fixture-vi", "name": "Vietnamese fixture", "lang": "vi-VN", "gender": "male"}
+            ]),
+            0,
+        )
+    } else {
+        #[cfg(windows)]
+        {
+            (Value::Array(native::voices()?), mic_devices())
+        }
+        #[cfg(not(windows))]
+        {
+            return Err("Native speech synthesis requires Windows".into());
+        }
+    };
     Ok(
-        json!({"transcript_card": card, "wav_b64": STANDARD.encode(wav),
-        "played": audio, "engine": "rust_offline_pcm"}),
+        json!({"system_voices": voices, "voices": voices, "catalog": catalog(),
+        "mic_devices": microphones}),
     )
+}
+
+#[cfg(windows)]
+pub(crate) fn mic_devices() -> u32 {
+    unsafe { windows_sys::Win32::Media::Audio::waveInGetNumDevs() }
 }
 
 pub fn stop() -> AppResult<Value> {
     Ok(json!({"stopped": playback::stop()?}))
+}
+
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use windows::{
+        core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR},
+        Media::SpeechSynthesis::{SpeechSynthesizer, VoiceGender, VoiceInformation},
+        Storage::Streams::DataReader,
+        Win32::{
+            Media::{Audio::WAVEFORMATEX, Speech::*},
+            System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER},
+            UI::Shell::SHCreateMemStream,
+        },
+    };
+
+    fn gender(voice: &VoiceInformation) -> windows::core::Result<&'static str> {
+        Ok(if voice.Gender()? == VoiceGender::Female {
+            "female"
+        } else {
+            "male"
+        })
+    }
+
+    pub fn voices() -> AppResult<Vec<Value>> {
+        crate::winrt(|| {
+            let voices = SpeechSynthesizer::AllVoices()?;
+            voices
+                .into_iter()
+                .map(|voice| {
+                    Ok(json!({
+                        "id": voice.Id()?.to_string(), "name": voice.DisplayName()?.to_string(),
+                        "lang": voice.Language()?.to_string(), "gender": gender(&voice)?
+                    }))
+                })
+                .collect()
+        })
+    }
+
+    pub fn synthesize(
+        spoken: &str,
+        lang: &str,
+        preferred: &str,
+        pitch: f64,
+        rate: f64,
+        system_id: Option<&str>,
+    ) -> AppResult<(Vec<u8>, String, bool)> {
+        crate::winrt(|| {
+            let speaker = SpeechSynthesizer::new()?;
+            let voices: Vec<_> = SpeechSynthesizer::AllVoices()
+                .into_iter()
+                .flatten()
+                .collect();
+            let primary = lang.split('-').next().unwrap_or(lang);
+            let matches_language = |locale: &str| {
+                locale
+                    .split('-')
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case(primary))
+            };
+            let selected = system_id
+                .and_then(|id| {
+                    voices
+                        .iter()
+                        .find(|voice| voice.Id().is_ok_and(|value| value.to_string() == id))
+                        .or_else(|| {
+                            voices.iter().find(|voice| {
+                                voice
+                                    .DisplayName()
+                                    .is_ok_and(|value| value.to_string() == id)
+                            })
+                        })
+                })
+                .or_else(|| {
+                    let mut matching = voices.iter().filter(|voice| {
+                        voice
+                            .Language()
+                            .is_ok_and(|locale| matches_language(&locale.to_string()))
+                    });
+                    let first = matching.next()?;
+                    if preferred.is_empty() || gender(first).ok() == Some(preferred) {
+                        Some(first)
+                    } else {
+                        matching
+                            .find(|voice| gender(voice).ok() == Some(preferred))
+                            .or(Some(first))
+                    }
+                });
+            let voice = match selected {
+                Some(voice) => voice.clone(),
+                None => SpeechSynthesizer::DefaultVoice()?,
+            };
+            speaker.SetVoice(&voice)?;
+            let name = voice.DisplayName()?.to_string();
+            let locale = voice.Language()?.to_string();
+            let matched = matches_language(&locale);
+            let escaped = spoken
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let rate = (rate - 1.) * 100.;
+            let pitch = (pitch / 180. - 1.) * 45.;
+            let ssml = format!(
+                "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{locale}'><prosody rate='{rate:+.0}%' pitch='{pitch:+.0}%'>{escaped}</prosody></speak>"
+            );
+            let stream = speaker
+                .SynthesizeSsmlToStreamAsync(&HSTRING::from(ssml))
+                .and_then(|operation| operation.get())
+                .or_else(|_| {
+                    speaker
+                        .SynthesizeTextToStreamAsync(&HSTRING::from(spoken))?
+                        .get()
+                })?;
+            let size = u32::try_from(stream.Size()?)?;
+            if !(44..=32 * 1024 * 1024).contains(&size) {
+                return Err("Windows synthesized an unsupported WAV size".into());
+            }
+            let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
+            if reader.LoadAsync(size)?.get()? != size {
+                return Err("Windows returned incomplete speech audio".into());
+            }
+            let mut bytes = vec![0; size as usize];
+            reader.ReadBytes(&mut bytes)?;
+            Ok((bytes, name, matched))
+        })
+    }
+
+    pub fn transcribe(lang: &str, wav: &[u8]) -> AppResult<String> {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+        const SPDFID_WAVE_FORMAT_EX: GUID = GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
+
+        let language = match lang {
+            "en" => 0x409,
+            "vi" => 0x42a,
+            "fr" => 0x40c,
+            "de" => 0x407,
+            "ja" => 0x411,
+            "ko" => 0x412,
+            "zh" => 0x804,
+            _ => return Err("Unsupported dictation language".into()),
+        };
+        let pcm = Pcm::parse(wav)?;
+        crate::winrt(|| unsafe {
+            let token = recognizer_token(language)?;
+            let recognizer: ISpRecognizer =
+                CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
+            recognizer.SetRecognizer(&token)?;
+            recognizer.SetRecoState(SPRST_INACTIVE)?;
+            let input =
+                SHCreateMemStream(Some(pcm.data)).ok_or("Could not open PCM memory stream")?;
+            let block = pcm.width * pcm.channels;
+            let format = WAVEFORMATEX {
+                wFormatTag: 1,
+                nChannels: pcm.channels,
+                nSamplesPerSec: pcm.rate,
+                nAvgBytesPerSec: pcm.rate * u32::from(block),
+                nBlockAlign: block,
+                wBitsPerSample: pcm.width * 8,
+                cbSize: 0,
+            };
+            let stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_INPROC_SERVER)?;
+            stream.SetBaseStream(&input, &SPDFID_WAVE_FORMAT_EX, &format)?;
+            recognizer.SetInput(&stream, true)?;
+            let context = recognizer.CreateRecoContext()?;
+            context.SetNotifyWin32Event()?;
+            let interest = (1u64 << SPEI_RECOGNITION.0)
+                | (1u64 << SPEI_END_SR_STREAM.0)
+                | (1u64 << SPEI_RESERVED1.0)
+                | (1u64 << SPEI_RESERVED2.0);
+            context.SetInterest(interest, interest)?;
+            let grammar = context.CreateGrammar(1)?;
+            grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC)?;
+            grammar.SetDictationState(SPRS_ACTIVE)?;
+            recognizer.SetRecoState(SPRST_ACTIVE_ALWAYS)?;
+
+            let timeout = Duration::from_millis((pcm.duration_ms() + 3_000).clamp(3_000, 30_000));
+            let started = Instant::now();
+            let mut segments = Vec::new();
+            loop {
+                let mut event = SPEVENT::default();
+                let mut count = 0;
+                context.GetEvents(1, &mut event, &mut count)?;
+                if count == 0 {
+                    let remaining = timeout.saturating_sub(started.elapsed()).as_millis() as u32;
+                    if remaining == 0
+                        || WaitForSingleObject(context.GetNotifyEventHandle().0, remaining)
+                            != WAIT_OBJECT_0
+                    {
+                        return Err("Windows dictation timed out".into());
+                    }
+                    continue;
+                }
+                let code = event._bitfield & 0xffff;
+                if code == SPEI_END_SR_STREAM.0 {
+                    windows::core::HRESULT(event.lParam.0 as i32).ok()?;
+                    return Ok(segments.join(" "));
+                }
+                if code == SPEI_RECOGNITION.0 && event.lParam.0 != 0 {
+                    // SAPI transfers a reference to the recognition result with this event.
+                    let phrase = ISpRecoResult::from_raw(event.lParam.0 as *mut _);
+                    let mut text = PWSTR::null();
+                    let all = SPPR_ALL_ELEMENTS.0 as u32;
+                    phrase.GetText(all, all, true, &mut text, None)?;
+                    if !text.is_null() {
+                        segments.push(take_speech_string(text)?);
+                    }
+                }
+            }
+        })
+    }
+
+    unsafe fn recognizer_token(preferred: u16) -> AppResult<ISpObjectToken> {
+        const PRIMARY_LANGUAGE: u16 = 0x03ff;
+        let category: ISpObjectTokenCategory =
+            CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_INPROC_SERVER)?;
+        category.SetId(SPCAT_RECOGNIZERS, false)?;
+        let tokens = category.EnumTokens(PCWSTR::null(), PCWSTR::null())?;
+        let mut count = 0;
+        tokens.GetCount(&mut count)?;
+        let mut regional_match = None;
+        for index in 0..count {
+            let token = tokens.Item(index)?;
+            let Some(languages) = token
+                .OpenKey(w!("Attributes"))
+                .and_then(|key| key.GetStringValue(w!("Language")))
+                .ok()
+                .filter(|ptr| !ptr.is_null())
+            else {
+                continue;
+            };
+            let languages = take_speech_string(languages)?;
+            let ids = languages
+                .split(';')
+                .filter_map(|id| u16::from_str_radix(id.trim(), 16).ok());
+            for id in ids {
+                if id == preferred {
+                    return Ok(token);
+                }
+                if regional_match.is_none() && id & PRIMARY_LANGUAGE == preferred & PRIMARY_LANGUAGE
+                {
+                    regional_match = Some(token.clone());
+                }
+            }
+        }
+        regional_match
+            .ok_or("No Windows dictation recognizer is installed for this language".into())
+    }
+
+    unsafe fn take_speech_string(value: PWSTR) -> Result<String, std::string::FromUtf16Error> {
+        let string = value.to_string();
+        CoTaskMemFree(Some(value.0.cast()));
+        string
+    }
 }
 
 #[cfg(windows)]

@@ -22,6 +22,8 @@ impl MockDesktop {
         match text(p, "op")? {
             "list_windows" => Ok(json!({"windows": [{"hwnd": 1, "title": "Sample window"}]})),
             "list_controls" => Ok(json!({"controls": [{"id": "sample", "name": "Sample button"}]})),
+            "ocr_read" => Ok(json!({"text": "TetherPane sample OCR text",
+                "lines_count": 1, "lang": "en-US", "mock": true})),
             "capture_screen" => {
                 let jpeg = tetherpane_host::capture::generate_synthetic_jpeg(320, 180, 1);
                 Ok(
@@ -34,6 +36,34 @@ impl MockDesktop {
             _ => Err("Unknown desktop action".into()),
         }
     }
+}
+
+pub fn hardware_scan(headless: bool) -> AppResult<Value> {
+    let mut result = if headless {
+        json!({"gpu_name": "CPU only", "has_gpu": false, "vram_gb": 0.0,
+            "ram_total_gb": 8.0, "ram_avail_gb": 4.0, "disk_free_gb": 20.0,
+            "mic_devices": 0, "ocr_languages": ["en-US"]})
+    } else {
+        #[cfg(windows)]
+        {
+            native::hardware_scan()?
+        }
+        #[cfg(not(windows))]
+        {
+            return Err("Native hardware scanning requires Windows".into());
+        }
+    };
+    let vram = result["vram_gb"].as_f64().unwrap_or_default();
+    let ram = result["ram_total_gb"].as_f64().unwrap_or_default();
+    let disk = result["disk_free_gb"].as_f64().unwrap_or_default();
+    result["vram_mb"] = json!((vram * 1024.).round() as u64);
+    result["ram_mb"] = json!((ram * 1024.).round() as u64);
+    result["free_disk_gb"] = json!((disk * 10.).round() / 10.);
+    result["models"] = json!({
+        "qwen3_vl_2b": {"gpu_ready": vram >= 2., "cpu_ready": ram >= 8.},
+        "gui_owl_4b": {"gpu_ready": vram >= 4., "cpu_ready": ram >= 16.}
+    });
+    Ok(result)
 }
 
 pub async fn browser(p: &Value, headless: bool) -> AppResult<Value> {
@@ -146,6 +176,17 @@ mod native {
     };
 
     use super::*;
+    use windows::{
+        core::w,
+        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
+        Media::Ocr::OcrEngine,
+        Storage::Streams::DataWriter,
+        Win32::{
+            Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE},
+            Storage::FileSystem::GetDiskFreeSpaceExW,
+            System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        },
+    };
 
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -205,6 +246,14 @@ mod native {
         }
         if op == "capture_screen" {
             return capture(hwnd);
+        }
+        if op == "ocr_read" {
+            let target = if hwnd.is_null() && p["screen"] != true {
+                unsafe { GetForegroundWindow() }
+            } else {
+                hwnd
+            };
+            return ocr(target);
         }
         if hwnd.is_null() {
             return Err("Select the target window first".into());
@@ -345,7 +394,100 @@ mod native {
         }
     }
 
+    pub fn hardware_scan() -> AppResult<Value> {
+        const GIB: f64 = (1024u64 * 1024 * 1024) as f64;
+        let mut memory = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        let mut disk_free = 0;
+        unsafe {
+            GlobalMemoryStatusEx(&mut memory)?;
+            GetDiskFreeSpaceExW(w!("C:\\"), Some(&mut disk_free), None, None)?;
+        }
+        let adapter = unsafe {
+            CreateDXGIFactory1::<IDXGIFactory1>()
+                .and_then(|factory| factory.EnumAdapters1(0))
+                .and_then(|adapter| adapter.GetDesc1())
+        }
+        .ok()
+        .filter(|adapter| adapter.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0);
+        let (name, vram) = adapter
+            .map(|adapter| {
+                let name = String::from_utf16_lossy(&adapter.Description);
+                (
+                    name.trim_end_matches('\0').trim().to_owned(),
+                    adapter.DedicatedVideoMemory as f64 / GIB,
+                )
+            })
+            .unwrap_or_default();
+        let languages = crate::winrt(|| {
+            let languages = OcrEngine::AvailableRecognizerLanguages()?;
+            (0..languages.Size()?)
+                .map(|index| Ok(languages.GetAt(index)?.LanguageTag()?.to_string()))
+                .collect::<AppResult<Vec<_>>>()
+        })
+        .unwrap_or_default();
+        Ok(json!({
+            "gpu_name": if name.is_empty() && vram < 1.5 { "CPU only" } else { &name },
+            "has_gpu": vram >= 2., "vram_gb": vram,
+            "ram_total_gb": memory.ullTotalPhys as f64 / GIB,
+            "ram_avail_gb": memory.ullAvailPhys as f64 / GIB,
+            "disk_free_gb": disk_free as f64 / GIB,
+            "mic_devices": crate::voice::mic_devices(), "ocr_languages": languages
+        }))
+    }
+
+    fn ocr(hwnd: HWND) -> AppResult<Value> {
+        let (width, height, pixels) = screenshot(hwnd)?;
+        crate::winrt(move || {
+            let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+                .or_else(|_| {
+                    let language = OcrEngine::AvailableRecognizerLanguages()?.GetAt(0)?;
+                    OcrEngine::TryCreateFromLanguage(&language)
+                })
+                .map_err(|_| "Windows has no available OCR recognizer language")?;
+            let limit = OcrEngine::MaxImageDimension()?;
+            let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels)
+                .ok_or("Invalid captured image")?;
+            let image = if image.width().max(image.height()) > limit {
+                image::DynamicImage::ImageRgba8(image)
+                    .resize(limit, limit, image::imageops::FilterType::Triangle)
+                    .into_rgba8()
+            } else {
+                image
+            };
+            let writer = DataWriter::new()?;
+            writer.WriteBytes(image.as_raw())?;
+            let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+                &writer.DetachBuffer()?,
+                BitmapPixelFormat::Bgra8,
+                image.width() as i32,
+                image.height() as i32,
+            )?;
+            let result = engine.RecognizeAsync(&bitmap)?.get()?;
+            Ok(
+                json!({"text": result.Text()?.to_string(), "lines_count": result.Lines()?.Size()?,
+                "lang": engine.RecognizerLanguage()?.LanguageTag()?.to_string()}),
+            )
+        })
+    }
+
     fn capture(hwnd: HWND) -> AppResult<Value> {
+        let (width, height, mut bytes) = screenshot(hwnd)?;
+        for pixel in bytes.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        let image = image::RgbaImage::from_raw(width as u32, height as u32, bytes)
+            .ok_or("Invalid captured image")?;
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png)?;
+        Ok(
+            json!({"mime_type": "image/png", "screenshot_b64": STANDARD.encode(png.into_inner()), "width": width, "height": height}),
+        )
+    }
+
+    fn screenshot(hwnd: HWND) -> AppResult<(i32, i32, Vec<u8>)> {
         let window = !hwnd.is_null();
         let (x, y, width, height) = unsafe {
             if window {
@@ -367,13 +509,7 @@ mod native {
             return Err("Screen capture bounds are unavailable or too large".into());
         }
         let bytes = unsafe { capture_pixels(hwnd, x, y, width, height)? };
-        let image = image::RgbImage::from_raw(width as u32, height as u32, bytes)
-            .ok_or("Invalid captured image")?;
-        let mut png = Cursor::new(Vec::new());
-        image.write_to(&mut png, image::ImageFormat::Png)?;
-        Ok(
-            json!({"mime_type": "image/png", "screenshot_b64": STANDARD.encode(png.into_inner()), "width": width, "height": height}),
-        )
+        Ok((width, height, bytes))
     }
 
     unsafe fn capture_pixels(
@@ -419,7 +555,7 @@ mod native {
                 );
                 Ok(bgra
                     .chunks_exact(4)
-                    .flat_map(|px| [px[2], px[1], px[0]])
+                    .flat_map(|px| [px[0], px[1], px[2], 255])
                     .collect())
             } else {
                 Err("Windows could not capture the requested screen".into())

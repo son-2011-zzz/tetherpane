@@ -283,60 +283,264 @@ fn join_text(blocks: &Value) -> String {
         .collect()
 }
 
-const IDES: [(&str, &str, &str, &str); 7] = [
-    ("claude_code", "Claude Code", ".claude.json", "mcpServers"),
-    ("cursor", "Cursor", ".cursor/mcp.json", "mcpServers"),
-    (
-        "windsurf",
-        "Windsurf",
-        ".codeium/windsurf/mcp_config.json",
-        "mcpServers",
-    ),
-    ("codex", "Codex", ".codex/config.toml", "mcp_servers"),
-    (
-        "antigravity",
-        "Antigravity",
-        ".gemini/antigravity/mcp_config.json",
-        "mcpServers",
-    ),
-    (
-        "gemini_cli",
-        "Gemini CLI",
-        ".gemini/settings.json",
-        "mcpServers",
-    ),
-    (
-        "opencode",
-        "OpenCode",
-        ".config/opencode/opencode.json",
-        "mcp",
-    ),
+struct Ide {
+    id: &'static str,
+    name: &'static str,
+    kind: &'static str,
+    config: &'static str,
+    table: &'static str,
+    candidate: Option<&'static str>,
+    process: &'static str,
+}
+
+const IDES: [Ide; 10] = [
+    Ide {
+        id: "antigravity",
+        name: "Antigravity IDE",
+        kind: "ide",
+        config: ".gemini/antigravity/mcp_config.json",
+        table: "mcpServers",
+        candidate: Some("AppData/Local/Programs/antigravity/Antigravity.exe"),
+        process: "antigravity.exe",
+    },
+    Ide {
+        id: "agy_cli",
+        name: "Antigravity CLI (agy)",
+        kind: "cli",
+        config: ".gemini/config/mcp_config.json",
+        table: "mcpServers",
+        candidate: Some("AppData/Local/agy/bin/agy.exe"),
+        process: "agy.exe",
+    },
+    Ide {
+        id: "claude_code",
+        name: "Claude Code",
+        kind: "cli",
+        config: ".claude.json",
+        table: "mcpServers",
+        candidate: Some(".local/bin/claude.exe"),
+        process: "claude.exe",
+    },
+    Ide {
+        id: "codex",
+        name: "Codex CLI",
+        kind: "cli",
+        config: ".codex/config.toml",
+        table: "mcp_servers",
+        candidate: Some("AppData/Local/Programs/OpenAI/Codex/bin/codex.exe"),
+        process: "codex.exe",
+    },
+    Ide {
+        id: "cursor",
+        name: "Cursor IDE",
+        kind: "ide",
+        config: ".cursor/mcp.json",
+        table: "mcpServers",
+        candidate: Some("AppData/Local/Programs/cursor/Cursor.exe"),
+        process: "cursor.exe",
+    },
+    Ide {
+        id: "windsurf",
+        name: "Windsurf IDE",
+        kind: "ide",
+        config: ".codeium/windsurf/mcp_config.json",
+        table: "mcpServers",
+        candidate: Some("AppData/Local/Programs/Windsurf/Windsurf.exe"),
+        process: "windsurf.exe",
+    },
+    Ide {
+        id: "gemini_cli",
+        name: "Gemini CLI",
+        kind: "cli",
+        config: ".gemini/settings.json",
+        table: "mcpServers",
+        candidate: None,
+        process: "gemini.exe",
+    },
+    Ide {
+        id: "opencode",
+        name: "OpenCode CLI",
+        kind: "cli",
+        config: ".config/opencode/opencode.json",
+        table: "mcp",
+        candidate: None,
+        process: "opencode.exe",
+    },
+    Ide {
+        id: "goose_cli",
+        name: "Goose CLI",
+        kind: "cli",
+        config: ".config/goose/config.yaml",
+        table: "extensions",
+        candidate: None,
+        process: "goose.exe",
+    },
+    Ide {
+        id: "auggie_cli",
+        name: "Auggie CLI",
+        kind: "cli",
+        config: ".augment/settings.json",
+        table: "mcpServers",
+        candidate: None,
+        process: "auggie.exe",
+    },
 ];
+
+pub fn is_ide(id: &str) -> bool {
+    IDES.iter().any(|ide| ide.id == id)
+}
+
+#[cfg(windows)]
+fn processes() -> AppResult<BTreeSet<String>> {
+    use windows::Win32::{
+        Foundation::{CloseHandle, ERROR_NO_MORE_FILES},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? };
+    let names = (|| {
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut names = BTreeSet::new();
+        let mut result = unsafe { Process32FirstW(snapshot, &mut entry) };
+        while result.is_ok() {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&ch| ch == 0)
+                .unwrap_or(entry.szExeFile.len());
+            names.insert(String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase());
+            result = unsafe { Process32NextW(snapshot, &mut entry) };
+        }
+        match result {
+            Err(error) if error.code() != ERROR_NO_MORE_FILES.to_hresult() => Err(error.into()),
+            _ => Ok(names),
+        }
+    })();
+    unsafe { CloseHandle(snapshot)? };
+    names
+}
+
+#[cfg(not(windows))]
+fn processes() -> AppResult<BTreeSet<String>> {
+    Ok(BTreeSet::new())
+}
+
+fn ide_status(root: &Path, exe: &Path, ide: &Ide, processes: &BTreeSet<String>) -> Value {
+    let path = root.join(ide.config);
+    let exe_name = exe.to_string_lossy().to_lowercase().replace('\\', "/");
+    let linked = fs::File::open(&path)
+        .ok()
+        .and_then(|file| {
+            use std::io::Read;
+            let mut contents = String::new();
+            file.take(4 * 1024 * 1024 + 1)
+                .read_to_string(&mut contents)
+                .ok()?;
+            (contents.len() <= 4 * 1024 * 1024).then(|| {
+                contents
+                    .to_lowercase()
+                    .replace("\\\\", "\\")
+                    .replace('\\', "/")
+            })
+        })
+        .is_some_and(|contents| {
+            contents.contains("tetherpane")
+                || (!exe_name.is_empty() && contents.contains(&exe_name))
+        });
+    let running = processes.contains(ide.process);
+    let installed = running
+        || path.is_file()
+        || path
+            .parent()
+            .filter(|parent| *parent != root)
+            .is_some_and(Path::is_dir)
+        || ide
+            .candidate
+            .is_some_and(|candidate| root.join(candidate).is_file());
+    let status = if running {
+        "Live"
+    } else if linked {
+        "Connected"
+    } else if installed {
+        "Installed · Closed"
+    } else {
+        "Not installed"
+    };
+    json!({"id": ide.id, "name": ide.name, "kind": ide.kind, "detected": installed,
+        "installed": installed, "linked": linked, "running": running, "status_badge": status,
+        "config": path})
+}
+
+pub fn scan_ides(root: &Path, exe: &Path, smoke: bool) -> AppResult<Value> {
+    let processes = if smoke { BTreeSet::new() } else { processes()? };
+    let targets: Vec<_> = IDES
+        .iter()
+        .map(|ide| ide_status(root, exe, ide, &processes))
+        .collect();
+    Ok(json!({"targets": targets, "ides": targets, "command": exe, "args": ["--mcp"]}))
+}
 
 pub fn link_ides(root: &Path, exe: &Path, p: &Value, write: bool) -> AppResult<Value> {
     let requested = p["targets"].as_array();
     let mut results = Vec::new();
-    for (id, name, file, table) in IDES {
-        let path = root.join(file);
-        let detected = path.exists()
-            || path
-                .parent()
-                .filter(|parent| *parent != root)
-                .is_some_and(Path::exists);
-        if write && requested.is_some_and(|ids| !ids.iter().any(|value| value == id)) {
+    for ide in &IDES {
+        if write && requested.is_some_and(|ids| !ids.iter().any(|value| value == ide.id)) {
             continue;
         }
-        let result = write.then(|| write_ide(&path, id, table, exe));
-        let error = result
-            .as_ref()
-            .and_then(|v| v.as_ref().err())
-            .map(ToString::to_string);
-        results.push(
-            json!({"id": id, "name": name, "detected": detected, "config": path,
-            "linked": result.is_some_and(|v| v.is_ok()), "error": error}),
-        );
+        let error = write
+            .then(|| write_ide(&root.join(ide.config), ide.id, ide.table, exe))
+            .and_then(Result::err)
+            .map(|error| error.to_string());
+        let mut status = ide_status(root, exe, ide, &BTreeSet::new());
+        status["error"] = json!(error);
+        results.push(status);
     }
     Ok(json!({"targets": results, "command": exe, "args": ["--mcp"]}))
+}
+
+pub fn ide_sessions(home_root: &Path, chats: &Value, smoke: bool) -> AppResult<Value> {
+    let mut sessions: Vec<_> = chats
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|chat| {
+            json!({"id": chat["id"], "title": chat["title"], "updated_at": chat["updated_at"],
+            "source": "local", "pinned": chat["pinned"], "archived": chat["archived"]})
+        })
+        .collect();
+    if !smoke {
+        let path = home_root.join(".gemini/antigravity-cli/brain");
+        match fs::read_dir(path) {
+            Ok(entries) => sessions.extend(entries.filter_map(|entry| {
+                let entry = entry.ok()?;
+                if !entry.file_type().ok()?.is_dir() {
+                    return None;
+                }
+                let id = entry.file_name().into_string().ok()?;
+                let updated = entry
+                    .metadata()
+                    .ok()?
+                    .modified()
+                    .ok()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_millis() as u64;
+                Some(json!({"id": id, "title": id, "updated_at": updated, "source": "antigravity"}))
+            })),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    sessions.sort_by_key(|session| {
+        std::cmp::Reverse(session["updated_at"].as_u64().unwrap_or_default())
+    });
+    sessions.truncate(15);
+    Ok(json!({"sessions": sessions}))
 }
 
 fn write_ide(path: &Path, id: &str, table: &str, exe: &Path) -> AppResult<()> {
@@ -365,6 +569,35 @@ fn write_ide(path: &Path, id: &str, table: &str, exe: &Path) -> AppResult<()> {
         server.insert("command", value(exe));
         server.insert("args", value(args));
         config.to_string()
+    } else if id == "goose_cli" {
+        use serde_yaml::{Mapping, Value as Yaml};
+        let mut config = if old.trim().is_empty() {
+            Yaml::Mapping(Mapping::new())
+        } else {
+            serde_yaml::from_str(&old)?
+        };
+        let extensions = config
+            .as_mapping_mut()
+            .ok_or("Expected a YAML mapping")?
+            .entry(Yaml::from(table))
+            .or_insert_with(|| Yaml::Mapping(Mapping::new()))
+            .as_mapping_mut()
+            .ok_or("Goose extensions must be a mapping")?;
+        let entry = extensions
+            .entry(Yaml::from("tetherpane"))
+            .or_insert_with(|| Yaml::Mapping(Mapping::new()))
+            .as_mapping_mut()
+            .ok_or("TetherPane extension must be a mapping")?;
+        for (key, value) in [
+            ("name", Yaml::from("tetherpane")),
+            ("type", Yaml::from("stdio")),
+            ("cmd", Yaml::from(exe)),
+            ("args", Yaml::Sequence(vec![Yaml::from("--mcp")])),
+            ("enabled", Yaml::Bool(true)),
+        ] {
+            entry.insert(Yaml::from(key), value);
+        }
+        serde_yaml::to_string(&config)?
     } else {
         let mut config = if old.trim().is_empty() {
             json!({})
@@ -401,12 +634,27 @@ struct Node {
     config: Value,
     #[serde(default)]
     requires_gate: bool,
+    #[serde(default, flatten)]
+    extra: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Edge {
     source: String,
     target: String,
+    #[serde(default, flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl Edge {
+    fn is_loop(&self) -> bool {
+        self.extra.get("loop_edge") == Some(&Value::Bool(true))
+            || self.extra.get("visualOnly") == Some(&Value::Bool(true))
+            || matches!(
+                self.extra.get("branch").and_then(Value::as_str),
+                Some("reject" | "loop")
+            )
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -420,20 +668,33 @@ struct Run {
 #[derive(Deserialize, Serialize)]
 pub struct Workflow {
     pub id: String,
-    name: String,
+    pub(crate) name: String,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
     #[serde(flatten)]
     current: Run,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot: Option<Run>,
+    #[serde(default, flatten)]
+    extra: BTreeMap<String, Value>,
 }
 
 impl Workflow {
-    pub fn create(p: &Value) -> AppResult<Self> {
+    pub(crate) fn validated_name(p: &Value) -> AppResult<&str> {
         let name = text(p, "name")?.trim();
         if name.is_empty() {
             return Err("Workflow name is required".into());
+        }
+        if name.chars().count() > 256 {
+            return Err("Workflow name exceeds 256 characters".into());
+        }
+        Ok(name)
+    }
+
+    pub fn create(p: &Value) -> AppResult<Self> {
+        let name = Self::validated_name(p)?;
+        if serde_json::to_vec(p)?.len() > 256 * 1024 {
+            return Err("Workflow metadata is too large".into());
         }
         let graph = Self {
             id: id(),
@@ -445,15 +706,48 @@ impl Workflow {
                 ..Run::default()
             },
             snapshot: None,
+            extra: p
+                .as_object()
+                .ok_or("Expected workflow object")?
+                .iter()
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.as_str(),
+                        "id" | "name"
+                            | "nodes"
+                            | "edges"
+                            | "status"
+                            | "paused_node_id"
+                            | "executed_nodes"
+                            | "node_outputs"
+                            | "snapshot"
+                    )
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
         };
         if graph.nodes.len() > 100 || graph.edges.len() > 1000 {
             return Err("Workflow graph is too large".into());
         }
         if graph.nodes.iter().any(|node| {
             node.id.trim().is_empty()
-                || !matches!(node.kind.as_str(), "text" | "redact" | "gate" | "output")
+                || node.id.len() > 256
+                || node.label.chars().count() > 512
+                || !matches!(
+                    node.kind.as_str(),
+                    "text"
+                        | "coordinator"
+                        | "agent"
+                        | "tool"
+                        | "redact"
+                        | "build"
+                        | "gate"
+                        | "output"
+                        | "image"
+                        | "api"
+                )
         }) {
-            return Err("Expected unique IDs and text, redact, gate, or output nodes".into());
+            return Err("Expected valid workflow node IDs, labels, and kinds".into());
         }
         graph.order()?;
         Ok(graph)
@@ -478,7 +772,7 @@ impl Workflow {
             let to = *indexes
                 .get(edge.target.as_str())
                 .ok_or("Unknown edge target")?;
-            if outgoing[from].insert(to) {
+            if !edge.is_loop() && outgoing[from].insert(to) {
                 incoming[to] += 1;
             }
         }
@@ -533,7 +827,7 @@ impl Workflow {
             let inputs: Vec<_> = self
                 .edges
                 .iter()
-                .filter(|edge| edge.target == node.id)
+                .filter(|edge| edge.target == node.id && !edge.is_loop())
                 .filter_map(|edge| {
                     self.current
                         .node_outputs
