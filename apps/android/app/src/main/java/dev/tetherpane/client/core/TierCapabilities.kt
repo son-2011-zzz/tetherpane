@@ -4,18 +4,21 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.Base64
 
-enum class SubscriptionTier(val rank: Int, val displayName: String, val monthlyPriceLabel: String) {
-    FREE(0, "Free", "$0/mo"),
-    PRO(1, "Pro", "$4.99/mo"),
-    PREMIUM(2, "Premium", "$9.99/mo"),
-    ULTRA(3, "Ultra", "$19.90/mo");
+enum class SubscriptionTier(val rank: Int, val displayName: String) {
+    FREE(0, "Free"),
+    PRO(1, "Pro"),
+    PREMIUM(2, "Premium"),
+    ULTRA(3, "Ultra");
 
     companion object {
+        val DEFAULT = ULTRA
+
         fun fromWireName(raw: String?): SubscriptionTier = when (raw?.lowercase()?.trim()) {
             "pro" -> PRO
             "premium" -> PREMIUM
             "ultra" -> ULTRA
-            else -> FREE
+            "free" -> FREE
+            else -> DEFAULT
         }
     }
 }
@@ -62,6 +65,7 @@ data class TierSpec(
     val maxWidth: Int,
     val maxHeight: Int,
     val maxFps: Int,
+    val maxBitrateKbps: Int,
     val maxLinkedPcs: Int,
     val allowCloudRelay: Boolean,
     val allowDeviceLock: Boolean,
@@ -77,12 +81,12 @@ data class TierSpec(
 )
 
 data class StreamQualityConfig(
-    val width: Int = 1920,
-    val height: Int = 1080,
-    val fps: Int = 30,
+    val width: Int = 3840,
+    val height: Int = 2160,
+    val fps: Int = 120,
     val codec: String = "h264",
     val bitrateKbps: Int = 8_000,
-    val chroma444: Boolean = false,
+    val chroma444: Boolean = true,
     val adaptiveBitrate: Boolean = true,
 )
 
@@ -114,6 +118,7 @@ object TierCapabilities {
             maxWidth = 1920,
             maxHeight = 1080,
             maxFps = 30,
+            maxBitrateKbps = 12_000,
             maxLinkedPcs = 1,
             allowCloudRelay = false,
             allowDeviceLock = false,
@@ -130,6 +135,7 @@ object TierCapabilities {
             maxWidth = 2560,
             maxHeight = 1440,
             maxFps = 60,
+            maxBitrateKbps = 25_000,
             maxLinkedPcs = 2,
             allowCloudRelay = true,
             allowDeviceLock = false,
@@ -146,6 +152,7 @@ object TierCapabilities {
             maxWidth = 3840,
             maxHeight = 2160,
             maxFps = 60,
+            maxBitrateKbps = 45_000,
             maxLinkedPcs = 5,
             allowCloudRelay = true,
             allowDeviceLock = true,
@@ -162,6 +169,7 @@ object TierCapabilities {
             maxWidth = 3840,
             maxHeight = 2160,
             maxFps = 120,
+            maxBitrateKbps = 80_000,
             maxLinkedPcs = 10,
             allowCloudRelay = true,
             allowDeviceLock = true,
@@ -175,7 +183,7 @@ object TierCapabilities {
         ),
     )
 
-    fun specFor(tier: SubscriptionTier): TierSpec = specs.getValue(tier)
+    fun specFor(tier: SubscriptionTier = SubscriptionTier.DEFAULT): TierSpec = specs.getValue(tier)
 
     fun requiredTierFor(feature: GatedFeature): SubscriptionTier = when (feature) {
         GatedFeature.LAN_STREAMING_1080P30,
@@ -235,7 +243,7 @@ object TierCapabilities {
      * Entrepreneur Fix #1: 1-tap Text-Sharp 4:4:4 preset for crisp IDE/code readability.
      * Returns (presetConfig, requiredTierIfGated). On Ultra, chroma444=true at crisp high bitrate.
      */
-    fun textSharp444Preset(tier: SubscriptionTier): Pair<StreamQualityConfig, SubscriptionTier?> {
+    fun textSharp444Preset(tier: SubscriptionTier = SubscriptionTier.DEFAULT): Pair<StreamQualityConfig, SubscriptionTier?> {
         val spec = specFor(tier)
         if (!spec.allowChroma444) {
             val fallback = clampQuality(
@@ -319,28 +327,27 @@ object TierCapabilities {
         val clampedHeight = requested.height.coerceIn(720, spec.maxHeight)
         val clampedFps = requested.fps.coerceIn(15, spec.maxFps)
         val clampedChroma = requested.chroma444 && spec.allowChroma444
-        val maxBitrate = when (tier) {
-            SubscriptionTier.FREE -> 12_000
-            SubscriptionTier.PRO -> 25_000
-            SubscriptionTier.PREMIUM -> 45_000
-            SubscriptionTier.ULTRA -> 80_000
-        }
         return requested.copy(
             width = clampedWidth,
             height = clampedHeight,
             fps = clampedFps,
-            bitrateKbps = requested.bitrateKbps.coerceIn(1_000, maxBitrate),
+            bitrateKbps = requested.bitrateKbps.coerceIn(1_000, spec.maxBitrateKbps),
             chroma444 = clampedChroma,
         )
     }
 
-    fun capabilitiesForHello(tier: SubscriptionTier, codecs: List<String> = listOf("h264", "hevc", "mjpeg")): ClientCapabilitiesDto {
+    fun capabilitiesForHello(
+        tier: SubscriptionTier = SubscriptionTier.DEFAULT,
+        codecs: List<String> = listOf("h264", "hevc", "mjpeg"),
+    ): ClientCapabilitiesDto {
         val spec = specFor(tier)
         return ClientCapabilitiesDto(
             codecs = codecs,
             maxW = spec.maxWidth,
             maxH = spec.maxHeight,
             maxFps = spec.maxFps,
+            chroma444 = spec.allowChroma444,
+            stylus = spec.allowStylus,
         )
     }
 

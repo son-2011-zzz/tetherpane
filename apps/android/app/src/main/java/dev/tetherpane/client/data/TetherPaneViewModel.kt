@@ -1,12 +1,12 @@
 package dev.tetherpane.client.data
 
-import android.app.Activity
 import android.app.Application
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.tetherpane.client.core.AudioTrackPlayer
-import dev.tetherpane.client.core.BillingManager
 import dev.tetherpane.client.core.BillingUiState
 import dev.tetherpane.client.core.ChatMessageDto
 import dev.tetherpane.client.core.ConnectionState
@@ -16,7 +16,6 @@ import dev.tetherpane.client.core.ConversationSummaryDto
 import dev.tetherpane.client.core.DiscoveredLanHost
 import dev.tetherpane.client.core.DisplayDescriptorDto
 import dev.tetherpane.client.core.E2eeCrypto
-import dev.tetherpane.client.core.GatedFeature
 import dev.tetherpane.client.core.GestureController
 import dev.tetherpane.client.core.HostConnectionTarget
 import dev.tetherpane.client.core.InputEventDto
@@ -29,7 +28,6 @@ import dev.tetherpane.client.core.QrPairingPayload
 import dev.tetherpane.client.core.RemoteTransportClient
 import dev.tetherpane.client.core.SendMessageRequest
 import dev.tetherpane.client.core.StreamQualityConfig
-import dev.tetherpane.client.core.SubscriptionTier
 import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.core.VirtualDisplayPreset
 import dev.tetherpane.client.core.VirtualDisplayRequest
@@ -37,11 +35,14 @@ import dev.tetherpane.client.core.VoiceCatalogItemDto
 import dev.tetherpane.client.core.VoiceChatBridgeClient
 import dev.tetherpane.client.core.VoiceSpeakRequest
 import dev.tetherpane.client.core.WireProtocol
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -57,15 +58,6 @@ data class CloudHostEntry(
     val deviceLockActive: Boolean = false,
 )
 
-data class AccountProfileState(
-    val signedIn: Boolean = false,
-    val email: String? = null,
-    val displayName: String = "Local-Only Mode",
-    val tier: SubscriptionTier = SubscriptionTier.FREE,
-    val cloudApiBaseUrl: String = "https://tetherpane.app",
-    val authToken: String? = null,
-)
-
 data class StreamControlsState(
     val inputMode: InputMode = InputMode.DIRECT_TOUCH,
     val quality: StreamQualityConfig = StreamQualityConfig(),
@@ -79,7 +71,6 @@ data class StreamControlsState(
     val vddReady: Boolean = true,
     val displaysLoading: Boolean = false,
     val displaysError: String? = null,
-    val tierGatePrompt: SubscriptionTier? = null,
 )
 
 data class PairedHostRecord(
@@ -103,7 +94,6 @@ data class VoiceStudioState(
     val lastTranscript: String? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-    val tierGatePrompt: SubscriptionTier? = null,
 )
 
 data class ChatMediaState(
@@ -124,7 +114,6 @@ data class ChatMediaState(
     val uploadProgress: Float = 0f,
     val lastUploadSha256: String? = null,
     val uploadStatusMessage: String? = null,
-    val uploadPlanGate: SubscriptionTier? = null,
 )
 
 class TetherPaneViewModel(application: Application) : AndroidViewModel(application) {
@@ -140,17 +129,13 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     val videoDecoder = MediaCodecVideoDecoder()
     val audioPlayer = AudioTrackPlayer()
     val gestureController = GestureController()
-    val billingManager = BillingManager(
-        context = application,
-        authTokenProvider = { _account.value.authToken },
-    )
 
     val connectionState: StateFlow<ConnectionState> = transportClient.connectionState
     val discoveredLanHosts: StateFlow<List<DiscoveredLanHost>> = lanDiscovery.discoveredHosts
     val isScanningLan: StateFlow<Boolean> = lanDiscovery.isScanning
     val displays: StateFlow<List<DisplayDescriptorDto>> = transportClient.displays
     val lastRttMs: StateFlow<Long?> = transportClient.lastRttMs
-    val billingState: StateFlow<BillingUiState> = billingManager.state
+    val billingState = BillingUiState()
 
     private val _liveFps = MutableStateFlow(0)
     val liveFps: StateFlow<Int> = _liveFps.asStateFlow()
@@ -216,14 +201,6 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                     refreshDisplays()
                 } else if (state is ConnectionState.Idle || state is ConnectionState.Error) {
                     _liveFps.value = 0
-                }
-            }
-        }
-        viewModelScope.launch {
-            billingManager.state.collect { billing ->
-                if (billing.activeTier.rank > _account.value.tier.rank) {
-                    _account.update { it.copy(tier = billing.activeTier) }
-                    gestureController.tier = billing.activeTier
                 }
             }
         }
@@ -346,14 +323,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         return target
     }
 
-    fun connectCloudHost(entry: CloudHostEntry): Boolean {
-        val currentTier = _account.value.tier
-        if (!TierCapabilities.isAllowed(currentTier, GatedFeature.CLOUD_RELAY_4G_5G) &&
-            entry.lanBaseHttpUrl.isNullOrBlank()
-        ) {
-            _streamControls.update { it.copy(tierGatePrompt = SubscriptionTier.PRO) }
-            return false
-        }
+    fun connectCloudHost(entry: CloudHostEntry) {
         val target = HostConnectionTarget(
             hostId = entry.hostId,
             hostName = entry.name,
@@ -365,14 +335,11 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
             cloudAuthToken = _account.value.authToken,
         )
         connectToHost(target, preferRelay = entry.lanBaseHttpUrl.isNullOrBlank())
-        return true
     }
 
     fun connectToHost(target: HostConnectionTarget, preferRelay: Boolean = false) {
         activeTarget = target
-        val tier = _account.value.tier
-        gestureController.tier = tier
-        transportClient.connect(target = target, tier = tier, preferRelay = preferRelay)
+        transportClient.connect(target = target, preferRelay = preferRelay)
     }
 
     fun disconnectStream() {
@@ -403,13 +370,8 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setInputMode(mode: InputMode) {
-        val tier = _account.value.tier
-        if (mode == InputMode.STYLUS && !TierCapabilities.isAllowed(tier, GatedFeature.STYLUS_PRESSURE_TILT)) {
-            _streamControls.update { it.copy(tierGatePrompt = SubscriptionTier.ULTRA) }
-            return
-        }
         gestureController.mode = mode
-        _streamControls.update { it.copy(inputMode = mode, tierGatePrompt = null) }
+        _streamControls.update { it.copy(inputMode = mode) }
     }
 
     fun setTrackpadSensitivity(sensitivity: Float) {
@@ -422,24 +384,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
      * Entrepreneur Fix #1: 1-tap Text-Sharp 4:4:4 preset on S10.
      */
     fun applyTextSharp444Preset() {
-        val tier = _account.value.tier
-        val (preset, requiredTier) = TierCapabilities.textSharp444Preset(tier)
-        if (requiredTier != null) {
-            _streamControls.update { it.copy(quality = preset, tierGatePrompt = requiredTier) }
-        } else {
-            _streamControls.update { it.copy(quality = preset, tierGatePrompt = null) }
-        }
-        transportClient.sendControl(
-            ControlFrame(
-                action = ControlFrame.ACTION_REQUEST_IDR,
-                width = preset.width,
-                height = preset.height,
-                refreshHz = preset.fps,
-                codec = preset.codec,
-                chroma444 = preset.chroma444,
-                bitrateKbps = preset.bitrateKbps,
-            ),
-        )
+        updateQuality(TierCapabilities.textSharp444Preset(billingState.activeTier).first)
     }
 
     fun toggleAdaptiveBitrate(enabled: Boolean) {
@@ -449,32 +394,9 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateQuality(requested: StreamQualityConfig) {
-        val tier = _account.value.tier
-        val requiredTier = requiredTierForQuality(requested)
-        if (tier.rank < requiredTier.rank) {
-            _streamControls.update { it.copy(tierGatePrompt = requiredTier) }
-            return
-        }
-        val clamped = TierCapabilities.clampQuality(tier, requested)
-        _streamControls.update { it.copy(quality = clamped, tierGatePrompt = null) }
-        transportClient.sendControl(
-            ControlFrame(
-                action = ControlFrame.ACTION_REQUEST_IDR,
-                width = clamped.width,
-                height = clamped.height,
-                refreshHz = clamped.fps,
-                codec = clamped.codec,
-                chroma444 = clamped.chroma444,
-                bitrateKbps = clamped.bitrateKbps,
-            ),
-        )
-    }
-
-    private fun requiredTierForQuality(config: StreamQualityConfig): SubscriptionTier {
-        if (config.chroma444 || config.fps > 60) return SubscriptionTier.ULTRA
-        if (config.width > 2560 || config.height > 1440) return SubscriptionTier.PREMIUM
-        if (config.width > 1920 || config.height > 1080 || config.fps > 30) return SubscriptionTier.PRO
-        return SubscriptionTier.FREE
+        val clamped = TierCapabilities.clampQuality(billingState.activeTier, requested)
+        _streamControls.update { it.copy(quality = clamped) }
+        transportClient.updateQuality(clamped)
     }
 
     fun togglePrivacyCurtain() {
@@ -543,13 +465,8 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
      * Entrepreneur Fix #3: 1-click Virtual Display presets calling POST /local/v1/displays/virtual.
      */
     fun applyVirtualDisplayPreset(preset: VirtualDisplayPreset) {
-        val tier = _account.value.tier
-        if (!TierCapabilities.isVirtualDisplayPresetAllowed(tier, preset)) {
-            _streamControls.update { it.copy(tierGatePrompt = preset.requiredTier) }
-            return
-        }
         _streamControls.update {
-            it.copy(selectedVirtualPresetId = preset.id, tierGatePrompt = null)
+            it.copy(selectedVirtualPresetId = preset.id)
         }
         toggleVirtualDisplay(
             enabled = true,
@@ -569,18 +486,17 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         dpiScale: Int = 125,
         mode: String = "extend",
     ) {
-        val tier = _account.value.tier
         val isPortraitTablet = width == 1600 && height == 2560
         val effectiveW: Int
         val effectiveH: Int
         val effectiveFps: Int
-        if (isPortraitTablet && tier.rank >= SubscriptionTier.PRO.rank) {
+        if (isPortraitTablet) {
             effectiveW = 1600
             effectiveH = 2560
-            effectiveFps = refreshHz.coerceAtMost(TierCapabilities.specFor(tier).maxFps)
+            effectiveFps = refreshHz.coerceAtMost(billingState.capabilities.maxFps)
         } else {
             val clamped = TierCapabilities.clampQuality(
-                tier,
+                billingState.activeTier,
                 StreamQualityConfig(width = width, height = height, fps = refreshHz),
             )
             effectiveW = clamped.width
@@ -739,26 +655,20 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun clonePersonalVoice(slotName: String) {
-        val tier = _account.value.tier
-        val currentSlots = _voiceStudioState.value.clonedSlots
-        if (!TierCapabilities.canCreateVoiceSlot(tier, currentSlots.size)) {
-            _voiceStudioState.update {
-                it.copy(tierGatePrompt = TierCapabilities.nextTierForVoiceSlot(currentSlots.size))
-            }
-            return
-        }
-
+    fun clonePersonalVoice(slotName: String, reference: Uri) {
+        if (_voiceStudioState.value.isCloning) return
         val lang = _voiceStudioState.value.selectedLang
         viewModelScope.launch {
             _voiceStudioState.update { it.copy(isCloning = true, errorMessage = null, statusMessage = null) }
-            val referenceSample = "tetherpane-reference-pcm-sample".toByteArray(Charsets.UTF_8)
             val res = voiceChatClient.clonePersonalVoice(
                 baseHttpUrl = resolveLocalBridgeBaseUrl(),
                 peerTicket = resolveLocalPeerTicket(),
                 slotName = slotName.trim(),
                 lang = lang,
-                referenceWavBytes = referenceSample,
+                openReference = {
+                    getApplication<Application>().contentResolver.openInputStream(reference)
+                        ?: throw IOException("Could not open the reference WAV")
+                },
             )
             res.onSuccess { slot ->
                 _voiceStudioState.update { st ->
@@ -777,10 +687,6 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
         }
-    }
-
-    fun dismissVoiceTierGate() {
-        _voiceStudioState.update { it.copy(tierGatePrompt = null) }
     }
 
     // --- S18 Chat & Chunked Media Actions ---
@@ -992,33 +898,45 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun uploadMediaBytes(fileName: String, mimeType: String, bytes: ByteArray) {
-        val tier = _account.value.tier
+    fun uploadMedia(uri: Uri) {
+        if (_chatMediaState.value.uploadInProgress) return
+        val app = getApplication<Application>()
         val cid = _chatMediaState.value.activeConversationId
         uploadCancelled.set(false)
 
+        _chatMediaState.update {
+            it.copy(
+                uploadInProgress = true,
+                uploadingFileName = null,
+                uploadProgress = 0f,
+                lastUploadSha256 = null,
+                uploadStatusMessage = null,
+            )
+        }
         viewModelScope.launch {
-            val shaHex = VoiceChatBridgeClient.computeSha256Hex(bytes)
-            _chatMediaState.update {
-                it.copy(
-                    uploadInProgress = true,
-                    uploadingFileName = fileName,
-                    uploadProgress = 0f,
-                    lastUploadSha256 = shaHex,
-                    uploadStatusMessage = null,
-                    uploadPlanGate = null,
-                )
+            val resolver = app.contentResolver
+            val (fileName, mimeType) = withContext(Dispatchers.IO) {
+                val name = runCatching {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                }.getOrNull()
+                val type = runCatching { resolver.getType(uri) }.getOrNull()
+                (name ?: "attachment.bin") to (type ?: "application/octet-stream")
             }
+            _chatMediaState.update { it.copy(uploadingFileName = fileName) }
 
             val outcome = voiceChatClient.uploadMediaChunked(
                 baseHttpUrl = resolveLocalBridgeBaseUrl(),
                 peerTicket = resolveLocalPeerTicket(),
-                tier = tier,
                 conversationId = cid,
                 fileName = fileName,
                 mimeType = mimeType,
-                fileBytes = bytes,
+                cacheDir = app.cacheDir,
+                openSource = {
+                    resolver.openInputStream(uri) ?: throw IOException("Could not open $fileName")
+                },
                 isCancelled = { uploadCancelled.get() },
+                onPrepared = { sha -> _chatMediaState.update { it.copy(lastUploadSha256 = sha) } },
                 onProgress = { pct ->
                     _chatMediaState.update { it.copy(uploadProgress = pct) }
                 },
@@ -1032,14 +950,6 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                             uploadProgress = 1f,
                             lastUploadSha256 = outcome.sha256Hex,
                             uploadStatusMessage = "Uploaded ${outcome.fileName} (${outcome.chunksUploaded} chunks, SHA-256 verified)",
-                        )
-                    }
-                }
-                is MediaUploadOutcome.PlanGated -> {
-                    _chatMediaState.update {
-                        it.copy(
-                            uploadInProgress = false,
-                            uploadPlanGate = outcome.requiredTier,
                         )
                     }
                 }
@@ -1069,7 +979,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearUploadBanner() {
         _chatMediaState.update {
-            it.copy(uploadStatusMessage = null, uploadPlanGate = null)
+            it.copy(uploadStatusMessage = null)
         }
     }
 
@@ -1089,27 +999,10 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun dismissTierGatePrompt() {
-        _streamControls.update { it.copy(tierGatePrompt = null) }
-    }
-
-    fun reportTierGate(requiredTier: SubscriptionTier) {
-        _streamControls.update { it.copy(tierGatePrompt = requiredTier) }
-    }
-
-    fun startBilling() {
-        billingManager.startConnection()
-    }
-
-    fun launchPlayPurchase(activity: Activity, productId: String) {
-        billingManager.launchSubscriptionPurchase(activity, productId)
-    }
-
     fun signOut() {
         disconnectStream()
         _account.value = AccountProfileState()
         _cloudHosts.value = emptyList()
-        gestureController.tier = SubscriptionTier.FREE
     }
 
     override fun onCleared() {
@@ -1118,6 +1011,5 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         transportClient.disconnect()
         videoDecoder.release()
         audioPlayer.stopAndRelease()
-        billingManager.endConnection()
     }
 }

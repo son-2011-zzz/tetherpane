@@ -4,6 +4,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNames
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -51,7 +52,6 @@ object WireProtocol {
 
     const val PATH_API_ACCOUNT_OVERVIEW = "/api/v1/account/overview"
     const val PATH_API_RELAY_SESSIONS = "/api/v1/relay/sessions"
-    const val PATH_API_BILLING_GOOGLE_PLAY_VERIFY = "/api/v1/billing/google-play/verify"
     const val PATH_API_DEVICES_REGISTER = "/api/v1/devices/register"
 
     // Shared Auth Headers
@@ -166,6 +166,8 @@ data class ClientCapabilitiesDto(
     @SerialName("max_w") val maxW: Int = 1920,
     @SerialName("max_h") val maxH: Int = 1080,
     @SerialName("max_fps") val maxFps: Int = 30,
+    @SerialName("chroma_444") val chroma444: Boolean = false,
+    val stylus: Boolean = false,
 )
 
 @Serializable
@@ -174,12 +176,14 @@ data class NegotiatedStreamDto(
     val w: Int = 1920,
     val h: Int = 1080,
     val fps: Int = 30,
+    @SerialName("chroma_444") val chroma444: Boolean = false,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class DisplayDescriptorDto(
     val id: String,
-    val label: String,
+    @JsonNames("name") val label: String,
     val width: Int,
     val height: Int,
     @SerialName("refresh_hz") val refreshHz: Int = 60,
@@ -409,26 +413,6 @@ data class RelaySessionResponse(
     @SerialName("relay_ticket") val relayTicket: String,
 )
 
-@Serializable
-data class GooglePlayVerifyRequest(
-    @SerialName("purchase_token") val purchaseToken: String,
-    @SerialName("product_id") val productId: String,
-)
-
-@Serializable
-data class SubscriptionDto(
-    val tier: String = "free",
-    val provider: String = "none",
-    val status: String = "active",
-    @SerialName("current_period_end") val currentPeriodEnd: String? = null,
-)
-
-@Serializable
-data class GooglePlayVerifyResponse(
-    val subscription: SubscriptionDto,
-    @SerialName("entitlement_ticket_token") val entitlementTicket: String? = null,
-)
-
 // --- S17 Voice Studio (STT / 56-Voice TTS / Local Voice Cloning) DTOs ---
 
 @Serializable
@@ -484,6 +468,7 @@ data class VoiceCloneRequest(
     @SerialName("slot_name") val slotName: String,
     val lang: String,
     @SerialName("reference_wav_b64") val referenceWavB64: String,
+    val tier: String = SubscriptionTier.DEFAULT.name.lowercase(),
 )
 
 @Serializable
@@ -561,6 +546,7 @@ data class MediaInitRequest(
     @SerialName("mime_type") val mimeType: String,
     @SerialName("total_bytes") val totalBytes: Long,
     @SerialName("sha256_hex") val sha256Hex: String,
+    val tier: String = SubscriptionTier.DEFAULT.name.lowercase(),
 )
 
 @Serializable

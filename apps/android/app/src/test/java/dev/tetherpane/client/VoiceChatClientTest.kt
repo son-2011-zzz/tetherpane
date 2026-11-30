@@ -5,19 +5,97 @@ import dev.tetherpane.client.core.GestureController
 import dev.tetherpane.client.core.InputEventDto
 import dev.tetherpane.client.core.InputFrame
 import dev.tetherpane.client.core.PersonalVoiceSlot
+import dev.tetherpane.client.core.MediaChunkRequest
+import dev.tetherpane.client.core.MediaInitRequest
+import dev.tetherpane.client.core.MediaUploadOutcome
 import dev.tetherpane.client.core.SubscriptionTier
 import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.core.VoiceChatBridgeClient
 import dev.tetherpane.client.core.VoiceCloneResponse
 import dev.tetherpane.client.core.WireProtocol
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.security.MessageDigest
+import java.util.Base64
 
 class VoiceChatClientTest {
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun mediaUploadStreamsPastFormerFreeLimitAndCleansUp() = runBlocking {
+        val payload = ByteArray(6 * 1024 * 1024 + 17) { it.toByte() }
+        val sha256 = VoiceChatBridgeClient.computeSha256Hex(payload)
+        val received = MessageDigest.getInstance("SHA-256")
+        var chunkCount = 0
+        var bytesReceived = 0L
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = Buffer().apply { request.body!!.writeTo(this) }.readUtf8()
+            val json = when (request.url.encodedPath) {
+                WireProtocol.PATH_LOCAL_MEDIA_INIT -> {
+                    val init = WireProtocol.json.decodeFromString(MediaInitRequest.serializer(), body)
+                    assertEquals("ultra", init.tier)
+                    assertEquals(payload.size.toLong(), init.totalBytes)
+                    assertEquals(sha256, init.sha256Hex)
+                    """{"upload_id":"upload-1","chunk_size":262144}"""
+                }
+                WireProtocol.PATH_LOCAL_MEDIA_CHUNK -> {
+                    val chunk = WireProtocol.json.decodeFromString(MediaChunkRequest.serializer(), body)
+                    assertEquals("upload-1", chunk.uploadId)
+                    assertEquals(chunkCount++, chunk.index)
+                    val data = Base64.getDecoder().decode(chunk.chunkB64)
+                    received.update(data)
+                    bytesReceived += data.size
+                    "{}"
+                }
+                WireProtocol.PATH_LOCAL_MEDIA_COMPLETE -> {
+                    assertEquals(payload.size.toLong(), bytesReceived)
+                    assertEquals(sha256, received.digest().joinToString("") { "%02x".format(it) })
+                    """{"media_id":"media-1","size_bytes":$bytesReceived,"sha256_hex":"$sha256"}"""
+                }
+                else -> error("Unexpected request to " + request.url.encodedPath)
+            }
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(json.toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+
+        val cacheDir = temporaryFolder.newFolder()
+        val result = VoiceChatBridgeClient(http).uploadMediaChunked(
+            baseHttpUrl = "http://localhost:19422",
+            peerTicket = "test-ticket",
+            conversationId = null,
+            fileName = "large.mp4",
+            mimeType = "video/mp4",
+            cacheDir = cacheDir,
+            openSource = { payload.inputStream() },
+            isCancelled = { false },
+            onPrepared = { assertEquals(sha256, it) },
+            onProgress = {},
+        )
+        assertTrue(result is MediaUploadOutcome.Success)
+        assertEquals(25, (result as MediaUploadOutcome.Success).chunksUploaded)
+        assertTrue(cacheDir.listFiles()!!.isEmpty())
+    }
 
     @Test
     fun bridgeUsesItsOwnPortOnTheSelectedHost() {
@@ -58,8 +136,8 @@ class VoiceChatClientTest {
 
         // Ultra: unlimited
         assertTrue(TierCapabilities.canCreateVoiceSlot(SubscriptionTier.ULTRA, 0))
-        assertTrue(TierCapabilities.canCreateVoiceSlot(SubscriptionTier.ULTRA, 50))
-        assertEquals("Unlimited", TierCapabilities.voiceSlotCapLabel(SubscriptionTier.ULTRA))
+        assertTrue(TierCapabilities.canCreateVoiceSlot(SubscriptionTier.DEFAULT, Int.MAX_VALUE))
+        assertEquals("Unlimited", TierCapabilities.voiceSlotCapLabel(SubscriptionTier.DEFAULT))
     }
 
     @Test
@@ -117,7 +195,7 @@ class VoiceChatClientTest {
 
         // Premium & Ultra: unlimited chunked
         assertTrue(TierCapabilities.isMediaUploadAllowed(SubscriptionTier.PREMIUM, oneHundredMb))
-        assertTrue(TierCapabilities.isMediaUploadAllowed(SubscriptionTier.ULTRA, oneHundredMb * 10))
+        assertTrue(TierCapabilities.isMediaUploadAllowed(SubscriptionTier.DEFAULT, Long.MAX_VALUE))
     }
 
     @Test
