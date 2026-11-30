@@ -30,11 +30,14 @@ use tetherpane_protocol::{EntitlementClaims, Tier};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time};
 use tower::ServiceExt;
 
-use crate::{assistant::atomic_write, AppResult};
+use crate::{
+    assistant::{atomic_write, Assistant},
+    mobile, AppResult,
+};
 
 pub struct Host {
     pub local: Arc<LocalHost>,
-    pub address: SocketAddr,
+    address: SocketAddr,
     discovery: DiscoveryResponder,
     closing: oneshot::Sender<()>,
     task: JoinHandle<std::io::Result<()>>,
@@ -172,7 +175,12 @@ impl LocalHost {
 }
 
 impl Host {
-    pub async fn start(smoke: bool, preview: bool, local: Arc<LocalHost>) -> AppResult<Self> {
+    pub async fn start(
+        smoke: bool,
+        preview: bool,
+        local: Arc<LocalHost>,
+        assistant: Arc<Assistant>,
+    ) -> AppResult<Self> {
         let bind = if smoke || preview {
             "127.0.0.1:0".into()
         } else {
@@ -197,10 +205,14 @@ impl Host {
                 )
                 .await?;
         }
-        let app = local.router.clone().layer(middleware::from_fn_with_state(
-            local.clone(),
-            transport_only,
-        ));
+        let app = local
+            .router
+            .clone()
+            .merge(mobile::router(local.state.clone(), assistant))
+            .layer(middleware::from_fn_with_state(
+                local.clone(),
+                transport_only,
+            ));
         let (closing, shutdown) = oneshot::channel();
         let task = tokio::spawn(async move {
             axum::serve(
@@ -219,6 +231,10 @@ impl Host {
             closing,
             task,
         })
+    }
+
+    pub fn http_address(&self) -> SocketAddr {
+        self.address
     }
 
     pub async fn probe_address(&self) -> Option<SocketAddr> {
@@ -270,12 +286,16 @@ async fn transport_only(
     let changed = (request.method() == Method::POST && path == "/local/v1/pairing/redeem")
         || (request.method() == Method::DELETE && path.starts_with("/local/v1/devices/"));
     if !changed
+        && !path.starts_with("/local/v1/voice/")
+        && !path.starts_with("/local/v1/media/")
+        && !path.starts_with("/local/v1/conversations/")
         && !matches!(
             path,
             "/local/v1/stream"
                 | "/local/v1/displays"
                 | "/local/v1/displays/virtual"
                 | "/local/v1/privacy-curtain"
+                | "/local/v1/conversations"
         )
     {
         return StatusCode::NOT_FOUND.into_response();

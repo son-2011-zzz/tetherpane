@@ -9,7 +9,9 @@ use crate::{
     assistant::Assistant,
     automation, desktop, host,
     ipc::{self, App},
-    mcp, voice, AppResult,
+    mcp,
+    smoke::{exercise_mobile_bridge, BridgeClient},
+    viewer, voice, AppResult,
 };
 
 #[test]
@@ -543,6 +545,36 @@ async fn local_host_restores_four_edge_kvm_from_a_legacy_identity() -> AppResult
     assert_eq!(kvm["mesh"]["clipboard_sync_enabled"], true);
     assert_eq!(kvm["mesh"]["peers"], json!(peers));
     Ok(())
+}
+
+#[tokio::test]
+async fn mobile_http_bridge_requires_live_peer_tickets_and_shares_assistant_state() -> AppResult<()>
+{
+    let root = tempfile::tempdir()?;
+    let app = App::new(root.path().to_owned(), true, true)?;
+    app.start().await?;
+    let result = async {
+        let discovery = app.dispatch("share.discovery", &Value::Null).await?;
+        let lan: std::net::SocketAddr =
+            crate::assistant::text(&discovery, "lan_address")?.parse()?;
+        let address = format!("127.0.0.1:{}", lan.port());
+        let mut bridge = BridgeClient::new(&address)?;
+        bridge.check_auth().await?;
+
+        let invite = app.dispatch("share.invite", &json!({"ttl_sec":60})).await?;
+        let code = serde_json::from_str(crate::assistant::text(&invite, "qr_payload")?)?;
+        let pairing = viewer::redeem(&address, &code).await?;
+        bridge.ticket = pairing["peer_ticket"].as_str().map(str::to_owned);
+        exercise_mobile_bridge(&app, &bridge).await?;
+
+        app.dispatch("share.device.revoke", &json!({"id":pairing["device_id"]}))
+            .await?;
+        assert_eq!(bridge.request("/voice/catalog", None).await?.status(), 403);
+        Ok(())
+    }
+    .await;
+    let stopped = app.stop().await;
+    result.and(stopped)
 }
 
 #[tokio::test]

@@ -126,13 +126,17 @@ jobs:
 
             $savedPath = $env:PATH
             try {
-              $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-              if (Get-Command python.exe,pythonw.exe,py.exe -ErrorAction SilentlyContinue) {
-                throw "Python is still available on PATH"
+              $env:PATH = "$env:SystemRoot\System32"
+              foreach ($directory in ($env:PATH -split ';')) {
+                foreach ($executable in @('python.exe', 'pythonw.exe', 'py.exe')) {
+                  if (Test-Path -LiteralPath (Join-Path $directory $executable) -PathType Leaf) {
+                    throw "$executable is still available on PATH"
+                  }
+                }
               }
               $smokeArgs = @('--smoke-test', '--smoke-out', ('"{0}"' -f $smokeReport))
               $result = Invoke-CheckedProcess $installedExe $installDir $smokeArgs $smokeReport
-              if (!$result.ok -or $result.orphaned_processes -ne 0) {
+              if (!$result.ok -or !$result.checks.mobile_http_bridge -or $result.orphaned_processes -ne 0) {
                 throw "Installed executable smoke test failed"
               }
             } finally {
@@ -141,9 +145,14 @@ jobs:
 
             $uninstallArgs = $silentArgs + @('--uninstall', '--report', ('"{0}"' -f $uninstallReport))
             $result = Invoke-CheckedProcess $installedUninstaller $sandbox $uninstallArgs $uninstallReport
-            if (!$result.ok -or $result.mode -ne 'uninstall' -or !$result.cleanup_pid -or
-                (Get-Process -Id $result.cleanup_pid -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'powershell')) {
+            if (!$result.ok -or $result.mode -ne 'uninstall' -or !$result.cleanup_pid) {
               throw "Silent uninstall did not complete cleanly"
+            }
+            for ($i = 0; $i -lt 150 -and ((Test-Path -LiteralPath $installDir) -or (Get-Process -Id $result.cleanup_pid -ErrorAction SilentlyContinue)); $i++) {
+              Start-Sleep -Milliseconds 100
+            }
+            if (Get-Process -Id $result.cleanup_pid -ErrorAction SilentlyContinue) {
+              throw "Silent uninstall cleanup process did not exit"
             }
             foreach ($path in @($installDir, $installedExe, $installedUninstaller) + $links) {
               if (Test-Path -LiteralPath $path) {

@@ -434,8 +434,9 @@ pub fn speak(params: &Value, headless: bool, personal: Option<&Value>) -> AppRes
         .transpose()?
         .unwrap_or(false);
     let card = json!({"spoken_text": spoken, "display_text": spoken, "redacted": spoken != input, "voice_id": id});
+    let duration_ms = Pcm::parse(&wav).map_or(0, |pcm| pcm.duration_ms());
     let mut result = json!({"transcript_card": card, "wav_b64": STANDARD.encode(wav),
-        "played": audio, "engine": engine});
+        "duration_ms": duration_ms, "played": audio, "engine": engine});
     if !headless {
         result["native_lang_matched"] = json!(matched);
         result["voice_name"] = json!(voice_name);
