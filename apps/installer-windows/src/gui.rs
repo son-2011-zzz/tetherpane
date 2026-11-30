@@ -6,8 +6,10 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    window::{Icon, WindowBuilder},
+    platform::windows::WindowExtWindows,
+    window::{Icon, Theme, WindowBuilder},
 };
+use windows::Win32::Foundation::HWND;
 use wry::{
     http::{header, Response, StatusCode},
     NewWindowResponse, WebContext, WebView, WebViewBuilder,
@@ -23,6 +25,7 @@ const SCHEME: &str = "tetherpane-setup";
 const PAGE: &str = "tetherpane-setup://local/";
 const WINDOWS_PAGE: &str = "http://tetherpane-setup.local/";
 const ICON: &[u8] = include_bytes!("../../desktop-windows/assets/tetherpane.ico");
+const OBSIDIAN: (u8, u8, u8, u8) = (9, 10, 13, 255);
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -34,6 +37,14 @@ enum Request {
         launch: bool,
     },
     Finish,
+    Browse {
+        directory: String,
+        vietnamese: bool,
+    },
+    Appearance {
+        light: bool,
+        vietnamese: bool,
+    },
 }
 
 enum SetupEvent {
@@ -47,18 +58,17 @@ pub fn run(options: Options) -> Result<()> {
 
     let setup = Setup::resolve(options)?;
     let uninstall = setup.options.uninstall;
+    let vietnamese = crate::windows::prefers_vietnamese();
     let mut events = EventLoopBuilder::<SetupEvent>::with_user_event().build();
     let icon = image::load_from_memory_with_format(ICON, ImageFormat::Ico)?.into_rgba8();
     let (width, height) = icon.dimensions();
     let window = WindowBuilder::new()
-        .with_title(if uninstall {
-            "TetherPane Uninstall"
-        } else {
-            "TetherPane Setup"
-        })
-        .with_inner_size(LogicalSize::new(640, 480))
-        .with_resizable(false)
+        .with_title(window_title(uninstall, vietnamese))
+        .with_inner_size(LogicalSize::new(600, 460))
+        .with_min_inner_size(LogicalSize::new(540, 420))
         .with_maximizable(false)
+        .with_theme(Some(Theme::Dark))
+        .with_background_color(OBSIDIAN)
         .with_window_icon(Some(Icon::from_rgba(icon.into_raw(), width, height)?))
         .with_visible(false)
         .build(&events)?;
@@ -73,9 +83,11 @@ pub fn run(options: Options) -> Result<()> {
         "startMenu": setup.options.start_menu,
         "launch": setup.options.launch && !payload::IS_STUB,
         "stub": payload::IS_STUB,
+        "vietnamese": vietnamese,
     });
     let proxy = events.create_proxy();
     let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_background_color(OBSIDIAN)
         .with_custom_protocol(SCHEME.into(), |_, request| page(request.uri().path()))
         .with_initialization_script(format!("window.setupConfig = Object.freeze({config});"))
         .with_navigation_handler(|url| url == PAGE || url == WINDOWS_PAGE)
@@ -105,6 +117,26 @@ pub fn run(options: Options) -> Result<()> {
                 ..
             } if !busy => {
                 *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(SetupEvent::Request(Request::Appearance { light, vietnamese })) => {
+                window.set_theme(Some(if light { Theme::Light } else { Theme::Dark }));
+                window.set_title(window_title(uninstall, vietnamese));
+            }
+            Event::UserEvent(SetupEvent::Request(Request::Browse {
+                directory,
+                vietnamese,
+            })) if !uninstall && !busy && !complete => {
+                let owner = HWND(window.hwnd() as *mut _);
+                let selection =
+                    crate::windows::pick_folder(owner, Path::new(&directory), vietnamese)
+                        .and_then(|path| Ok(serde_json::to_string(&path)?));
+                match selection {
+                    Ok(directory) => {
+                        let _ = webview
+                            .evaluate_script(&format!("window.setupDirectory({directory});"));
+                    }
+                    Err(error) => update(&webview, "browse_failed", &error.to_string()),
+                }
             }
             Event::UserEvent(SetupEvent::Request(Request::Apply {
                 directory,
@@ -169,6 +201,15 @@ pub fn run(options: Options) -> Result<()> {
         Ok(())
     } else {
         Err(format!("The installer window exited with code {code}.").into())
+    }
+}
+
+fn window_title(uninstall: bool, vietnamese: bool) -> &'static str {
+    match (uninstall, vietnamese) {
+        (false, false) => "TetherPane Setup",
+        (false, true) => "Cài đặt TetherPane",
+        (true, false) => "TetherPane Uninstall",
+        (true, true) => "Gỡ cài đặt TetherPane",
     }
 }
 
