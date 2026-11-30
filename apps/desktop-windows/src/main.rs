@@ -1,18 +1,21 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-#![allow(non_snake_case)] // Preserve the executable's product name on all targets.
+#![allow(non_snake_case)] // Preserve the executable's product name.
 
-mod bridge;
+mod assistant;
+mod automation;
+mod desktop;
 #[cfg(windows)]
 mod gui;
 mod host;
+mod ipc;
+mod mcp;
 mod smoke;
+#[cfg(test)]
+mod tests;
+mod viewer;
+mod voice;
 
 use std::{env, path::PathBuf, process::ExitCode};
-
-use bridge::Bridge;
-use host::Host;
-#[cfg(windows)]
-use tracing_subscriber::EnvFilter;
 
 type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -20,6 +23,8 @@ type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 struct Options {
     smoke: bool,
     smoke_out: Option<PathBuf>,
+    mcp: bool,
+    mcp_data: Option<PathBuf>,
     synthetic: bool,
 }
 
@@ -32,7 +37,12 @@ impl Options {
                 Some("--smoke-test") => options.smoke = true,
                 Some("--smoke-out") => {
                     options.smoke_out =
-                        Some(args.next().ok_or("--smoke-out requires a path")?.into());
+                        Some(args.next().ok_or("--smoke-out requires a path")?.into())
+                }
+                Some("--mcp") => options.mcp = true,
+                Some("--data-root") => {
+                    options.mcp_data =
+                        Some(args.next().ok_or("--data-root requires a path")?.into())
                 }
                 Some("--synthetic") => options.synthetic = true,
                 _ => return Err(format!("Unrecognized argument: {}", arg.to_string_lossy()).into()),
@@ -41,6 +51,12 @@ impl Options {
         if options.smoke_out.is_some() && !options.smoke {
             return Err("--smoke-out requires --smoke-test".into());
         }
+        if options.mcp_data.is_some() && !options.mcp {
+            return Err("--data-root requires --mcp".into());
+        }
+        if options.mcp && options.smoke {
+            return Err("Choose one startup mode".into());
+        }
         Ok(options)
     }
 }
@@ -48,11 +64,16 @@ impl Options {
 fn main() -> ExitCode {
     let result = Options::parse().and_then(|options| {
         if options.smoke {
-            tracing_subscriber::fmt()
-                .with_writer(std::io::stderr)
-                .with_ansi(false)
-                .init();
             return smoke::run(options);
+        }
+        if options.mcp {
+            let isolated = options.mcp_data.is_some();
+            let root = options
+                .mcp_data
+                .map(Ok)
+                .unwrap_or_else(assistant::data_root)?;
+            let engine = assistant::Assistant::open(root, isolated)?;
+            return mcp::serve(&engine, std::io::stdin().lock(), std::io::stdout().lock());
         }
         #[cfg(windows)]
         {
@@ -78,13 +99,14 @@ fn main() -> ExitCode {
 #[cfg(windows)]
 fn run_desktop(options: Options) -> AppResult<()> {
     use std::{fs, sync::Mutex};
+    use tracing_subscriber::EnvFilter;
 
     let Some(_singleton) = gui::single_instance()? else {
         return Ok(());
     };
-    let root = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?)
-        .join("TetherPane");
-    fs::create_dir_all(&root)?;
+    let data = assistant::data_root()?;
+    let root = data.parent().ok_or("Missing TetherPane app directory")?;
+    fs::create_dir_all(root)?;
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -98,30 +120,9 @@ fn run_desktop(options: Options) -> AppResult<()> {
         .init();
 
     let runtime = tokio::runtime::Runtime::new()?;
-    let host = runtime.block_on(Host::start(false, options.synthetic))?;
-    let mut bridge = start_bridge(&host, &root, false);
-    let result = gui::run(&host, &root);
-    // Stop Python first so outstanding proxy requests can finish during Host shutdown.
-    if let Some(bridge) = &mut bridge {
-        if let Err(error) = bridge.stop() {
-            tracing::warn!(%error, "Could not stop the AI Bridge");
-        }
-    }
-    let shutdown = runtime.block_on(host.stop());
+    let app = ipc::App::new(data.clone(), false, options.synthetic)?;
+    runtime.block_on(app.start())?;
+    let result = gui::run(app.clone(), runtime.handle().clone(), root);
+    let shutdown = runtime.block_on(app.stop());
     result.and(shutdown)
-}
-
-fn start_bridge(host: &Host, root: &std::path::Path, smoke: bool) -> Option<Bridge> {
-    match Bridge::start(root, smoke) {
-        Ok(bridge) => {
-            *host.state.bridge_port.write().unwrap() = Ok(bridge.port);
-            tracing::info!(port = bridge.port, "TetherPane AI Bridge starting");
-            Some(bridge)
-        }
-        Err(reason) => {
-            *host.state.bridge_port.write().unwrap() = Err(reason);
-            tracing::warn!(%reason, "TetherPane AI Bridge unavailable");
-            None
-        }
-    }
 }

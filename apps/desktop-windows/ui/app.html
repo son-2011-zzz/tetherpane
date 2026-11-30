@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TetherPane</title>
+  <link rel="icon" type="image/svg+xml" href="/mark.svg">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><img src="/mark.svg" alt=""><strong>TetherPane</strong></div>
+    <nav aria-label="Main">
+      <button data-page="home" aria-current="page">Home</button>
+      <button data-page="remote">Remote Control</button>
+      <button data-page="share">This PC &amp; Displays</button>
+      <button data-page="voice">Voice &amp; Chat</button>
+      <button data-page="tools">AI Tools &amp; Automation</button>
+      <button data-page="account">Account &amp; Settings</button>
+    </nav>
+    <div id="pc-indicator" class="indicator" aria-live="polite">Checking this PC</div>
+  </aside>
+
+  <main>
+    <div id="notice" class="notice" hidden role="status"></div>
+
+    <section id="home" class="page">
+      <header class="hero">
+        <div><h1>Welcome to TetherPane</h1><p id="home-pc">Connect to a PC, pair your devices, or pick up a conversation.</p></div>
+        <div class="row">
+          <button class="primary" data-open="remote">Connect to a PC</button>
+          <button data-open="share" data-pair="true">Pair Android Device</button>
+          <button data-open="voice">Open Voice &amp; Chat</button>
+        </div>
+      </header>
+      <div class="metrics">
+        <article class="card"><span>This PC</span><strong id="home-sharing">Checking</strong></article>
+        <article class="card"><span>Paired devices</span><strong id="home-devices">—</strong></article>
+        <article class="card"><span>Displays</span><strong id="home-displays">—</strong></article>
+        <article class="card"><span>Local voices</span><strong id="home-voices">—</strong></article>
+      </div>
+      <div class="split">
+        <article class="card"><h2>Recent conversations</h2><div id="recent" class="list"></div></article>
+        <article class="card"><h2>Connected peers</h2><div id="peers" class="list"></div></article>
+      </div>
+    </section>
+
+    <section id="remote" class="page" hidden>
+      <header><h1>Remote Control</h1><p>Find a PC nearby or use its connection details.</p></header>
+      <div class="split remote-layout">
+        <article class="card">
+          <h2>Connect to a PC</h2>
+          <div class="row"><button id="scan">Scan LAN</button><button id="loopback">Local E2EE Loopback</button></div>
+          <div id="scan-results" class="list"></div>
+          <label>PC address or Cloud Relay URL<input id="address" placeholder="192.168.1.20:19420"></label>
+          <label class="check"><input type="checkbox" id="use-relay">Use Cloud Relay</label>
+          <label>Pairing or relay ticket<input id="ticket" type="password" autocomplete="off"></label>
+          <details>
+            <summary>Pair with a copied code</summary>
+            <label>Pairing code<textarea id="pair-code" rows="3" placeholder="Paste the code from This PC &amp; Displays"></textarea></label>
+            <button id="redeem">Pair and use ticket</button>
+          </details>
+          <div class="row"><button class="primary" id="connect">Connect</button><button id="disconnect">Disconnect</button></div>
+        </article>
+        <article class="card viewer">
+          <div class="row viewer-bar">
+            <h2>Viewer</h2><output id="hud" class="badge">— ms · 0 FPS</output>
+            <span id="encryption" class="badge">Disconnected</span>
+          </div>
+          <div id="screen" class="screen">
+            <canvas id="canvas" width="960" height="540" tabindex="0" aria-label="Remote desktop. Focus to send input."></canvas>
+            <span id="viewer-state">Connect to a PC to view its screen.</span>
+          </div>
+          <div class="row">
+            <label class="check"><input id="sharp" type="checkbox">Text-Sharp 4:4:4</label>
+            <label class="inline-label">Monitor<select id="remote-display" disabled></select></label>
+            <label class="check"><input id="remote-privacy" type="checkbox" disabled>Privacy Curtain</label>
+          </div>
+          <label>Send text with IME<span class="input-row"><input id="ime" placeholder="Xin chào Thế giới 你好"><button id="send-ime" disabled>Send</button></span></label>
+        </article>
+      </div>
+    </section>
+
+    <section id="share" class="page" hidden>
+      <header><h1>This PC &amp; Displays</h1><p>Share this PC with devices you pair.</p></header>
+      <article class="card spread">
+        <div><h2>Share This PC</h2><p id="share-state">Checking sharing</p></div>
+        <label class="switch" aria-label="Share This PC"><input id="share-toggle" type="checkbox"><span></span></label>
+      </article>
+      <div class="split">
+        <article class="card">
+          <h2>Pair an Android device</h2>
+          <p>In TetherPane on Android, choose Scan QR while connected to the same network.</p>
+          <div class="row"><button id="generate-qr" class="primary">Generate pairing QR</button><button id="copy-qr" disabled>Copy pairing code</button></div>
+          <img id="qr" class="qr" alt="TetherPane pairing QR" hidden>
+          <p id="lan-addresses"></p>
+        </article>
+        <article class="card">
+          <h2>Displays</h2>
+          <label>Physical monitor<select id="local-display"></select></label>
+          <label>Virtual display preset<select id="preset">
+            <option value="1080p">1080p</option><option value="2K">2K</option><option value="4K">4K</option>
+            <option value="portrait-tablet">Portrait Tablet 1600×2560</option>
+          </select></label>
+          <div class="row"><button id="virtual-enable">Enable virtual display</button><button id="virtual-disable">Remove virtual display</button></div>
+          <p id="rollback-status" class="banner"></p>
+          <label class="check"><input id="local-privacy" type="checkbox">Privacy Curtain</label>
+        </article>
+      </div>
+      <article class="card">
+        <h2>Multi-PC KVM</h2>
+        <div class="row"><label class="check"><input id="kvm-enable" type="checkbox">Enable KVM</label>
+          <label class="check"><input id="clip-enable" type="checkbox">Sync clipboard</label></div>
+        <div class="row">
+          <label>Nearby PC<select id="kvm-peer"></select></label>
+          <button id="kvm-scan">Scan LAN</button>
+          <label>Screen edge<select id="kvm-edge"><option>left</option><option>right</option><option>top</option><option>bottom</option></select></label>
+          <button id="kvm-add">Add edge</button>
+        </div>
+        <div id="kvm-edges" class="list"></div>
+        <div class="row"><button id="kvm-save">Save topology</button><button id="clip-push">Share clipboard text</button><button id="clip-pull">Copy shared text</button></div>
+      </article>
+    </section>
+
+    <section id="voice" class="page" hidden>
+      <header><h1>Voice &amp; Chat</h1><p>Speak aloud, work with a voice sample, or continue a conversation.</p></header>
+      <div class="split">
+        <article class="card">
+          <h2>Voice Studio</h2>
+          <div class="row"><label>Language<select id="language"></select></label><label>Voice<select id="voice-profile"></select></label></div>
+          <label>Text to speak<textarea id="speech-text" rows="3" placeholder="Enter something to speak"></textarea></label>
+          <div class="row"><button class="primary" id="speak">Speak</button><button id="speech-stop">Stop</button>
+            <label class="check"><input id="speech-muted" type="checkbox">Mute</label></div>
+          <div class="transcript">
+            <h3>Actionable Text Transcript Card</h3>
+            <output id="transcript">Your redacted transcript appears here.</output>
+            <div class="row"><span class="badge" id="transcript-meta">Ready</span><button id="copy-transcript" disabled>Copy text</button></div>
+          </div>
+          <h3>Speech to text</h3>
+          <label>PCM WAV file<input id="voice-file" type="file" accept=".wav,audio/wav"></label>
+          <div class="row"><button id="record">Record sample</button><button id="transcribe">Transcribe sample</button></div>
+          <output id="stt-output"></output>
+          <h3>Personal voices</h3>
+          <label>Voice name<input id="clone-name" placeholder="My voice"></label>
+          <div class="row"><button id="clone">Create from sample</button><span id="clone-slots" class="badge"></span></div>
+          <div id="clones" class="list"></div>
+        </article>
+        <article class="card">
+          <h2>Conversations</h2>
+          <div class="row"><select id="chats" aria-label="Conversation"></select><button id="chat-new">New</button></div>
+          <label class="check"><input id="include-archived" type="checkbox">Show archived conversations</label>
+          <div class="row wrap"><button id="chat-rename">Rename</button><button id="chat-pin">Pin</button><button id="chat-star">Star</button><button id="chat-archive">Archive</button><button id="chat-delete">Delete</button></div>
+          <div id="messages" class="messages" aria-live="polite"></div>
+          <label>Message<textarea id="message" rows="3"></textarea></label>
+          <div class="row"><button class="primary" id="send-chat">Send</button><button id="ask-brain">Ask assistant</button></div>
+          <label>Attachment<input id="chat-file" type="file"></label>
+          <button id="attach">Verify and attach</button>
+        </article>
+      </div>
+    </section>
+
+    <section id="tools" class="page" hidden>
+      <header><h1>AI Tools &amp; Automation</h1></header>
+      <div class="split">
+        <article class="card">
+          <h2>MCP tools</h2><code>TetherPane.exe --mcp</code>
+          <div id="tools-list" class="list compact"></div>
+        </article>
+        <article class="card">
+          <h2>Link your IDEs</h2><p>Connect TetherPane to compatible IDEs on this PC.</p>
+          <div id="ide-list" class="list compact"></div>
+          <button class="primary" id="ide-link">Link selected IDEs</button>
+          <h2>Dual-Brain settings</h2>
+          <label>Assistant source<select id="brain-source"><option value="local">Local</option><option value="byok">Use my API key</option></select></label>
+          <label>Provider<select id="brain-provider"><option value="gemini">Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
+          <label>Model override<input id="brain-model" placeholder="Use provider default"></label>
+          <label>API key for this session<input id="brain-key" type="password" autocomplete="off"></label>
+          <button id="brain-save">Save assistant settings</button>
+        </article>
+        <article class="card">
+          <h2>Signed playbooks</h2>
+          <div id="playbook-list" class="list"></div>
+          <label>Playbook manifest<textarea id="playbook-manifest" rows="4" placeholder="Paste signed JSON"></textarea></label>
+          <label>Trusted publisher public key<input id="playbook-key"></label>
+          <div class="row"><button id="playbook-verify">Verify signature</button><button id="playbook-install">Install verified playbook</button></div>
+          <h3>Contribute structural anchors</h3>
+          <div class="row"><label>Type<select id="playbook-kind"><option value="app">App</option><option value="web">Website</option></select></label>
+            <label>App name or domain<input id="playbook-target"></label></div>
+          <label>Anchors<textarea id="playbook-anchors" rows="3" placeholder='{"selector": "#primary"}'></textarea></label>
+          <button id="playbook-stage">Scrub and stage</button>
+        </article>
+        <article class="card">
+          <h2>Visual workflow</h2>
+          <label>Saved workflow<select id="workflows"></select></label>
+          <div id="workflow-view" class="flow" aria-live="polite"></div>
+          <div class="row"><button id="workflow-run">Run</button><button id="workflow-approve" disabled>Approve gate</button><button id="workflow-rollback">Rollback</button></div>
+          <label>Workflow name<input id="workflow-name" value="Review text"></label>
+          <label>Workflow graph<textarea id="workflow-graph" rows="8" spellcheck="false"></textarea></label>
+          <button class="primary" id="workflow-create">Create workflow</button>
+        </article>
+      </div>
+    </section>
+
+    <section id="account" class="page" hidden>
+      <header><h1>Account &amp; Settings</h1></header>
+      <div class="split">
+        <article class="card">
+          <h2>Subscription tier</h2>
+          <label>Local assistant tier<select id="tier"><option value="free">Free</option><option value="pro">Pro</option><option value="premium">Premium</option><option value="ultra">Ultra</option></select></label>
+          <p id="tier-summary"></p>
+          <details><summary>Install a sharing entitlement</summary><label>Signed entitlement<input id="entitlement" type="password"></label><button id="entitlement-install">Install entitlement</button></details>
+        </article>
+        <article class="card">
+          <h2>Windows preferences</h2>
+          <label class="check"><input type="checkbox" id="startup">Launch at startup</label>
+          <button class="danger" id="clear">Clear Local Data</button>
+        </article>
+        <article class="card"><h2>Paired devices</h2><div id="devices" class="list"></div></article>
+        <article class="card">
+          <h2>Cloud Relay</h2><p id="relay-state"></p>
+          <label>Relay URL<input id="relay-url" placeholder="https://relay.example.com"></label>
+          <label>Sharing ticket<input id="relay-ticket" type="password" autocomplete="off"></label>
+          <div class="row"><button id="relay-attach">Attach ticket</button><button id="relay-detach">Detach</button></div>
+        </article>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
