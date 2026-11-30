@@ -649,6 +649,11 @@ struct Edge {
 impl Edge {
     fn is_loop(&self) -> bool {
         self.extra.get("loop_edge") == Some(&Value::Bool(true))
+            || self.extra.get("visualOnly") == Some(&Value::Bool(true))
+            || matches!(
+                self.extra.get("branch").and_then(Value::as_str),
+                Some("reject" | "loop")
+            )
     }
 }
 
@@ -663,7 +668,7 @@ struct Run {
 #[derive(Deserialize, Serialize)]
 pub struct Workflow {
     pub id: String,
-    name: String,
+    pub(crate) name: String,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
     #[serde(flatten)]
@@ -675,12 +680,20 @@ pub struct Workflow {
 }
 
 impl Workflow {
-    pub fn create(p: &Value) -> AppResult<Self> {
+    pub(crate) fn validated_name(p: &Value) -> AppResult<&str> {
         let name = text(p, "name")?.trim();
         if name.is_empty() {
             return Err("Workflow name is required".into());
         }
-        if name.chars().count() > 256 || serde_json::to_vec(p)?.len() > 256 * 1024 {
+        if name.chars().count() > 256 {
+            return Err("Workflow name exceeds 256 characters".into());
+        }
+        Ok(name)
+    }
+
+    pub fn create(p: &Value) -> AppResult<Self> {
+        let name = Self::validated_name(p)?;
+        if serde_json::to_vec(p)?.len() > 256 * 1024 {
             return Err("Workflow metadata is too large".into());
         }
         let graph = Self {
@@ -720,9 +733,21 @@ impl Workflow {
             node.id.trim().is_empty()
                 || node.id.len() > 256
                 || node.label.chars().count() > 512
-                || !matches!(node.kind.as_str(), "text" | "redact" | "gate" | "output")
+                || !matches!(
+                    node.kind.as_str(),
+                    "text"
+                        | "coordinator"
+                        | "agent"
+                        | "tool"
+                        | "redact"
+                        | "build"
+                        | "gate"
+                        | "output"
+                        | "image"
+                        | "api"
+                )
         }) {
-            return Err("Expected unique IDs and text, redact, gate, or output nodes".into());
+            return Err("Expected valid workflow node IDs, labels, and kinds".into());
         }
         graph.order()?;
         Ok(graph)

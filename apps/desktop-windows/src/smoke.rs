@@ -412,8 +412,23 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         ask(app, "workflow.rollback", json!({"id":id})).await?["status"] == "idle",
         "Workflow rollback failed",
     )?;
-    ask(app, "workflow.list", json!({})).await?;
-    checks["workflows"] = json!({"approval":true,"rollback":true});
+    let renamed = ask(
+        app,
+        "workflow.rename",
+        json!({"id": id, "name": "  Review updated  "}),
+    )
+    .await?;
+    require(
+        renamed["name"] == "Review updated"
+            && ask(app, "workflow.list", json!({})).await?[0] == renamed,
+        "Workflow rename did not persist",
+    )?;
+    require(
+        ask(app, "workflow.delete", json!({"id": id})).await?["deleted"] == true
+            && ask(app, "workflow.list", json!({})).await? == json!([]),
+        "Workflow delete did not persist",
+    )?;
+    checks["workflows"] = json!({"approval":true,"rollback":true,"rename":true,"delete":true});
 
     ask(
         app,

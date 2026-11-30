@@ -54,12 +54,27 @@ async fn preferences_and_feedback_persist_and_reset() -> AppResult<()> {
     assert_eq!(
         defaults,
         json!({
-            "ui_theme":"dark", "ui_lang":"en", "talk_mode":"assistant", "brain_mode":"agent_direct",
-            "compute_mode":"auto", "vision_model":"auto_task", "active_ide":"antigravity",
+            "ui_theme":"dark", "ui_lang":"en", "talk_mode":"assistant", "brain_mode":"agent",
+            "compute_mode":"auto", "vision_model":"auto", "active_ide":"antigravity",
             "auto_speak":true, "narrate_ide_tasks":true, "passive_hotword":true,
             "play_on_pc":true, "auto_dubbing":false
         })
     );
+    for (brain, vision) in [
+        ("agent", "auto"),
+        ("byok", "auto_task"),
+        ("agent_direct", "qwen3_vl_2b"),
+        ("custom_key", "gui_owl_4b"),
+    ] {
+        let patched = app
+            .dispatch(
+                "prefs.set",
+                &json!({"brain_mode":brain,"vision_model":vision}),
+            )
+            .await?;
+        assert_eq!(patched["brain_mode"], brain);
+        assert_eq!(patched["vision_model"], vision);
+    }
     let updated = app
         .dispatch(
             "prefs.set",
@@ -72,6 +87,8 @@ async fn preferences_and_feedback_persist_and_reset() -> AppResult<()> {
     assert_eq!(updated["play_on_pc"], true);
     for bad in [
         json!({"ui_theme":"dark","ui_lang":"invalid"}),
+        json!({"brain_mode":"unsupported"}),
+        json!({"vision_model":"unsupported"}),
         json!({"auto_speak":"true"}),
         json!({"active_ide":"unknown"}),
         json!({"unknown":true}),
@@ -212,6 +229,9 @@ async fn dashboard_hardware_ocr_and_voice_fixtures() -> AppResult<()> {
     assert_eq!(overview["hardware"], hardware);
     assert_eq!(hardware["gpu_name"], "CPU only");
     assert_eq!(hardware["ram_total_gb"], 8.0);
+    assert_eq!(hardware["vram_mb"].as_u64(), Some(0));
+    assert_eq!(hardware["ram_mb"].as_u64(), Some(8192));
+    assert_eq!(hardware["free_disk_gb"].as_f64(), Some(20.0));
     assert_eq!(hardware["ocr_languages"], json!(["en-US"]));
     assert!(hardware["models"]["qwen3_vl_2b"].is_object());
     assert!(hardware["models"]["gui_owl_4b"].is_object());
@@ -222,6 +242,10 @@ async fn dashboard_hardware_ocr_and_voice_fixtures() -> AppResult<()> {
     );
     let voices = app.dispatch("voice.system_voices", &Value::Null).await?;
     assert_eq!(voices["system_voices"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        voices["voices"].as_array(),
+        voices["system_voices"].as_array()
+    );
     assert_eq!(voices["mic_devices"], 0);
     Ok(())
 }
@@ -264,6 +288,94 @@ async fn workflow_keeps_visual_metadata_and_skips_visual_loop_edges() -> AppResu
     let mut cycle = graph;
     cycle["edges"][2]["loop_edge"] = json!(false);
     assert!(reopened.dispatch("workflow.create", &cycle).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_frontend_graph_can_run_rename_and_delete() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let app = App::new(temp.path().to_owned(), true, true)?;
+    let kinds = [
+        "text",
+        "coordinator",
+        "agent",
+        "tool",
+        "redact",
+        "build",
+        "gate",
+        "output",
+        "image",
+        "api",
+    ];
+    let mut nodes: Vec<_> = kinds
+        .iter()
+        .map(|kind| json!({"id":kind,"kind":kind}))
+        .collect();
+    nodes[0]["config"] = json!({"text":"password=secret"});
+    let mut edges: Vec<_> = kinds
+        .windows(2)
+        .map(|pair| json!({"source":pair[0],"target":pair[1]}))
+        .collect();
+    let visual = edges.len();
+    edges.push(json!({"source":"gate","target":"agent","visualOnly":true}));
+    let branch = edges.len();
+    edges.push(json!({"source":"api","target":"text","branch":"reject"}));
+    let graph = json!({"name":"Review & QA","nodes":nodes,"edges":edges});
+    for (edge, key, value) in [
+        (visual, "visualOnly", json!(false)),
+        (branch, "branch", json!("approve")),
+    ] {
+        let mut cycle = graph.clone();
+        cycle["edges"][edge][key] = value;
+        let error = app.dispatch("workflow.create", &cycle).await.unwrap_err();
+        assert_eq!(error.to_string(), "Workflow graph has a cycle");
+    }
+
+    let created = app.dispatch("workflow.create", &graph).await?;
+    assert_eq!(created["edges"], graph["edges"]);
+    let id = &created["id"];
+    let args = json!({"id":id,"node_id":"gate"});
+    assert_eq!(
+        app.dispatch("workflow.run", &args).await?["status"],
+        "paused_gate"
+    );
+    let completed = app.dispatch("workflow.approve_gate", &args).await?;
+    assert_eq!(completed["executed_nodes"], json!(kinds));
+    assert_eq!(completed["node_outputs"]["tool"], "password=secret");
+    assert_eq!(completed["node_outputs"]["api"], "[redacted]");
+
+    for name in [" ".to_owned(), "é".repeat(257)] {
+        assert!(app
+            .dispatch("workflow.rename", &json!({"id":id,"name":name}))
+            .await
+            .is_err());
+    }
+    assert!(app
+        .dispatch("workflow.rename", &json!({"id":"absent","name":"Valid"}))
+        .await
+        .is_err());
+    let renamed = app
+        .dispatch("workflow.rename", &json!({"id":id,"name":"  Review 2  "}))
+        .await?;
+    assert_eq!(renamed["name"], "Review 2");
+    assert_eq!(renamed["node_outputs"], completed["node_outputs"]);
+    let reopened = App::new(temp.path().to_owned(), true, true)?;
+    assert_eq!(
+        reopened.dispatch("workflow.list", &Value::Null).await?,
+        json!([renamed])
+    );
+    assert_eq!(
+        reopened.dispatch("workflow.delete", &args).await?,
+        json!({"deleted":true})
+    );
+    assert_eq!(
+        app.dispatch("workflow.delete", &args).await?,
+        json!({"deleted":false})
+    );
+    assert_eq!(
+        app.dispatch("workflow.list", &Value::Null).await?,
+        json!([])
+    );
     Ok(())
 }
 
@@ -333,6 +445,9 @@ contents
     assert_eq!(first["transcript_card"]["redacted"], true);
     let second = voice::speak(&json!({"text":spoken,"voice_id":"ja_noah"}), true, None)?;
     assert_eq!(first["wav_b64"], second["wav_b64"]);
+    let unknown =
+        voice::speak(&json!({"text":"Hello","voice_id":"fixture-en"}), true, None).unwrap_err();
+    assert_eq!(unknown.to_string(), "Unknown voice");
     Ok(())
 }
 

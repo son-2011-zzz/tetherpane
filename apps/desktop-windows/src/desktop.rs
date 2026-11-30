@@ -55,6 +55,10 @@ pub fn hardware_scan(headless: bool) -> AppResult<Value> {
     };
     let vram = result["vram_gb"].as_f64().unwrap_or_default();
     let ram = result["ram_total_gb"].as_f64().unwrap_or_default();
+    let disk = result["disk_free_gb"].as_f64().unwrap_or_default();
+    result["vram_mb"] = json!((vram * 1024.).round() as u64);
+    result["ram_mb"] = json!((ram * 1024.).round() as u64);
+    result["free_disk_gb"] = json!((disk * 10.).round() / 10.);
     result["models"] = json!({
         "qwen3_vl_2b": {"gpu_ready": vram >= 2., "cpu_ready": ram >= 8.},
         "gui_owl_4b": {"gpu_ready": vram >= 4., "cpu_ready": ram >= 16.}

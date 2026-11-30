@@ -110,9 +110,9 @@ impl Default for Prefs {
             ui_theme: "dark".into(),
             ui_lang: "en".into(),
             talk_mode: "assistant".into(),
-            brain_mode: "agent_direct".into(),
+            brain_mode: "agent".into(),
             compute_mode: "auto".into(),
-            vision_model: "auto_task".into(),
+            vision_model: "auto".into(),
             active_ide: "antigravity".into(),
             auto_speak: true,
             narrate_ide_tasks: true,
@@ -135,9 +135,14 @@ impl Prefs {
                     .iter()
                     .any(|language| language.0 == selected),
                 "talk_mode" => matches!(selected, "assistant" | "agent"),
-                "brain_mode" => matches!(selected, "agent_direct" | "custom_key"),
+                "brain_mode" => {
+                    matches!(selected, "agent" | "agent_direct" | "byok" | "custom_key")
+                }
                 "compute_mode" => matches!(selected, "auto" | "gpu" | "cpu"),
-                "vision_model" => matches!(selected, "auto_task" | "qwen3_vl_2b" | "gui_owl_4b"),
+                "vision_model" => matches!(
+                    selected,
+                    "auto" | "auto_task" | "qwen3_vl_2b" | "gui_owl_4b"
+                ),
                 "active_ide" => automation::is_ide(selected),
                 "auto_speak" | "narrate_ide_tasks" | "passive_hotword" | "play_on_pc"
                 | "auto_dubbing" => value.is_boolean(),
@@ -414,6 +419,14 @@ impl Assistant {
                 let result = json!(graph);
                 s.workflows.insert(graph.id.clone(), graph);
                 Ok(result)
+            }),
+            "workflow.rename" => self.with_state(true, |s| {
+                let graph = s.workflows.get_mut(text(p, "id")?).ok_or("Workflow not found")?;
+                graph.name = automation::Workflow::validated_name(p)?.to_owned();
+                Ok(json!(graph))
+            }),
+            "workflow.delete" => self.with_state(true, |s| {
+                Ok(json!({"deleted": s.workflows.remove(text(p, "id")?).is_some()}))
             }),
             "workflow.run" | "workflow.approve_gate" | "workflow.rollback" => self.with_state(true, |s| {
                 let graph = s.workflows.get_mut(text(p, "id")?).ok_or("Workflow not found")?;

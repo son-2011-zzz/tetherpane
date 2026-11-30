@@ -369,32 +369,45 @@ pub fn speak(params: &Value, headless: bool, personal: Option<&Value>) -> AppRes
         return Err("Speech text exceeds 2,000 characters".into());
     }
     let id = params["voice_id"].as_str().unwrap_or("en_aria");
-    let (lang, gender, pitch, rate) = if let Some(slot) = personal {
+    let (lang, gender, pitch, rate, system_id) = if let Some(slot) = personal {
         let embedding = &slot["embedding"];
         (
             slot["lang"].as_str().unwrap_or("en"),
             "",
             110. + embedding[17].as_f64().unwrap_or(0.15).clamp(0., 1.) * 220.,
             0.9 + embedding[16].as_f64().unwrap_or(0.1).clamp(0., 1.) * 0.25,
+            None,
         )
     } else {
-        let (lang, slug) = id.split_once('_').ok_or("Unknown voice")?;
-        let offset = LANGUAGES
-            .iter()
-            .position(|item| item.0 == lang)
-            .ok_or("Unknown voice language")?;
-        let (_, gender, _, pitch, rate) = VOICES
-            .iter()
-            .find(|item| item.0 == slug)
-            .ok_or("Unknown voice")?;
-        (lang, *gender, pitch + (offset as f64 - 3.) * 3., *rate)
+        let catalog_voice = id.split_once('_').and_then(|(lang, slug)| {
+            let offset = LANGUAGES.iter().position(|item| item.0 == lang)?;
+            let (_, gender, _, pitch, rate) = VOICES.iter().find(|item| item.0 == slug)?;
+            Some((
+                lang,
+                *gender,
+                pitch + (offset as f64 - 3.) * 3.,
+                *rate,
+                None,
+            ))
+        });
+        match catalog_voice {
+            Some(voice) => voice,
+            None if headless => return Err("Unknown voice".into()),
+            None => (
+                params["lang"].as_str().unwrap_or("en"),
+                "",
+                200.,
+                1.,
+                Some(id),
+            ),
+        }
     };
     let spoken = redact_credentials_for_speech(input);
     #[cfg(windows)]
     let native = if headless {
         None
     } else {
-        match native::synthesize(&spoken, lang, gender, pitch, rate) {
+        match native::synthesize(&spoken, lang, gender, pitch, rate, system_id) {
             Ok(speech) => Some(speech),
             Err(error) => {
                 tracing::debug!(%error, "Windows speech synthesis unavailable");
@@ -404,7 +417,7 @@ pub fn speak(params: &Value, headless: bool, personal: Option<&Value>) -> AppRes
     };
     #[cfg(not(windows))]
     let native: Option<(Vec<u8>, String, bool)> = {
-        let _ = (lang, gender);
+        let _ = (lang, gender, system_id);
         None
     };
     let (wav, voice_name, matched, engine) = match native {
@@ -456,18 +469,28 @@ fn offline_speech(spoken: &str, pitch: f64, rate: f64, headless: bool) -> Vec<u8
 }
 
 pub fn system_voices(headless: bool) -> AppResult<Value> {
-    if headless {
-        return Ok(json!({"system_voices": [
-            {"id": "fixture-en", "name": "English fixture", "lang": "en-US", "gender": "female"},
-            {"id": "fixture-vi", "name": "Vietnamese fixture", "lang": "vi-VN", "gender": "male"}
-        ], "catalog": catalog(), "mic_devices": 0}));
-    }
-    #[cfg(windows)]
-    return Ok(
-        json!({"system_voices": native::voices()?, "catalog": catalog(), "mic_devices": mic_devices()}),
-    );
-    #[cfg(not(windows))]
-    Err("Native speech synthesis requires Windows".into())
+    let (voices, microphones) = if headless {
+        (
+            json!([
+                {"id": "fixture-en", "name": "English fixture", "lang": "en-US", "gender": "female"},
+                {"id": "fixture-vi", "name": "Vietnamese fixture", "lang": "vi-VN", "gender": "male"}
+            ]),
+            0,
+        )
+    } else {
+        #[cfg(windows)]
+        {
+            (Value::Array(native::voices()?), mic_devices())
+        }
+        #[cfg(not(windows))]
+        {
+            return Err("Native speech synthesis requires Windows".into());
+        }
+    };
+    Ok(
+        json!({"system_voices": voices, "voices": voices, "catalog": catalog(),
+        "mic_devices": microphones}),
+    )
 }
 
 #[cfg(windows)]
@@ -522,44 +545,57 @@ mod native {
         preferred: &str,
         pitch: f64,
         rate: f64,
+        system_id: Option<&str>,
     ) -> AppResult<(Vec<u8>, String, bool)> {
         crate::winrt(|| {
             let speaker = SpeechSynthesizer::new()?;
-            let mut matching =
-                SpeechSynthesizer::AllVoices()
-                    .into_iter()
-                    .flatten()
-                    .filter(|voice| {
-                        voice.Language().is_ok_and(|locale| {
-                            locale
-                                .to_string()
-                                .split('-')
-                                .next()
-                                .is_some_and(|part| part.eq_ignore_ascii_case(lang))
-                        })
-                    });
-            let first = matching.next();
-            let selected = if first
-                .as_ref()
-                .is_some_and(|voice| !preferred.is_empty() && gender(voice).ok() != Some(preferred))
-            {
-                matching
-                    .find(|voice| gender(voice).ok() == Some(preferred))
-                    .or(first)
-            } else {
-                first
+            let voices: Vec<_> = SpeechSynthesizer::AllVoices()
+                .into_iter()
+                .flatten()
+                .collect();
+            let primary = lang.split('-').next().unwrap_or(lang);
+            let matches_language = |locale: &str| {
+                locale
+                    .split('-')
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case(primary))
             };
+            let selected = system_id
+                .and_then(|id| {
+                    voices
+                        .iter()
+                        .find(|voice| voice.Id().is_ok_and(|value| value.to_string() == id))
+                        .or_else(|| {
+                            voices.iter().find(|voice| {
+                                voice
+                                    .DisplayName()
+                                    .is_ok_and(|value| value.to_string() == id)
+                            })
+                        })
+                })
+                .or_else(|| {
+                    let mut matching = voices.iter().filter(|voice| {
+                        voice
+                            .Language()
+                            .is_ok_and(|locale| matches_language(&locale.to_string()))
+                    });
+                    let first = matching.next()?;
+                    if preferred.is_empty() || gender(first).ok() == Some(preferred) {
+                        Some(first)
+                    } else {
+                        matching
+                            .find(|voice| gender(voice).ok() == Some(preferred))
+                            .or(Some(first))
+                    }
+                });
             let voice = match selected {
-                Some(voice) => voice,
+                Some(voice) => voice.clone(),
                 None => SpeechSynthesizer::DefaultVoice()?,
             };
             speaker.SetVoice(&voice)?;
             let name = voice.DisplayName()?.to_string();
             let locale = voice.Language()?.to_string();
-            let matched = locale
-                .split('-')
-                .next()
-                .is_some_and(|part| part.eq_ignore_ascii_case(lang));
+            let matched = matches_language(&locale);
             let escaped = spoken
                 .replace('&', "&amp;")
                 .replace('<', "&lt;")
