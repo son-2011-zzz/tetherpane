@@ -186,7 +186,7 @@
     $("languages").hidden = !$("languages").hidden;
     $("language-menu").setAttribute("aria-expanded",String(!$("languages").hidden));
   });
-  async function openPage(target) {
+  async function openPage(target, selectedChat) {
     if (page !== target) document.querySelector("main").scrollTop = 0;
     page = target;
     document.body.dataset.page = page;
@@ -196,22 +196,15 @@
       else node.removeAttribute("aria-current");
     });
     document.querySelectorAll(".top-center button").forEach(node => node.setAttribute("aria-pressed",String(node.dataset.go === (page === "acp" ? "acp" : "connect"))));
-    $("drawer").hidden = true;
-    $("acp-drawer").hidden = page !== "acp";
+    setDrawer(false);
     $("acp-active").hidden = page !== "acp";
     if (page === "connect") await Promise.all([loadShare(), loadIdes(), loadAccount()]);
-    if (page === "chat") await loadChats();
+    if (page === "chat") await loadChats(selectedChat);
     if (page === "assistant") await Promise.all([loadVoices(),loadAssistant(),loadHardware(),loadPlaybooks()]);
     if (page === "appearance") $("startup").checked = Boolean((await ipc("account.startup")).enabled);
     if (page === "acp") { if (!graphBusy) await loadGraphs(); fitGraph(); }
     if (page === "connect") void pollViewer();
   }
-  const acpDrawer = button("☰", () => showDrawer());
-  acpDrawer.id = "acp-drawer";
-  acpDrawer.className = "acp-drawer";
-  acpDrawer.hidden = true;
-  acpDrawer.setAttribute("aria-label","Sessions");
-  document.querySelector(".topbar").append(acpDrawer);
   document.querySelectorAll("[data-page],[data-go]").forEach(node => node.addEventListener("click",guarded(() => openPage(node.dataset.page || node.dataset.go))));
   click("brand", event => { event.preventDefault(); return openPage("connect"); });
   function openDialog(id) { if (!$(id).open) $(id).showModal(); }
@@ -223,7 +216,7 @@
   document.querySelectorAll("[data-close]").forEach(node => node.addEventListener("click",() => node.closest("dialog").close()));
   document.addEventListener("keydown",event => {
     if (event.key !== "Escape") return;
-    $("drawer").hidden = true;
+    setDrawer(false);
     $("node-picker").hidden = true;
     $("languages").hidden = true;
     $("language-menu").setAttribute("aria-expanded","false");
@@ -284,9 +277,14 @@
     await loadIdes();
   }
   click("ide-link", () => linkIdes(ideTargets.filter(item => (item.detected || item.running || item.live) && !item.linked).map(item => item.id)));
-  async function showDrawer() { $("drawer").hidden = false; await Promise.all([loadIdes(),loadSessions()]); }
-  for (const id of ["drawer-open","chat-drawer"]) click(id,showDrawer);
-  click("drawer-close",() => { $("drawer").hidden = true; });
+  function setDrawer(open) {
+    $("drawer").hidden = !open;
+    $("drawer-open").setAttribute("aria-expanded",String(open));
+  }
+  async function showDrawer() { setDrawer(true); await Promise.all([loadIdes(),loadSessions()]); }
+  click("drawer-open",() => $("drawer").hidden ? showDrawer() : setDrawer(false));
+  click("chat-drawer",showDrawer);
+  click("drawer-close",() => setDrawer(false));
   click("drawer-refresh",showDrawer);
   click("pinned-only", event => { event.target.setAttribute("aria-pressed",String(event.target.getAttribute("aria-pressed") !== "true")); renderSessions(); });
   click("drawer-new",async () => { await openPage("chat"); await createChat(); });
@@ -356,9 +354,11 @@
     shareIndicator(state.sharing);
     show("share-state", state.sharing ? t("Active") : state.sharing_error || t("Paused"));
     show("pc-caption", state.pc_name || "");
-    $("qr-empty").hidden = Boolean(invite);
+    $("qr-empty").hidden = Boolean(invite?.qr_svg);
     show("qr-empty", t(state.sharing ? "Preparing invite…" : "Sharing is off"));
-    show("pair-pc-id", localPcId ? "PC ID · " + localPcId.slice(0,8) : "");
+    $("pair-lan-check").hidden = !state.sharing || !$("lan-address").value;
+    $("pair-pc-id").hidden = !localPcId;
+    show("pair-pc-id", localPcId ? "PC ID: " + localPcId.slice(0,8) : "");
     const digits = String(state.pc_code_9digit ?? state.pc_code ?? "").replace(/\D/g, "");
     show("pc-code", /^\d{9}$/.test(digits) ? digits.match(/.{3}/g).join("  ") : "—");
     $("copy-code").disabled = !/^\d{9}$/.test(digits);
@@ -398,6 +398,7 @@
     const expires = Date.parse(invite.expires_at);
     show("lan-addresses", [(invite.lan_addrs || []).join(" · "), Number.isFinite(expires) ? t("Expires") + " " + new Date(expires).toLocaleTimeString(language) : ""].filter(Boolean).join(" · "));
     if (!$("lan-address").value) $("lan-address").value = invite.lan_addrs?.[0] || "";
+    $("pair-lan-check").hidden = !sharingEnabled || !$("lan-address").value;
   }
   click("toggle-sharing", async () => {
     try { await ipc("share.toggle"); }
@@ -743,25 +744,52 @@
     return savePrefs({talk_mode:value === "talk" ? "assistant" : "agent"});
   });
   async function loadChats(selected) {
-    chats = asList(await ipc("chat.list",{include_archived:on("include-archived")}),"chats","sessions");
+    const includeArchived = on("include-archived");
+    const items = asList(await ipc("chat.list",{include_archived:includeArchived || Boolean(selected)}),"chats","sessions");
+    chats = items.filter(item => includeArchived || !item.archived || item.id === selected);
     const options = chats.length ? chats : [{id:"",title:t("New conversation")}];
     choose("chats",options,item => item.id,item => (item.starred ? "★ " : "") + item.title,selected);
     await showChat();
   }
+  const sessionTitle = item => item.title?.trim() || item.name?.trim() || t("Conversation");
   async function loadSessions() {
-    const result = await optional("ide.sessions");
-    const local = asList(await ipc("chat.list",{include_archived:on("include-archived")}),"chats","sessions");
-    const merged = new Map(asList(result,"sessions").map(item => [item.id ?? item.chat_id,item]));
-    local.forEach(item => merged.set(item.id,{...merged.get(item.id),...item,chat_id:item.id}));
-    sessions = Array.from(merged.values());
+    const [discovered, local] = await Promise.all([
+      optional("ide.sessions"),
+      ipc("chat.list",{include_archived:on("include-archived")})
+    ]);
+    const localChats = asList(local,"chats","sessions");
+    const localTitles = new Set(localChats.map(sessionTitle));
+    const external = asList(discovered,"sessions").filter(item =>
+      item.source === "antigravity" && !localTitles.has(sessionTitle(item)));
+    sessions = [...localChats,...external];
     renderSessions();
+  }
+  let openingExternal = false;
+  async function openExternalSession(title, control) {
+    if (openingExternal) return;
+    openingExternal = true;
+    control.disabled = true;
+    try {
+      const result = await ipc("chat.list",{include_archived:true});
+      const matches = asList(result,"chats","sessions").filter(item => sessionTitle(item) === title);
+      const chat = matches.find(item => !item.archived) || matches[0] || await ipc("chat.create",{title});
+      await openPage("chat",chat.id);
+    } finally {
+      control.disabled = false;
+      openingExternal = false;
+    }
   }
   function renderSessions() {
     const pinnedOnly = $("pinned-only").getAttribute("aria-pressed") === "true";
     list("drawer-sessions",sessions.filter(item => !pinnedOnly || item.pinned),item => {
-      const id = item.chat_id || item.id;
+      const {id} = item;
+      const title = sessionTitle(item);
+      const external = item.source === "antigravity";
+      const open = button(title,event => external ? openExternalSession(title,event.currentTarget) : openPage("chat",id));
+      open.className = "session-title";
+      if (external) return [open,element("span","IDE","badge session-ide")];
       return [
-        button(item.title || item.name || t("Conversation"),async () => { await openPage("chat"); if (id) await loadChats(id); }),
+        open,
         button(t(item.pinned ? "Unpin" : "Pin"),async () => { await ipc("chat.pin",{id,enabled:!item.pinned}); await loadSessions(); }),
         button(t("Rename"),async () => {
           const title = prompt(t("Conversation name"),item.title || "");
@@ -1152,7 +1180,7 @@
   const defaultName = "Default workflow";
   const nodeDefaults = ["text","coordinator","agent","redact","output"];
   const graphId = () => crypto.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
-  const positions = [[0,76],[274,12],[551,12],[824,76],[824,335]];
+  const positions = [[0,96],[276,96],[552,96],[828,96],[1104,96]];
   let graphCache = [];
   let graph;
   let graphBusy = false;
@@ -1243,8 +1271,9 @@
       const className = loop ? "loop" : edge.branch === "approved" || from.kind === "redact" ? "approved" : "";
       if (className) path.setAttribute("class",className);
       if (loop) {
-        const x = from.x + 54, y = from.y + 15, tx = to.x + 112, ty = to.y + 12;
-        path.setAttribute("d","M " + x + " " + y + " C " + (x-15) + " " + (y-89) + ", " + tx + " " + (ty-70) + ", " + tx + " " + ty);
+        const x = from.x + 68, y = from.y, tx = to.x + 154, ty = to.y;
+        const arch = Math.min(y,ty) - 88;
+        path.setAttribute("d",`M ${x} ${y} C ${x} ${arch}, ${tx} ${arch}, ${tx} ${ty}`);
       } else {
         const x = from.x + 221, y = from.y + 80, tx = to.x, ty = to.y + 80, spread = Math.max(28,Math.abs(tx - x) * .35);
         path.setAttribute("d","M " + x + " " + y + " C " + (x+spread) + " " + y + ", " + (tx-spread) + " " + ty + ", " + tx + " " + ty);
@@ -1263,7 +1292,7 @@
     if (!graph?.nodes.length) { view = {x:35,y:150,scale:1}; renderView(); return; }
     const coords = graph.nodes.map(nodePosition);
     const loX = Math.min(...coords.map(item => item.x));
-    const loY = Math.min(...coords.map(item => item.y)) - 38;
+    const loY = Math.min(...coords.map(item => item.y)) - 72;
     const width = Math.max(...coords.map(item => item.x)) - loX + 222;
     const height = Math.max(...coords.map(item => item.y)) - loY + 207;
     const reserved = document.querySelector(".graph-toolbar").offsetHeight + 28;
