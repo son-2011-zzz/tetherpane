@@ -7,9 +7,9 @@ on:
       - Cargo.lock
       - 'crates/**'
       - 'apps/desktop-windows/**'
+      - 'apps/installer-windows/**'
       - 'apps/host-windows/**'
       - 'apps/relay/**'
-      - 'apps/voice-agent-bridge/tetherpane_bridge/**'
       - '.github/workflows/windows-exe.yml'
   pull_request:
     paths:
@@ -17,9 +17,9 @@ on:
       - Cargo.lock
       - 'crates/**'
       - 'apps/desktop-windows/**'
+      - 'apps/installer-windows/**'
       - 'apps/host-windows/**'
       - 'apps/relay/**'
-      - 'apps/voice-agent-bridge/tetherpane_bridge/**'
       - '.github/workflows/windows-exe.yml'
   workflow_dispatch:
 
@@ -31,31 +31,138 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Test workspace
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace -j 2
       - name: Build Windows desktop executable
-        run: cargo build --locked --release -p tetherpane-desktop
-      - name: Run desktop smoke test from an isolated directory
+        run: cargo build --locked --release -p tetherpane-desktop -j 2
+      - name: Build Windows installer
+        env:
+          TETHERPANE_APP_EXE: 'target\release\TetherPane.exe'
+        run: cargo build --locked --release -p tetherpane-installer -j 2
+      - name: Verify installer GUI subsystem and resources
         shell: pwsh
         run: |
-          $smokeDir = Join-Path $env:RUNNER_TEMP 'tetherpane-standalone'
-          New-Item -ItemType Directory -Path $smokeDir | Out-Null
-          $exe = Join-Path $smokeDir 'TetherPane.exe'
-          $report = Join-Path $smokeDir 'smoke.json'
-          Copy-Item -LiteralPath 'target/release/TetherPane.exe' -Destination $exe
-          $process = Start-Process -FilePath $exe -WorkingDirectory $smokeDir -WindowStyle Hidden `
-            -ArgumentList '--smoke-test', '--smoke-out', ('"{0}"' -f $report) -Wait -PassThru
-          Get-Content -LiteralPath $report
-          $result = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
-          if ($process.ExitCode -ne 0 -or -not $result.ok -or $result.orphaned_processes -ne 0) {
-            throw "Standalone smoke test failed (exit $($process.ExitCode))"
+          $exe = Get-Item -LiteralPath 'target\release\TetherPane-Setup.exe'
+          $reader = [IO.BinaryReader]::new($exe.OpenRead())
+          try {
+            $reader.BaseStream.Position = 0x3c
+            $pe = $reader.ReadInt32()
+            $reader.BaseStream.Position = $pe
+            $signature = $reader.ReadUInt32()
+            $machine = $reader.ReadUInt16()
+            $sections = $reader.ReadUInt16()
+            $reader.BaseStream.Position = $pe + 20
+            $optionalSize = $reader.ReadUInt16()
+            $reader.BaseStream.Position = $pe + 24
+            $magic = $reader.ReadUInt16()
+            $reader.BaseStream.Position = $pe + 24 + 68
+            $subsystem = $reader.ReadUInt16()
+            $sectionTable = $pe + 24 + $optionalSize
+            $sectionNames = for ($i = 0; $i -lt $sections; $i++) {
+              $reader.BaseStream.Position = $sectionTable + 40 * $i
+              [Text.Encoding]::ASCII.GetString($reader.ReadBytes(8)).TrimEnd([char]0)
+            }
+            if ($signature -ne 0x4550 -or $machine -ne 0x8664 -or $magic -ne 0x20b -or
+                $subsystem -ne 2 -or '.rsrc' -notin $sectionNames -or
+                $exe.VersionInfo.ProductName -ne 'TetherPane Setup' -or
+                $exe.VersionInfo.FileDescription -ne 'TetherPane Windows Installer') {
+              throw "Unexpected installer PE format or resources"
+            }
+            Write-Host "PE32+ AMD64, GUI subsystem $subsystem, sections $($sectionNames -join ', ')"
+          } finally {
+            $reader.Dispose()
           }
-          Copy-Item -LiteralPath $exe -Destination 'TetherPane-win64.exe'
+      - name: Verify silent install, installed app without Python, and silent uninstall
+        shell: pwsh
+        run: |
+          $workspace = (Get-Location).Path
+          $desktop = Join-Path $workspace 'target\release\TetherPane.exe'
+          $setup = Join-Path $workspace 'target\release\TetherPane-Setup.exe'
+          $tempRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $sandbox = Join-Path $tempRoot ("TetherPane CI {0}" -f [Guid]::NewGuid())
+          if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($sandbox)) -ne $tempRoot) {
+            throw "Unexpected verification directory $sandbox"
+          }
+          New-Item -ItemType Directory -Path $sandbox | Out-Null
+          $installDir = Join-Path $sandbox 'Installed App'
+          $shortcutsDir = Join-Path $sandbox 'Shortcuts'
+          $installReport = Join-Path $sandbox 'install.json'
+          $smokeReport = Join-Path $sandbox 'smoke.json'
+          $uninstallReport = Join-Path $sandbox 'uninstall.json'
+          $installedExe = Join-Path $installDir 'TetherPane.exe'
+          $installedUninstaller = Join-Path $installDir 'TetherPane-Uninstall.exe'
+          $links = @(
+            (Join-Path $shortcutsDir 'Desktop\TetherPane.lnk'),
+            (Join-Path $shortcutsDir 'Start Menu\TetherPane.lnk')
+          )
+          $silentArgs = @(
+            '--silent', '--install-dir', ('"{0}"' -f $installDir),
+            '--shortcuts-dir', ('"{0}"' -f $shortcutsDir), '--no-registry', '--no-launch'
+          )
+          function Invoke-CheckedProcess($exe, $workingDir, $arguments, $report) {
+            $process = Start-Process -FilePath $exe -WorkingDirectory $workingDir -ArgumentList $arguments -Wait -PassThru
+            if (Test-Path -LiteralPath $report) {
+              Get-Content -LiteralPath $report | Out-Host
+            }
+            if ($process.ExitCode -ne 0) {
+              throw "$exe failed (exit $($process.ExitCode))"
+            }
+            Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          }
+          try {
+            $result = Invoke-CheckedProcess $setup $sandbox ($silentArgs + @('--report', ('"{0}"' -f $installReport))) $installReport
+            $expectedHash = (Get-FileHash -LiteralPath $desktop -Algorithm SHA256).Hash
+            $installedHash = (Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash
+            if (!$result.ok -or !$result.payload_verified -or $result.payload_is_stub -or
+                $result.payload_sha256 -ne $expectedHash -or $installedHash -ne $expectedHash) {
+              throw "Installed file did not match the desktop executable's SHA-256"
+            }
+            $shell = New-Object -ComObject WScript.Shell
+            foreach ($link in $links) {
+              if (!(Test-Path -LiteralPath $link -PathType Leaf) -or $shell.CreateShortcut($link).TargetPath -ne $installedExe) {
+                throw "Missing or invalid shortcut $link"
+              }
+            }
+
+            $savedPath = $env:PATH
+            try {
+              $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+              if (Get-Command python.exe,pythonw.exe,py.exe -ErrorAction SilentlyContinue) {
+                throw "Python is still available on PATH"
+              }
+              $smokeArgs = @('--smoke-test', '--smoke-out', ('"{0}"' -f $smokeReport))
+              $result = Invoke-CheckedProcess $installedExe $installDir $smokeArgs $smokeReport
+              if (!$result.ok -or $result.orphaned_processes -ne 0) {
+                throw "Installed executable smoke test failed"
+              }
+            } finally {
+              $env:PATH = $savedPath
+            }
+
+            $uninstallArgs = $silentArgs + @('--uninstall', '--report', ('"{0}"' -f $uninstallReport))
+            $result = Invoke-CheckedProcess $installedUninstaller $sandbox $uninstallArgs $uninstallReport
+            if (!$result.ok -or $result.mode -ne 'uninstall' -or !$result.cleanup_pid -or
+                (Get-Process -Id $result.cleanup_pid -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'powershell')) {
+              throw "Silent uninstall did not complete cleanly"
+            }
+            foreach ($path in @($installDir, $installedExe, $installedUninstaller) + $links) {
+              if (Test-Path -LiteralPath $path) {
+                throw "Uninstall left $path behind"
+              }
+            }
+          } finally {
+            Remove-Item -LiteralPath $sandbox -Recurse -Force
+          }
+
+          Copy-Item -LiteralPath $desktop -Destination 'TetherPane-win64.exe'
+          Copy-Item -LiteralPath $setup -Destination 'TetherPane-Setup-win64.exe'
       - uses: actions/upload-artifact@v4
         with:
           name: TetherPane-win64
           path: TetherPane-win64.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TetherPane-Setup-win64
+          path: TetherPane-Setup-win64.exe
           if-no-files-found: error
