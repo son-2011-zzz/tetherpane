@@ -83,6 +83,74 @@ struct State {
     staged: BTreeMap<String, Value>,
     workflows: BTreeMap<String, automation::Workflow>,
     brain: automation::BrainConfig,
+    prefs: Prefs,
+    feedback: Vec<Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+struct Prefs {
+    ui_theme: String,
+    ui_lang: String,
+    talk_mode: String,
+    brain_mode: String,
+    compute_mode: String,
+    vision_model: String,
+    active_ide: String,
+    auto_speak: bool,
+    narrate_ide_tasks: bool,
+    passive_hotword: bool,
+    play_on_pc: bool,
+    auto_dubbing: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            ui_theme: "dark".into(),
+            ui_lang: "en".into(),
+            talk_mode: "assistant".into(),
+            brain_mode: "agent_direct".into(),
+            compute_mode: "auto".into(),
+            vision_model: "auto_task".into(),
+            active_ide: "antigravity".into(),
+            auto_speak: true,
+            narrate_ide_tasks: true,
+            passive_hotword: true,
+            play_on_pc: true,
+            auto_dubbing: false,
+        }
+    }
+}
+
+impl Prefs {
+    fn update(&mut self, patch: &Value) -> AppResult<Value> {
+        let patch = patch.as_object().ok_or("Expected a preference object")?;
+        let mut merged = serde_json::to_value(&*self)?;
+        for (key, value) in patch {
+            let selected = value.as_str().unwrap_or_default();
+            let valid = match key.as_str() {
+                "ui_theme" => matches!(selected, "dark" | "light" | "system"),
+                "ui_lang" => voice::LANGUAGES
+                    .iter()
+                    .any(|language| language.0 == selected),
+                "talk_mode" => matches!(selected, "assistant" | "agent"),
+                "brain_mode" => matches!(selected, "agent_direct" | "custom_key"),
+                "compute_mode" => matches!(selected, "auto" | "gpu" | "cpu"),
+                "vision_model" => matches!(selected, "auto_task" | "qwen3_vl_2b" | "gui_owl_4b"),
+                "active_ide" => automation::is_ide(selected),
+                "auto_speak" | "narrate_ide_tasks" | "passive_hotword" | "play_on_pc"
+                | "auto_dubbing" => value.is_boolean(),
+                _ => return Err(format!("Unknown preference {key}").into()),
+            };
+            if !valid {
+                return Err(format!("Invalid value for {key}").into());
+            }
+            merged[key] = value.clone();
+        }
+        *self = serde_json::from_value(merged.clone())?;
+        Ok(merged)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -177,20 +245,64 @@ impl Assistant {
         })))
     }
 
+    fn ide_root(&self) -> AppResult<PathBuf> {
+        if self.headless {
+            return Ok(self.root.join("ide-config"));
+        }
+        Ok(PathBuf::from(
+            std::env::var_os("USERPROFILE").ok_or("USERPROFILE is unavailable")?,
+        ))
+    }
+
     pub async fn dispatch(&self, method: &str, p: &Value) -> AppResult<Value> {
         match method {
             "assistant.status" => self.status(),
+            "prefs.get" => self.with_state(false, |s| Ok(json!(s.prefs))),
+            "prefs.set" => self.with_state(true, |s| s.prefs.update(p.get("prefs").unwrap_or(p))),
+            "prefs.feedback" => {
+                let message = p["message"].as_str().or_else(|| p["text"].as_str())
+                    .ok_or("Expected feedback text")?.trim();
+                if message.is_empty() || message.chars().count() > 4_000 {
+                    return Err("Feedback must contain 1–4,000 characters".into());
+                }
+                self.with_state(true, |s| {
+                    let entry = json!({"id": id(), "message": voice::redact_credentials_for_speech(message),
+                        "created_at": timestamp()});
+                    s.feedback.push(entry.clone());
+                    s.feedback.drain(..s.feedback.len().saturating_sub(100));
+                    Ok(json!({"saved": true, "feedback": entry, "count": s.feedback.len()}))
+                })
+            }
+            "system.hardware" => {
+                let headless = self.headless;
+                tokio::task::spawn_blocking(move || crate::desktop::hardware_scan(headless)).await?
+            }
+            "desktop.ocr" => {
+                let headless = self.headless;
+                let mut request = p.as_object().cloned().map(Value::Object).unwrap_or_else(|| json!({}));
+                request["op"] = json!("ocr_read");
+                tokio::task::spawn_blocking(move || crate::desktop::action(&request, headless)).await?
+            }
             "voice.catalog" => Ok(voice::catalog()),
-            "voice.stt" => voice::transcribe(p),
+            "voice.system_voices" => {
+                let headless = self.headless;
+                tokio::task::spawn_blocking(move || voice::system_voices(headless)).await?
+            }
+            "voice.stt" => {
+                let cfg = self.with_state(false, |s| Ok(s.brain.clone()))?;
+                let key = self.keys.lock().unwrap().get(&cfg.provider).cloned();
+                voice::transcribe_live(&self.http, &cfg, key.as_deref().map(String::as_str), p, self.headless).await
+            }
             "voice.speak" => {
                 let slot = p["voice_slot_id"].as_str().or_else(|| p["voice_id"].as_str().filter(|id| id.starts_with("voice-")));
                 let personal = slot.map(|id| self.with_state(false, |s| s.voices.get(id).cloned().ok_or("Voice slot not found".into()))).transpose()?;
-                let mut params = p.clone();
+                let mut params = p.as_object().cloned().map(Value::Object).ok_or("Expected speech parameters")?;
                 if let Some(slot) = slot { params["voice_id"] = json!(slot); }
                 if params["voice_id"].is_null() {
                     params["voice_id"] = json!(format!("{}_aria", p["lang"].as_str().unwrap_or("en")));
                 }
-                voice::speak(&params, self.headless, personal.as_ref())
+                let headless = self.headless;
+                tokio::task::spawn_blocking(move || voice::speak(&params, headless, personal.as_ref())).await?
             }
             "voice.stop" => voice::stop(),
             "voice.clone.list" => self.with_state(false, |s| Ok(json!({
@@ -326,14 +438,26 @@ impl Assistant {
                 let key = self.keys.lock().unwrap().get(&cfg.provider).cloned();
                 automation::respond(&self.http, &cfg, key.as_deref().map(String::as_str), p).await
             }
-            "ide.link" | "ide.detect" => {
-                let root = if self.headless {
-                    self.root.join("ide-config")
-                } else {
-                    PathBuf::from(std::env::var_os("USERPROFILE").ok_or("USERPROFILE is unavailable")?)
-                };
+            "ide.scan" | "ide.detect" => {
+                let root = self.ide_root()?;
                 let exe = std::env::current_exe()?;
-                automation::link_ides(&root, &exe, p, method == "ide.link")
+                let headless = self.headless;
+                tokio::task::spawn_blocking(move || automation::scan_ides(&root, &exe, headless)).await?
+            }
+            "ide.link" | "tools.ides.link" => {
+                let root = self.ide_root()?;
+                let exe = std::env::current_exe()?;
+                let params = p.clone();
+                tokio::task::spawn_blocking(move || automation::link_ides(&root, &exe, &params, true)).await?
+            }
+            "ide.sessions" => {
+                let chats = self.with_state(false, |s| Ok(json!(s.chats.values().map(|chat| {
+                    json!({"id": chat.id, "title": chat.title, "updated_at": chat.updated_at,
+                        "pinned": chat.pinned, "archived": chat.archived})
+                }).collect::<Vec<_>>())) )?;
+                let root = self.ide_root()?;
+                let headless = self.headless;
+                tokio::task::spawn_blocking(move || automation::ide_sessions(&root, &chats, headless)).await?
             }
             "account.tier" => self.with_state(true, |s| {
                 s.tier = serde_json::from_value(p["tier"].clone())?;

@@ -15,11 +15,13 @@ ed25519-dalek.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 image = { workspace = true, features = ["ico"] }
+if-addrs = "0.15"
 rand.workspace = true
 regex = "1"
-reqwest = { workspace = true, features = ["rustls-tls"] }
+reqwest = { workspace = true, features = ["rustls-tls", "multipart"] }
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml = "0.9"
 sha2.workspace = true
 tempfile = "3"
 tetherpane-host = { path = "../host-windows" }
@@ -37,7 +39,26 @@ zeroize = "1"
 tao = "0.35"
 tray-icon = { version = "0.21", default-features = false }
 wry = "0.54"
-windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Media_SpeechSynthesis",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Media_Audio",
+    "Win32_Media_Speech",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_WinRT",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

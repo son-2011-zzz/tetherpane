@@ -19,6 +19,53 @@ use std::{env, path::PathBuf, process::ExitCode};
 
 type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[cfg(windows)]
+fn winrt<T: Send>(action: impl FnOnce() -> AppResult<T> + Send) -> AppResult<T> {
+    use std::sync::OnceLock;
+    use windows::{
+        core::HRESULT,
+        Win32::{
+            Foundation::RPC_E_CHANGED_MODE,
+            System::{
+                Com::CoIncrementMTAUsage,
+                WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+            },
+        },
+    };
+
+    // The bindings cache agile factories for the process lifetime. Keep the MTA
+    // alive as long as these cached pointers can be used.
+    static MTA: OnceLock<Result<(), HRESULT>> = OnceLock::new();
+    if let Err(code) = *MTA.get_or_init(|| {
+        unsafe { CoIncrementMTAUsage() }
+            .map(|_| ())
+            .map_err(|error| error.code())
+    }) {
+        return Err(windows::core::Error::from(code).into());
+    }
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+        Ok(()) => {
+            let _apartment = Apartment;
+            action()
+        }
+        Err(error) if error.code() == RPC_E_CHANGED_MODE => std::thread::scope(|scope| {
+            scope
+                .spawn(|| winrt(action))
+                .join()
+                .map_err(|_| "Windows runtime worker panicked")?
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[derive(Default)]
 struct Options {
     smoke: bool,
