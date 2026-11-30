@@ -4,6 +4,7 @@ members = [
     "crates/protocol",
     "apps/host-windows",
     "apps/desktop-windows",
+    "apps/installer-windows",
     "apps/relay",
 ]
 

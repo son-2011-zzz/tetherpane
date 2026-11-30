@@ -1,0 +1,66 @@
+:root {
+  color-scheme: light;
+  font: 15px/1.45 "Segoe UI", system-ui, sans-serif;
+  color: #172b32;
+  background: #f4f8f8;
+  accent-color: #0f766e;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 17px;
+  padding: 23px 30px;
+  color: white;
+  background: linear-gradient(115deg, #0f766e, #21434d);
+}
+
+h1 { margin: 0 0 4px; font-size: 25px; line-height: 1.18; font-weight: 650; }
+header p { display: flex; align-items: center; gap: 11px; margin: 0; font-size: 12px; }
+#version { color: #dcf7f2; }
+#standalone { padding: 2px 8px; border: 1px solid #ffffff5c; border-radius: 99px; }
+
+main { display: flex; flex: 1; padding: 22px 30px 21px; }
+form { width: 100%; display: flex; flex-direction: column; }
+#settings > label { display: block; margin-bottom: 5px; font-weight: 600; }
+#directory {
+  display: block;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #a4b9ba;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  background: white;
+}
+#directory[readonly] { background: #e9f1f0; }
+#choices { display: grid; gap: 7px; margin-top: 15px; }
+#choices label { display: flex; align-items: center; gap: 9px; }
+input[type="checkbox"] { width: 16px; height: 16px; margin: 0; }
+#confirmation { margin: 17px 0 0; color: #354e56; }
+#status { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; }
+#result { margin: 0; font-size: 20px; color: #105f58; }
+#message { margin: 6px 0; color: #354e56; overflow-wrap: anywhere; max-height: 62px; overflow: auto; }
+#status[data-state="failed"] #message { color: #a22b27; }
+progress { width: 100%; height: 11px; border: 0; border-radius: 10px; overflow: hidden; }
+progress::-webkit-progress-bar { background: #dcebea; }
+progress::-webkit-progress-value { background: #0f766e; }
+footer { display: flex; justify-content: flex-end; margin-top: 17px; }
+button {
+  padding: 9px 21px;
+  min-width: 110px;
+  border: 1px solid #0f766e;
+  border-radius: 7px;
+  color: white;
+  background: #0f766e;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 650;
+}
+button:hover { background: #115e59; }
+button:disabled { opacity: .6; cursor: wait; }
+:focus-visible { outline: 2px solid #0f766e; outline-offset: 3px; }

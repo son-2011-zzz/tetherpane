@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TetherPane Setup</title>
+  <link rel="stylesheet" href="/setup.css">
+  <script src="/setup.js" defer></script>
+</head>
+<body>
+  <header>
+    <img src="/icon.ico" width="48" height="48" alt="">
+    <div>
+      <h1 id="title">Install TetherPane Desktop</h1>
+      <p><span id="version"></span><span id="standalone">Zero-Python standalone</span></p>
+    </div>
+  </header>
+  <main>
+    <form id="setup">
+      <div id="settings">
+        <label for="directory" id="directory-label">Installation folder</label>
+        <input id="directory" type="text" autocomplete="off" spellcheck="false" required>
+        <div id="choices">
+          <label><input id="desktop" type="checkbox">Create Desktop shortcut</label>
+          <label><input id="start-menu" type="checkbox">Create Start Menu shortcut</label>
+          <label><input id="launch" type="checkbox">Launch TetherPane when finished</label>
+        </div>
+        <p id="confirmation" hidden>TetherPane and its shortcuts will be removed from this PC.</p>
+      </div>
+      <section id="status" aria-live="polite">
+        <h2 id="result" hidden></h2>
+        <p id="message"></p>
+        <progress id="progress" aria-label="Setup progress" max="100" value="0" hidden></progress>
+      </section>
+      <footer>
+        <button id="action" type="submit">Install</button>
+        <button id="finish" type="button" hidden>Finish</button>
+      </footer>
+    </form>
+  </main>
+</body>
+</html>
