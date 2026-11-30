@@ -1,6 +1,8 @@
 # TetherPane
 
-TetherPane connects Windows PCs and Android devices for remote display and input. On Windows, use **`dist\TetherPane-Setup.exe`** to install the desktop app with its remote control viewer, Android pairing, voice and chat, and automation tools.
+TetherPane is a Windows desktop companion for remote desktop and KVM, Android pairing, voice, and IDE automation. Its five-tab interface uses an obsidian and warm amber palette, supports seven languages, and includes a full-screen **Command Center (ACP)** for viewing and managing workflows as a node graph. The Windows app uses WinRT for speech and OCR and detects MCP integration for ten IDEs.
+
+Install the Windows companion with **`dist\TetherPane-Setup.exe`** and pair it with **`dist\TetherPane-android-debug.apk`** on Android.
 
 | Component | Location |
 | --- | --- |
@@ -13,13 +15,19 @@ TetherPane connects Windows PCs and Android devices for remote display and input
 
 ## Launch on Windows
 
-1. Double-click `dist\TetherPane-Setup.exe`. Setup installs for the current user in `%LOCALAPPDATA%\Programs\TetherPane` by default and offers Desktop and Start Menu shortcuts. Use **Settings → Apps → Installed apps** to uninstall TetherPane. You can also run the portable `dist\TetherPane.exe` directly.
+1. Double-click `dist\TetherPane-Setup.exe`. Setup installs for the current user in `%LOCALAPPDATA%\Programs\TetherPane` by default. Choose a custom folder or toggle the Desktop and Start Menu shortcuts before installing. The installer verifies the payload’s SHA-256 checksum before placing the executable and lets you switch between light and dark themes or Vietnamese and English at any step.
 2. Open **Remote Control** to scan the LAN, connect with a pairing or relay ticket, or start an encrypted local preview. **This PC & Displays** controls sharing, Android pairing, and displays.
 3. Close the window to keep TetherPane in the notification area. The tray can reopen the app, toggle sharing or the Privacy Curtain, or quit TetherPane.
 
-The installer and desktop app use Microsoft Edge WebView2. The desktop UI is embedded in the executable and uses native IPC. Voice, chat, playbooks, workflows, and the 13-tool stdio MCP server (`TetherPane.exe --mcp`) run in Rust without Python. The offline voice engine uses deterministic PCM detection and tone synthesis. Use `--synthetic` for simulated capture, audio, and input.
+Uninstall through **Settings → Apps → Installed apps**. You can also run the portable `dist\TetherPane.exe` directly.
 
-To build both executables on 64-bit Windows, run these commands from the repository root in PowerShell.
+## Architecture and Windows builds
+
+- [Windows desktop companion](apps/desktop-windows) embeds its WebView2 interface in the Rust executable and uses native IPC. It hosts voice, chat, playbooks, ACP workflows, and the stdio MCP server (`TetherPane.exe --mcp`). Use `--synthetic` for simulated capture, audio, and input.
+- [Windows installer](apps/installer-windows) is a separate Rust executable with its own WebView2 interface and a bundled desktop payload. The same executable handles setup and uninstall, including `--silent` and `--uninstall`.
+- [Headless Windows host](apps/host-windows), [Android client](apps/android), [web client](apps/web), and [cloud relay](apps/relay) are separate components for sharing, viewing, and relaying remote sessions. The Rust components share [protocol code](crates/protocol).
+
+Build the desktop executable first so setup can bundle it. Run these commands from the repository root in PowerShell on 64-bit Windows.
 
 ```powershell
 cargo build --release -p tetherpane-desktop -j 2

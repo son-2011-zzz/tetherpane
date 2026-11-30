@@ -1,66 +1,246 @@
 :root {
+  color-scheme: dark;
+  font: 14px/1.4 "Segoe UI", system-ui, sans-serif;
+  --canvas: #090a0d;
+  --panel: #111318;
+  --field: #0d0f14;
+  --control: #181b22;
+  --hover: #22252e;
+  --border: #2c303a;
+  --text: #f2efeb;
+  --muted: #a9aab4;
+  --accent: #e59c59;
+  --accent-text: #f0af73;
+  --accent-soft: #e59c5920;
+  --accent-border: #e59c594d;
+  --danger: #ff9d94;
+  color: var(--text);
+  background: var(--canvas);
+  accent-color: var(--accent);
+}
+
+:root[data-theme="light"] {
   color-scheme: light;
-  font: 15px/1.45 "Segoe UI", system-ui, sans-serif;
-  color: #172b32;
-  background: #f4f8f8;
-  accent-color: #0f766e;
+  --canvas: #f9f6f2;
+  --panel: #fffdfb;
+  --field: #fffbf7;
+  --control: #f2eae2;
+  --hover: #eae0d7;
+  --border: #dacfc5;
+  --text: #211a16;
+  --muted: #615851;
+  --accent-text: #804612;
+  --accent-soft: #e59c592b;
+  --accent-border: #ae6b2e73;
+  --danger: #a22520;
 }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  margin: 0;
+  background: radial-gradient(ellipse at 0 0, var(--accent-soft), transparent 50%) no-repeat;
+  background-size: 440px 210px;
+}
 
-header {
+.toolbar {
   display: flex;
   align-items: center;
-  gap: 17px;
-  padding: 23px 30px;
-  color: white;
-  background: linear-gradient(115deg, #0f766e, #21434d);
+  justify-content: space-between;
+  min-height: 56px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
 }
 
-h1 { margin: 0 0 4px; font-size: 25px; line-height: 1.18; font-weight: 650; }
-header p { display: flex; align-items: center; gap: 11px; margin: 0; font-size: 12px; }
-#version { color: #dcf7f2; }
-#standalone { padding: 2px 8px; border: 1px solid #ffffff5c; border-radius: 99px; }
-
-main { display: flex; flex: 1; padding: 22px 30px 21px; }
-form { width: 100%; display: flex; flex-direction: column; }
-#settings > label { display: block; margin-bottom: 5px; font-weight: 600; }
-#directory {
-  display: block;
-  width: 100%;
-  padding: 9px 11px;
-  border: 1px solid #a4b9ba;
-  border-radius: 6px;
-  font: inherit;
-  color: inherit;
-  background: white;
-}
-#directory[readonly] { background: #e9f1f0; }
-#choices { display: grid; gap: 7px; margin-top: 15px; }
-#choices label { display: flex; align-items: center; gap: 9px; }
-input[type="checkbox"] { width: 16px; height: 16px; margin: 0; }
-#confirmation { margin: 17px 0 0; color: #354e56; }
-#status { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; }
-#result { margin: 0; font-size: 20px; color: #105f58; }
-#message { margin: 6px 0; color: #354e56; overflow-wrap: anywhere; max-height: 62px; overflow: auto; }
-#status[data-state="failed"] #message { color: #a22b27; }
-progress { width: 100%; height: 11px; border: 0; border-radius: 10px; overflow: hidden; }
-progress::-webkit-progress-bar { background: #dcebea; }
-progress::-webkit-progress-value { background: #0f766e; }
-footer { display: flex; justify-content: flex-end; margin-top: 17px; }
-button {
-  padding: 9px 21px;
-  min-width: 110px;
-  border: 1px solid #0f766e;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border: 1px solid var(--accent-border);
   border-radius: 7px;
-  color: white;
-  background: #0f766e;
-  cursor: pointer;
-  font: inherit;
-  font-weight: 650;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 700;
+  letter-spacing: .01em;
 }
-button:hover { background: #115e59; }
-button:disabled { opacity: .6; cursor: wait; }
-:focus-visible { outline: 2px solid #0f766e; outline-offset: 3px; }
+
+.preferences, .language {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.language {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--field);
+}
+
+button, input { font: inherit; }
+button {
+  color: inherit;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.language button, .theme {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 27px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.language button:hover, .theme:hover { background: var(--hover); }
+.language button[aria-current="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.theme {
+  min-width: 34px;
+  min-height: 33px;
+  border-color: var(--border);
+  background: var(--control);
+  color: var(--text);
+  font-size: 17px;
+}
+
+main {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  max-width: 760px;
+  margin-inline: auto;
+  padding: 17px 24px 16px;
+}
+
+form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+}
+
+.intro {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.intro img { flex: none; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 25px; font-weight: 650; line-height: 1.16; }
+#version { margin-top: 3px; color: var(--muted); font-size: 12px; }
+
+#settings {
+  min-width: 0;
+  margin: 0;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--panel);
+}
+
+#directory-label { display: block; margin-bottom: 5px; font-weight: 600; }
+.folder { display: flex; gap: 8px; }
+#directory {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: inherit;
+  background: var(--field);
+}
+
+#choices { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; margin-top: 12px; }
+#choices label { display: flex; align-items: center; gap: 8px; }
+#choices label:last-child { grid-column: 1 / -1; }
+input[type="checkbox"] { flex: none; width: 15px; height: 15px; margin: 0; }
+#confirmation { margin-top: 12px; color: var(--muted); }
+
+#status {
+  display: grid;
+  gap: 8px;
+  margin-top: auto;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  min-width: 0;
+}
+
+.status-line { display: flex; align-items: flex-start; gap: 9px; }
+.status-line > div { min-width: 0; }
+.indicator {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+#result { font-size: 13px; line-height: 1.4; font-weight: 700; }
+#message { margin-top: 2px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#status[data-state="working"], #status[data-state="complete"] { border-color: var(--accent-border); }
+#status[data-state="failed"] #result, #status[data-state="browse_failed"] #result { color: var(--danger); }
+#status[data-state="failed"] .indicator, #status[data-state="browse_failed"] .indicator {
+  background: var(--danger);
+  box-shadow: none;
+}
+
+progress {
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  appearance: none;
+}
+progress::-webkit-progress-bar { background: var(--control); }
+progress::-webkit-progress-value { background: var(--accent); }
+#status[data-state="working"] progress::-webkit-progress-value {
+  background: repeating-linear-gradient(120deg, #e59c59 0 12px, #f7bc85 12px 19px, #e59c59 19px 24px);
+  background-size: 56px 100%;
+  animation: progress-stripes 900ms linear infinite;
+  transition: width 180ms ease-out;
+}
+@keyframes progress-stripes { to { background-position: 56px 0; } }
+
+footer { display: flex; justify-content: flex-end; }
+.primary, .secondary { border: 1px solid transparent; border-radius: 8px; }
+.primary {
+  min-width: 124px;
+  padding: 8px 16px;
+  color: #16110a;
+  background: #e59c59;
+}
+.primary:hover:not(:disabled) { background: #f2ae70; }
+.secondary { padding: 5px 11px; border-color: var(--border); background: var(--control); }
+.secondary:hover:not(:disabled) { background: var(--hover); }
+:disabled { opacity: .64; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  #status[data-state="working"] progress::-webkit-progress-value {
+    animation: none;
+    transition: none;
+  }
+}

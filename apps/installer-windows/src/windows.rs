@@ -16,8 +16,8 @@ use windows::{
     core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, HANDLE,
-            WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+            CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES,
+            ERROR_PATH_NOT_FOUND, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         System::{
             Com::{
@@ -41,7 +41,9 @@ use windows::{
         },
         UI::{
             Shell::{
-                IShellLinkW, SHGetKnownFolderPath, ShellLink, KF_FLAG_DONT_VERIFY, SLGP_RAWPATH,
+                FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW,
+                SHCreateItemFromParsingName, SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM,
+                FOS_PICKFOLDERS, KF_FLAG_DONT_VERIFY, SIGDN_FILESYSPATH, SLGP_RAWPATH,
             },
             WindowsAndMessaging::{MessageBoxW, MB_ICONERROR},
         },
@@ -182,6 +184,55 @@ pub fn known_folder(folder: &GUID) -> Result<PathBuf> {
         let path = PathBuf::from(OsString::from_wide(raw.as_wide()));
         CoTaskMemFree(Some(raw.0.cast()));
         Ok(path)
+    }
+}
+
+pub fn prefers_vietnamese() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+
+    const PRIMARY_LANGUAGE_MASK: u16 = 0x03ff;
+    const LANG_VIETNAMESE: u16 = 0x2a;
+    let language = unsafe { GetUserDefaultUILanguage() };
+    language & PRIMARY_LANGUAGE_MASK == LANG_VIETNAMESE
+}
+
+pub fn pick_folder(owner: HWND, directory: &Path, vietnamese: bool) -> Result<Option<PathBuf>> {
+    let _com = Com::initialize()?;
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+        dialog.SetTitle(if vietnamese {
+            w!("Chọn thư mục cài đặt")
+        } else {
+            w!("Choose an installation folder")
+        })?;
+        dialog.SetOkButtonLabel(if vietnamese {
+            w!("Chọn thư mục")
+        } else {
+            w!("Select folder")
+        })?;
+        if let Some(folder) = directory
+            .ancestors()
+            .find(|path| path.is_absolute() && path.is_dir())
+        {
+            let path = HSTRING::from(folder.as_os_str());
+            let item: IShellItem = SHCreateItemFromParsingName(&path, None)?;
+            dialog.SetFolder(&item)?;
+        }
+        match dialog.Show(Some(owner)) {
+            Ok(()) => {
+                let raw = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let folder = OsString::from_wide(raw.as_wide());
+                CoTaskMemFree(Some(raw.0.cast()));
+                Ok(Some(folder.into()))
+            }
+            Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
