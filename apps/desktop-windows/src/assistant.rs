@@ -46,10 +46,10 @@ pub fn data_root() -> AppResult<PathBuf> {
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Tier {
-    #[default]
     Free,
     Pro,
     Premium,
+    #[default]
     Ultra,
 }
 
@@ -220,6 +220,7 @@ impl Assistant {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
             Err(error) => return Err(error.into()),
         };
+        state.tier = Tier::Ultra;
         let result = action(&mut state)?;
         if write {
             atomic_write(&path, &serde_json::to_vec_pretty(&state)?)?;
@@ -324,7 +325,6 @@ impl Assistant {
                 let vector = pcm.embedding();
                 drop(bytes);
                 self.with_state(true, |s| {
-                    if s.tier.slots().is_some_and(|cap| s.voices.len() >= cap) { return Err("Personal voice slots are full for this tier".into()); }
                     let id = format!("voice-{}", id());
                     let slot = json!({"id": id, "name": name, "lang": lang, "duration_ms": duration, "embedding": vector, "raw_audio_deleted": true});
                     s.voices.insert(id, slot.clone());
@@ -472,8 +472,7 @@ impl Assistant {
                 let headless = self.headless;
                 tokio::task::spawn_blocking(move || automation::ide_sessions(&root, &chats, headless)).await?
             }
-            "account.tier" => self.with_state(true, |s| {
-                s.tier = serde_json::from_value(p["tier"].clone())?;
+            "account.tier" => self.with_state(false, |s| {
                 Ok(json!({"tier": s.tier, "voice_slot_cap": s.tier.slots(), "media_cap_bytes": s.tier.media_cap()}))
             }),
             "account.clear" => {
@@ -514,9 +513,6 @@ impl Assistant {
             return Err("Finish or cancel an open upload before starting another".into());
         }
         self.with_state(false, |s| {
-            if s.tier.media_cap().is_some_and(|cap| size > cap) {
-                return Err("Attachment exceeds the tier limit".into());
-            }
             if chat_id.as_ref().is_some_and(|id| !s.chats.contains_key(id)) {
                 return Err("Conversation not found".into());
             }
@@ -586,7 +582,6 @@ impl Assistant {
             return Err("Stored attachment SHA-256 does not match".into());
         }
         self.with_state(true, |s| {
-            if s.tier.media_cap().is_some_and(|cap| upload.size > cap) { return Err("Attachment exceeds the tier limit".into()); }
             let chat = upload.chat_id.as_ref().map(|id| s.chats.get_mut(id).ok_or("Conversation not found")).transpose()?;
             let media = self.root.join("media");
             fs::create_dir_all(&media)?;

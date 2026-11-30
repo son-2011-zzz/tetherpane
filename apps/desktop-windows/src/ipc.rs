@@ -308,7 +308,7 @@ impl App {
                     .await
             }
             "share.kvm.get" => self.local_api(Method::GET, "/local/v1/kvm", p, false).await,
-            "share.kvm.set" => self.local_api(Method::PUT, "/local/v1/kvm", p, true).await,
+            "share.kvm.set" => self.local_api(Method::PUT, "/local/v1/kvm", p, false).await,
             "share.clipboard.get" => {
                 self.local_api(Method::GET, "/local/v1/kvm/clipboard", p, true)
                     .await
@@ -354,10 +354,6 @@ impl App {
                 self.local_api(Method::POST, "/local/v1/relay/detach", p, false)
                     .await
             }
-            "share.entitlement" => {
-                self.local_api(Method::POST, "/local/v1/entitlement", p, false)
-                    .await
-            }
             "viewer.scan" => {
                 let probe = if self.smoke {
                     let sharing = self.sharing.lock().await;
@@ -381,12 +377,16 @@ impl App {
                         text(p, "ticket")?,
                         p["device_id"].as_str().unwrap_or("desktop"),
                         p["sharp"] == true,
+                        p["high_quality"] == true,
                     )
                     .await?,
                 );
                 Ok(viewing.current.as_ref().unwrap().poll(None))
             }
-            "viewer.loopback" => self.loopback(p["sharp"] == true).await,
+            "viewer.loopback" => {
+                self.loopback(p["sharp"] == true, p["high_quality"] == true)
+                    .await
+            }
             "viewer.disconnect" => {
                 self.viewing.lock().await.disconnect().await?;
                 Ok(json!({"connected": false}))
@@ -436,7 +436,7 @@ impl App {
         sharing.local.api(method, path, p).await
     }
 
-    async fn loopback(&self, sharp: bool) -> AppResult<Value> {
+    async fn loopback(&self, sharp: bool, high_quality: bool) -> AppResult<Value> {
         let mut viewing = self.viewing.lock().await;
         viewing.disconnect().await?;
         let state = LocalHost::new("127.0.0.1:0".parse()?, self.synthetic, true, None)?;
@@ -460,6 +460,7 @@ impl App {
                 text(&reply, "peer_ticket")?,
                 text(&reply, "device_id")?,
                 sharp,
+                high_quality,
             )
             .await
         }

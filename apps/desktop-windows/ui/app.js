@@ -96,11 +96,7 @@
   let speechTimer;
   let micDevices;
   let ideTargets = [];
-  let tier = "free";
-  let mediaCap = 5242880;
   let category = "feature";
-  let billing = "monthly";
-  const tierNames = {free:"Free",pro:"Pro",premium:"Premium",ultra:"Ultra"};
   const languageNames = {en:"English",vi:"Tiếng Việt",fr:"Français",de:"Deutsch",ja:"日本語",ko:"한국어",zh:"简体中文"};
   const systemTheme = matchMedia("(prefers-color-scheme: light)");
   const asList = (data, ...keys) => Array.isArray(data) ? data : keys.map(key => data?.[key]).find(Array.isArray) || [];
@@ -209,7 +205,6 @@
   click("brand", event => { event.preventDefault(); return openPage("connect"); });
   function openDialog(id) { if (!$(id).open) $(id).showModal(); }
   document.querySelectorAll("[data-dialog]").forEach(node => node.addEventListener("click",() => {
-    if (node.dataset.dialog === "plans") renderPlans();
     if (node.dataset.dialog === "keys") void guarded(loadBrain)();
     openDialog(node.dataset.dialog);
   }));
@@ -305,28 +300,6 @@
     $("legal-copy").replaceChildren(element("h3",t(title)),element("p",t(copy)));
     openDialog("legal");
   }));
-  const plans = [
-    ["pro","4.99","Personal voice and larger file uploads"],
-    ["premium","9.99","Recommended"],
-    ["ultra","19.90","4K 120fps · 4:4:4"]
-  ];
-  function renderPlans() {
-    $("plan-cards").replaceChildren(...plans.map(([code,price,caption]) => {
-      const card = element("article",undefined,"card plan-card");
-      const cost = billing === "yearly" ? (Number(price) * .83).toFixed(2) : price;
-      const upgrade = button(t("Upgrade") + " " + tierNames[code],async () => {
-        await ipc("account.tier",{tier:code});
-        await loadAccount(); $("plans").close();
-      });
-      upgrade.className = "primary";
-      card.append(element("h3",tierNames[code]),element("strong","$" + cost + " / " + t("month"),"price"),element("p",t(caption)),upgrade);
-      return card;
-    }));
-  }
-  segmented("billing",value => { billing = value; press("billing",value); renderPlans(); });
-  press("billing",billing);
-  click("sync-qr",async () => { await openPage("connect"); await makeQr(); $("plans").close(); });
-
   let invite;
   let kvmLinks = [];
   let kvmPeers = [];
@@ -344,7 +317,7 @@
     privacyEnabled = Boolean(state.privacy);
     renderSharingButtons();
     $("lan-address").value = discovery?.address || state.lan_addrs?.[0] || "";
-    for (const id of ["generate-qr", "virtual-enable", "virtual-disable", "toggle-privacy", "kvm-save", "clip-push", "clip-pull"]) $(id).disabled = !state.sharing;
+    for (const id of ["generate-qr", "virtual-enable", "virtual-disable", "toggle-privacy", "clip-push", "clip-pull"]) $(id).disabled = !state.sharing;
     if (!state.sharing) {
       invite = null;
       $("qr").hidden = true;
@@ -495,9 +468,9 @@
     showViewer({ connected: false });
     show("viewer-state", "Connecting…");
     try {
-      const sharp = on("sharp");
-      const result = kind === "loopback" ? await ipc("viewer.loopback", { sharp })
-        : await ipc("viewer.connect", { address: val("address"), ticket: val("ticket"), device_id: deviceId, relay: on("use-relay"), sharp });
+      const quality = { sharp: on("sharp"), high_quality: on("high-quality") };
+      const result = kind === "loopback" ? await ipc("viewer.loopback", quality)
+        : await ipc("viewer.connect", { address: val("address"), ticket: val("ticket"), device_id: deviceId, relay: on("use-relay"), ...quality });
       mode = kind;
       showViewer(result.status);
       void pollViewer();
@@ -621,7 +594,6 @@
     clones = result.slots;
     choose("language", catalog.languages, item => item.id, item => languageNames[item.id] || item.label, val("language") || language);
     voiceOptions();
-    show("clone-slots", clones.length + " / " + (result.cap ?? t("Unlimited")) + " · " + t("Raw WAV purged"));
     list("clones", clones, clone => [
       element("span", clone.name + " · " + t("Raw WAV purged")),
       button(t("Remove"), async () => { await ipc("voice.clone.delete", { id: clone.id }); await loadVoices(); }),
@@ -974,9 +946,6 @@
     recognitionHint = "";
     try { await transcribeChat(bytes); } finally { bytes.fill(0); event.target.value = ""; }
   });
-  function renderMediaLimit() {
-    show("media-limit",mediaCap === null ? t("Unlimited attachments") : "≤ " + Math.round(mediaCap / 1048576) + " MB · " + t(tierNames[tier] || tier));
-  }
   document.querySelectorAll("[data-file]").forEach(node => node.addEventListener("click",() => {
     $("chat-file").accept = node.dataset.file; $("chat-file").click();
   }));
@@ -984,7 +953,6 @@
     const file = event.target.files[0];
     if (!file) return;
     const id = (conversation || await createChat()).id;
-    if (mediaCap !== null && file.size > mediaCap) throw new Error(t("This file exceeds your tier limit."));
     const sha256 = file.size <= 5242880 && crypto.subtle ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await file.arrayBuffer())),byte => byte.toString(16).padStart(2,"0")).join("") : undefined;
     const upload = await ipc("media.begin",{chat_id:id,filename:file.name,size:file.size,sha256});
     try {
@@ -1104,15 +1072,9 @@
   });
 
   async function loadAccount() {
-    const [state, devices, relay, startup] = await Promise.all([
-      ipc("assistant.status"), ipc("share.devices"), ipc("share.relay.status"), ipc("account.startup"),
+    const [devices, relay, startup] = await Promise.all([
+      ipc("share.devices"), ipc("share.relay.status"), ipc("account.startup"),
     ]);
-    tier = state.tier || "free";
-    show("tier", tierNames[tier] || tier);
-    mediaCap = state.media_cap_bytes === undefined ? 5242880 : state.media_cap_bytes;
-    renderMediaLimit();
-    show("tier-summary", (state.voice_slot_cap ?? "Unlimited") + " personal voices · " +
-      (state.media_cap_bytes === null ? "Unlimited attachment size" : state.media_cap_bytes / 1048576 + " MiB per attachment"));
     $("startup").checked = startup.enabled;
     relayState = relay;
     pairedDevices = asList(devices,"devices");
@@ -1133,12 +1095,6 @@
   }
   change("startup", async () => {
     try { await ipc("account.startup", { enabled: on("startup") }); } finally { await loadAccount(); }
-  });
-  click("entitlement-install", async () => {
-    await ipc("share.entitlement", { entitlement_ticket: val("entitlement") });
-    $("entitlement").value = "";
-    await loadAccount();
-    notify("Sharing entitlement installed.");
   });
   click("relay-attach", async () => {
     await ipc("share.relay.attach", { relay_url: val("relay-url"), relay_ticket: val("relay-ticket") });
@@ -1456,7 +1412,6 @@ Conversation|Cuộc trò chuyện|Conversation|Unterhaltung|会話|대화|对话
 Show archived conversations|Hiện cuộc trò chuyện đã lưu trữ|Afficher les conversations archivées|Archivierte Unterhaltungen anzeigen|アーカイブ済みの会話を表示|보관된 대화 표시|显示已归档的对话
 New conversation|Cuộc trò chuyện mới|Nouvelle conversation|Neue Unterhaltung|新しい会話|새 대화|新建对话
 No conversations yet.|Chưa có cuộc trò chuyện nào.|Aucune conversation.|Noch keine Unterhaltungen.|会話はまだありません。|아직 대화가 없습니다.|暂无对话。
-Upgrade Pro / Premium / Ultra|Nâng cấp Pro / Premium / Ultra|Passer à Pro / Premium / Ultra|Upgrade auf Pro / Premium / Ultra|Pro / Premium / Ultra に変更|Pro / Premium / Ultra 업그레이드|升级到 Pro / Premium / Ultra
 ACP Mode|Chế độ ACP|Mode ACP|ACP-Modus|ACP モード|ACP 모드|ACP 模式
 Pair Your Phone|Ghép nối điện thoại|Associer votre téléphone|Telefon koppeln|スマートフォンをペアリング|휴대전화 페어링|配对手机
 Scan QR|Quét mã QR|Scanner le QR|QR scannen|QR を読み取る|QR 스캔|扫描二维码
@@ -1524,6 +1479,11 @@ Save topology|Lưu bố trí màn hình|Enregistrer la disposition|Anordnung spe
 Share clipboard text|Chia sẻ văn bản trong bảng tạm|Partager le texte du presse-papiers|Text aus der Zwischenablage teilen|クリップボードのテキストを共有|클립보드 텍스트 공유|共享剪贴板文本
 Copy shared text|Sao chép văn bản được chia sẻ|Copier le texte partagé|Geteilten Text kopieren|共有テキストをコピー|공유 텍스트 복사|复制共享文本
 Plan & Devices|Gói cước & Thiết bị|Forfait et appareils|Tarif und Geräte|プランとデバイス|요금제 및 기기|套餐与设备
+✦ Ultra · Full Unlocked|✦ Ultra · Mở khóa toàn bộ|✦ Ultra · Tout débloqué|✦ Ultra · Alles freigeschaltet|✦ Ultra · すべて利用可能|✦ Ultra · 모든 기능 잠금 해제|✦ Ultra · 全部已解锁
+4K @ 120 fps · 4:4:4 · 4 virtual display presets · 4-edge KVM · Unlimited voice and media|4K ở 120 fps · 4:4:4 · 4 cấu hình màn hình ảo · KVM 4 cạnh · Giọng nói và tệp đa phương tiện không giới hạn|4K à 120 i/s · 4:4:4 · 4 préréglages d’écran virtuel · KVM sur 4 bords · Voix et médias illimités|4K mit 120 fps · 4:4:4 · 4 Voreinstellungen für virtuelle Displays · KVM an 4 Bildschirmkanten · Unbegrenzte Stimmen und Medien|4K 120 fps · 4:4:4 · 仮想ディスプレイプリセット4種 · 画面の4辺でKVM切替 · 音声とメディアは無制限|4K 120fps · 4:4:4 · 가상 디스플레이 프리셋 4개 · 화면 4면 KVM · 음성 및 미디어 무제한|4K 120 帧/秒 · 4:4:4 · 4 种虚拟显示器预设 · 四边 KVM · 语音和媒体不限
+4K @ 120 fps|4K ở 120 fps|4K à 120 i/s|4K mit 120 fps|4K 120 fps|4K 120fps|4K 120 帧/秒
+Voice slots: Unlimited|Số giọng nói: Không giới hạn|Nombre de voix : illimité|Stimmenplätze: Unbegrenzt|音声スロット：無制限|음성 슬롯: 무제한|语音名额：不限
+File and video size: Unlimited|Dung lượng tệp và video: Không giới hạn|Taille des fichiers et vidéos : illimitée|Datei- und Videogröße: Unbegrenzt|ファイルと動画のサイズ：無制限|파일 및 동영상 크기: 무제한|文件和视频大小：不限
 Device Lock|Khóa thiết bị|Verrouiller l’appareil|Gerät sperren|デバイスをロック|기기 잠그기|锁定设备
 Unlock|Mở khóa|Déverrouiller|Entsperren|ロック解除|잠금 해제|解锁
 Revoke|Thu hồi quyền|Révoquer|Widerrufen|取り消す|접근 취소|撤销
@@ -1543,7 +1503,6 @@ Stop|Dừng|Arrêter|Stopp|停止|중지|停止
 Copy|Sao chép|Copier|Kopieren|コピー|복사|复制
 Save|Lưu|Enregistrer|Speichern|保存|저장|保存
 Close|Đóng|Fermer|Schließen|閉じる|닫기|关闭
-Free|Miễn phí|Gratuit|Kostenlos|無料|무료|免费
 Cancel|Hủy|Annuler|Abbrechen|キャンセル|취소|取消
 Pin|Ghim|Épingler|Anheften|ピン留め|고정|置顶
 Unpin|Bỏ ghim|Désépingler|Lösen|ピン留めを解除|고정 해제|取消置顶
@@ -1641,14 +1600,6 @@ Security Terms|Điều khoản bảo mật|Conditions de sécurité|Sicherheitsb
 Privacy Policy|Chính sách quyền riêng tư|Politique de confidentialité|Datenschutzerklärung|プライバシーポリシー|개인정보 처리방침|隐私政策
 Third-Party Licenses|Giấy phép bên thứ ba|Licences tierces|Drittanbieterlizenzen|サードパーティライセンス|타사 라이선스|第三方许可证
 Clear Local Data|Xóa dữ liệu cục bộ|Effacer les données locales|Lokale Daten löschen|ローカルデータを消去|로컬 데이터 지우기|清除本地数据
-Plans & Upgrades|Gói cước và nâng cấp|Forfaits et options|Tarife und Upgrades|プランとアップグレード|요금제 및 업그레이드|套餐与升级
-Monthly|Hằng tháng|Mensuel|Monatlich|月払い|월간|按月
-Yearly −17%|Hằng năm −17%|Annuel −17 %|Jährlich −17 %|年払い −17%|연간 −17%|按年 −17%
-Recommended|Đề xuất|Recommandé|Empfohlen|おすすめ|추천|推荐
-Upgrade|Nâng cấp|Mettre à niveau|Upgrade|アップグレード|업그레이드|升级
-month|tháng|mois|Monat|月|월|月
-Sync QR|Đồng bộ mã QR|Synchroniser le QR|QR synchronisieren|QR を同期|QR 동기화|同步二维码
-Install entitlement|Cài giấy phép|Installer un droit d’accès|Berechtigung installieren|利用権をインストール|이용 권한 설치|安装授权
 Information|Thông tin|Informations|Informationen|情報|정보|信息
 API key for this session|Khóa API cho phiên này|Clé API pour cette session|API-Schlüssel für diese Sitzung|このセッションの API キー|이 세션의 API 키|本次会话的 API 密钥
 Transcript|Bản chép lời|Transcription|Transkript|文字起こし|텍스트 기록|转录文本
@@ -1687,16 +1638,13 @@ Run Tool|Chạy công cụ|Exécuter l’outil|Werkzeug ausführen|ツールを�
 SHA-256 verified|Đã xác minh SHA-256|SHA-256 vérifié|SHA-256 geprüft|SHA-256 検証済み|SHA-256 확인됨|已验证 SHA-256
 Save assistant settings|Lưu cài đặt trợ lý|Enregistrer les réglages de l’assistant|Assistenteneinstellungen speichern|アシスタント設定を保存|어시스턴트 설정 저장|保存助手设置
 Scrub and stage|Ẩn dữ liệu nhạy cảm và chuẩn bị|Anonymiser et préparer|Bereinigen und vormerken|機密情報を除いて準備|민감 정보 제거 후 준비|清理并暂存
-Signed entitlement|Giấy phép đã ký|Droit d’accès signé|Signierte Berechtigung|署名済み利用権|서명된 이용 권한|已签名的授权
 Task|Nhiệm vụ|Tâche|Aufgabe|タスク|작업|任务
 The installed backend cannot delete workflows.|Phiên bản hiện tại chưa hỗ trợ xóa quy trình.|Le moteur installé ne peut pas supprimer les flux.|Die installierte Engine kann keine Workflows löschen.|インストール済みのエンジンはワークフローを削除できません。|설치된 엔진은 워크플로를 삭제할 수 없습니다.|已安装的后端不支持删除工作流。
 The installed backend cannot execute this node type.|Phiên bản hiện tại chưa chạy được loại nút này.|Le moteur installé ne peut pas exécuter ce type de nœud.|Die installierte Engine kann diesen Knotentyp nicht ausführen.|インストール済みのエンジンはこの種類のノードを実行できません。|설치된 엔진은 이 노드 유형을 실행할 수 없습니다.|已安装的后端不支持执行此节点类型。
 This backend forwards coordinator and agent inputs through the local workflow.|Phiên bản này chuyển dữ liệu của bộ điều phối và tác tử qua quy trình cục bộ.|Ce moteur transmet les entrées du coordinateur et de l’agent au flux local.|Diese Engine leitet Koordinator- und Agenteneingaben lokal weiter.|このエンジンはコーディネーターとエージェントの入力をローカル処理に渡します。|이 엔진은 코디네이터와 에이전트의 입력을 로컬 워크플로로 전달합니다.|此后端通过本地工作流转发协调者和智能体的输入。
-This file exceeds your tier limit.|Tệp vượt quá giới hạn dung lượng của gói hiện tại.|Ce fichier dépasse la limite de votre forfait.|Diese Datei überschreitet das Limit Ihres Tarifs.|ファイルがプランの上限を超えています。|파일 크기가 요금제 한도를 초과합니다.|此文件超出套餐限制。
 Tool finished.|Công cụ đã chạy xong.|Outil terminé.|Werkzeug fertig.|ツールの実行が完了しました。|도구 실행을 완료했습니다.|工具运行完毕。
 Trusted publisher public key|Khóa công khai của nhà phát hành tin cậy|Clé publique de l’éditeur de confiance|Öffentlicher Schlüssel des vertrauenswürdigen Herausgebers|信頼する発行元の公開鍵|신뢰하는 게시자의 공개 키|受信任发布者的公钥
 Type|Loại|Type|Typ|種類|유형|类型
-Unlimited attachments|Tệp đính kèm không giới hạn|Pièces jointes illimitées|Unbegrenzte Anhänge|添付ファイルは無制限|첨부 파일 무제한|附件不限
 Use my API key|Dùng khóa API của tôi|Utiliser ma clé API|Eigenen API-Schlüssel verwenden|自分の API キーを使う|내 API 키 사용|使用我的 API 密钥
 Use provider default|Dùng mặc định của nhà cung cấp|Utiliser le modèle par défaut du fournisseur|Anbietervorgabe verwenden|プロバイダーの既定値を使用|제공업체 기본값 사용|使用提供商的默认模型
 Verify signature|Xác minh chữ ký|Vérifier la signature|Signatur prüfen|署名を検証|서명 확인|验证签名
@@ -1752,7 +1700,7 @@ Copied.|Đã sao chép.|Copié.|Kopiert.|コピーしました。|복사했습�
     show("share-state",t(statusText === "Ready" ? "Active" : "Paused"));
     show("qr-empty",t(statusText === "Ready" ? "Preparing invite…" : "Sharing is off"));
     renderSharingButtons(); renderDisplays(); renderInvite(); renderLinks(); renderDevices();
-    renderIdes(); renderSessions(); renderMessages(); renderMediaLimit(); renderHardware(); renderPlans(); renderGraph(); renderNodePicker();
+    renderIdes(); renderSessions(); renderMessages(); renderHardware(); renderGraph(); renderNodePicker();
     if (!chats.length) choose("chats",[{id:"",title:t("New conversation")}],item => item.id,item => item.title);
   }
 

@@ -1,12 +1,13 @@
-use std::{collections::BTreeSet, io::Cursor};
+use std::{collections::BTreeSet, fs, io::Cursor};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
+use tetherpane_protocol::{EntitlementClaims, SignedEntitlementTicket, Tier};
 
 use crate::{
     assistant::Assistant,
-    automation, desktop,
+    automation, desktop, host,
     ipc::{self, App},
     mcp, voice, AppResult,
 };
@@ -456,23 +457,31 @@ async fn clone_and_chat_state_is_shared_across_engine_instances() -> AppResult<(
     let temp = tempfile::tempdir()?;
     let gui = Assistant::open(temp.path().to_owned(), true)?;
     let mcp = Assistant::open(temp.path().to_owned(), true)?;
+    let capabilities = json!({"tier":"ultra","voice_slot_cap":null,"media_cap_bytes":null});
+    let status = gui.status()?;
+    for (key, expected) in capabilities.as_object().unwrap() {
+        assert_eq!(status.get(key), Some(expected));
+    }
     let pcm = voice::pcm_wav(&[200; 800], 8000);
     let input = json!({"name":"Example","audio_wav_b64":STANDARD.encode(&pcm)});
     let cloned = gui.dispatch("voice.clone.create", &input).await?;
     assert_eq!(cloned["raw_audio_deleted"], true);
-    assert!(mcp.dispatch("voice.clone.create", &input).await.is_err());
-    assert!(!std::fs::read_to_string(temp.path().join("state.json"))?
-        .contains(input["audio_wav_b64"].as_str().unwrap()));
-    for (tier, cap) in [
-        ("free", Some(1)),
-        ("pro", Some(2)),
-        ("premium", Some(5)),
-        ("ultra", None),
-    ] {
+    let other = mcp.dispatch("voice.clone.create", &input).await?;
+    assert_ne!(cloned["id"], other["id"]);
+    let path = temp.path().join("state.json");
+    let state = fs::read_to_string(&path)?;
+    assert!(!state.contains(input["audio_wav_b64"].as_str().unwrap()));
+    let mut legacy: Value = serde_json::from_str(&state)?;
+    for tier in ["free", "pro", "premium"] {
+        legacy["tier"] = json!(tier);
+        fs::write(&path, serde_json::to_vec(&legacy)?)?;
         assert_eq!(
-            gui.dispatch("account.tier", &json!({"tier":tier})).await?["voice_slot_cap"],
-            json!(cap)
+            gui.dispatch("account.tier", &json!({"tier":tier})).await?,
+            capabilities
         );
+        let voices = mcp.dispatch("voice.clone.list", &json!({})).await?;
+        assert_eq!(voices.get("cap"), Some(&Value::Null));
+        assert_eq!(voices["slots"].as_array().unwrap().len(), 2);
     }
     let chat = mcp.dispatch("chat.create", &json!({"title":"One"})).await?;
     let updated = gui
@@ -482,6 +491,57 @@ async fn clone_and_chat_state_is_shared_across_engine_instances() -> AppResult<(
         mcp.dispatch("chat.get", &json!({"id":chat["id"]})).await?,
         updated
     );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path)?)?["tier"],
+        "ultra"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_host_restores_four_edge_kvm_from_a_legacy_identity() -> AppResult<()> {
+    use axum::http::Method;
+
+    let temp = tempfile::tempdir()?;
+    let path = host::identity_path(temp.path());
+    let open = || host::LocalHost::new(host::offline_address(), true, false, Some(path.clone()));
+    let local = open()?;
+    let peers: Vec<_> = ["top", "right", "bottom", "left"]
+        .into_iter()
+        .map(|edge| json!({"peer_host_id":edge,"peer_name":edge,"os_platform":"windows","edge":edge,"status":"configured"}))
+        .collect();
+    local
+        .api(
+            Method::PUT,
+            "/local/v1/kvm",
+            &json!({"enabled":true,"clipboard_sync_enabled":true,"peers":peers}),
+        )
+        .await?;
+    let active = local.state.entitlement.read().unwrap().clone();
+    let legacy = EntitlementClaims::for_tier(
+        "old-ticket",
+        &active.user_id,
+        &active.host_id,
+        &active.hardware_fp_hash,
+        Tier::Free,
+        active.issued_at_unix,
+        active.expires_at_unix,
+    );
+    let token = SignedEntitlementTicket::sign(&local.state.host_signing_key, &legacy)?;
+    let mut identity: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    identity["entitlement"] = json!(token.encode_compact());
+    fs::write(&path, serde_json::to_vec(&identity)?)?;
+    drop(local);
+
+    let reopened = open()?;
+    assert_eq!(reopened.state.host_id, active.host_id);
+    assert_eq!(reopened.state.tier_caps(), Tier::Ultra.capabilities());
+    let kvm = reopened
+        .api(Method::GET, "/local/v1/kvm", &json!({}))
+        .await?;
+    assert_eq!(kvm["mesh"]["enabled"], true);
+    assert_eq!(kvm["mesh"]["clipboard_sync_enabled"], true);
+    assert_eq!(kvm["mesh"]["peers"], json!(peers));
     Ok(())
 }
 
@@ -490,13 +550,16 @@ async fn media_rejects_wrong_size_digest_and_offset() -> AppResult<()> {
     let temp = tempfile::tempdir()?;
     let assistant = Assistant::open(temp.path().to_owned(), true)?;
     let hash = "0".repeat(64);
-    assert!(assistant
+    let large_upload = assistant
         .dispatch(
             "media.begin",
-            &json!({"filename":"a","sha256":hash,"size":5*1024*1024+1})
+            &json!({"filename":"large.mp4","size":100_u64*1024*1024*1024}),
         )
-        .await
-        .is_err());
+        .await?;
+    assert_eq!(
+        assistant.dispatch("media.cancel", &large_upload).await?["cancelled"],
+        true
+    );
     let info = assistant
         .dispatch(
             "media.begin",

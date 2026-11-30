@@ -15,8 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
     Router,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tetherpane_host::{
@@ -27,6 +26,7 @@ use tetherpane_host::{
     relay_client::{self, AttachRequest},
     state::{HostConfig, HostState, PairedDeviceRecord},
 };
+use tetherpane_protocol::{EntitlementClaims, Tier};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time};
 use tower::ServiceExt;
 
@@ -45,7 +45,6 @@ struct Identity {
     host_id: String,
     signing_key: [u8; 32],
     devices: HashMap<String, PairedDeviceRecord>,
-    entitlement: Option<String>,
     #[serde(default)]
     kvm: Option<KvmMeshState>,
 }
@@ -64,11 +63,6 @@ impl LocalHost {
         preview: bool,
         identity: Option<PathBuf>,
     ) -> AppResult<Arc<Self>> {
-        let verifying_key = if identity.is_some() {
-            entitlement_key()?
-        } else {
-            None
-        };
         let mut state = HostState::new(HostConfig {
             bind_addr: addr.to_string(),
             capture_mode: if synthetic {
@@ -79,9 +73,9 @@ impl LocalHost {
             privacy_software_only: synthetic || preview,
             audio_synthetic_only: synthetic,
             input_dry_run: synthetic || preview,
-            entitlement_verifying_key: verifying_key,
             ..HostConfig::default()
         });
+        let mut saved_mesh = None;
         if let Some(file) = &identity {
             match fs::read(file) {
                 Ok(bytes) => {
@@ -89,39 +83,37 @@ impl LocalHost {
                     let state = Arc::get_mut(&mut state).expect("fresh sharing state");
                     state.host_id = saved.host_id.clone();
                     state.host_signing_key = SigningKey::from_bytes(&saved.signing_key);
-                    state.entitlement_verifying_key =
-                        verifying_key.unwrap_or_else(|| state.host_verifying_key());
-                    state.entitlement.get_mut().unwrap().host_id = saved.host_id.clone();
+                    state.entitlement_verifying_key = state.host_verifying_key();
                     *state.devices.get_mut().unwrap() = saved.devices;
                     *state.kvm.get_mut().unwrap() = KvmManager::new(saved.host_id);
-                    if let Some(token) = saved.entitlement {
-                        let _ = state.apply_entitlement_token(&token);
-                    }
-                    if let Some(mesh) = saved.kvm {
-                        let mode = state.tier_caps().kvm_mode;
-                        let _ = state.kvm.get_mut().unwrap().update_mesh(
-                            mesh.enabled,
-                            mesh.clipboard_sync_enabled,
-                            mesh.peers,
-                            mode,
-                        );
-                    }
+                    saved_mesh = saved.kvm;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        if preview {
+        {
             let mut claims = state.entitlement.write().unwrap();
-            *claims = tetherpane_protocol::EntitlementClaims::for_tier(
-                "preview",
-                "local",
+            *claims = EntitlementClaims::for_tier(
+                "local-ultra",
+                "local-user",
                 &state.host_id,
                 &state.hardware_fp_hash,
-                tetherpane_protocol::Tier::Ultra,
+                Tier::Ultra,
                 claims.issued_at_unix,
                 claims.expires_at_unix,
             );
+        }
+        if let Some(mesh) = saved_mesh {
+            let mode = state.tier_caps().kvm_mode;
+            if let Err(error) = state.kvm.write().unwrap().update_mesh(
+                mesh.enabled,
+                mesh.clipboard_sync_enabled,
+                mesh.peers,
+                mode,
+            ) {
+                tracing::warn!(%error, "Could not restore the saved KVM topology");
+            }
         }
         let router = build_router(state.clone());
         let local = Arc::new(Self {
@@ -143,7 +135,6 @@ impl LocalHost {
             host_id: self.state.host_id.clone(),
             signing_key: self.state.host_signing_key.to_bytes(),
             devices: self.state.devices.read().unwrap().clone(),
-            entitlement: self.state.cached_entitlement_token.read().unwrap().clone(),
             kvm: Some(self.state.kvm.read().unwrap().snapshot()),
         };
         atomic_write(file, &serde_json::to_vec(&snapshot)?)
@@ -151,8 +142,7 @@ impl LocalHost {
 
     pub async fn api(&self, method: Method, uri: &str, body: &Value) -> AppResult<Value> {
         let changed = method != Method::GET
-            && (uri.starts_with("/local/v1/devices/")
-                || matches!(uri, "/local/v1/entitlement" | "/local/v1/kvm"));
+            && (uri.starts_with("/local/v1/devices/") || uri == "/local/v1/kvm");
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
@@ -302,20 +292,6 @@ async fn transport_only(
         }
     }
     response
-}
-
-fn entitlement_key() -> AppResult<Option<VerifyingKey>> {
-    let Ok(value) = env::var("ENTITLEMENT_ED25519_PUBLIC_KEY_B64") else {
-        return Ok(None);
-    };
-    if value.trim().is_empty() {
-        return Ok(None);
-    }
-    let bytes = STANDARD
-        .decode(value.trim())?
-        .try_into()
-        .map_err(|_| "Expected a 32-byte entitlement signing key")?;
-    Ok(Some(VerifyingKey::from_bytes(&bytes)?))
 }
 
 pub async fn attach_configured_relay(local: &LocalHost) {

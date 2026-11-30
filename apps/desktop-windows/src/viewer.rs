@@ -186,6 +186,7 @@ impl Viewer {
         ticket: &str,
         device_id: &str,
         sharp: bool,
+        high_quality: bool,
     ) -> AppResult<Self> {
         if ticket.trim().is_empty() {
             return Err("Enter a pairing or relay ticket first".into());
@@ -203,15 +204,20 @@ impl Viewer {
         let key = EphemeralKeyPair::generate();
         let (mut socket, _) =
             time::timeout(Duration::from_secs(8), connect_async(request)).await??;
+        let (max_w, max_h, max_fps) = if high_quality {
+            (3840, 2160, 120)
+        } else {
+            (1920, 1080, 30)
+        };
         let hello = ControlMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             client_ephemeral_pub_b64: key.public_key_b64(),
             device_id: device_id.to_owned(),
             capabilities: ClientCapabilities {
                 codecs: vec!["mjpeg".into()],
-                max_w: 1920,
-                max_h: 1080,
-                max_fps: 30,
+                max_w,
+                max_h,
+                max_fps,
                 chroma_444: sharp,
                 stylus: false,
                 audio: false,
