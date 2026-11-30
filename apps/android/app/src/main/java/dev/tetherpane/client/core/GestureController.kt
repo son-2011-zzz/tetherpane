@@ -43,7 +43,6 @@ data class PointerSample(
 
 data class GestureResult(
     val events: List<InputEventDto> = emptyList(),
-    val tierGateRequired: SubscriptionTier? = null,
     val holdFeedbackTriggered: Boolean = false,
 )
 
@@ -52,11 +51,10 @@ data class GestureResult(
  * - Direct Touch & Virtual Trackpad relative delta cursor modes
  * - 320ms hold-and-drag window movement vs 320ms hold-and-lift right-click
  * - Simultaneous two-finger left/right mouse button hold while dragging
- * - Wacom/Stylus pressure, tilt, and orientation forwarding (Ultra tier gated)
+ * - Wacom/Stylus pressure, tilt, and orientation forwarding
  */
 class GestureController(
     var mode: InputMode = InputMode.DIRECT_TOUCH,
-    var tier: SubscriptionTier = SubscriptionTier.FREE,
     var viewportWidth: Float = 1920f,
     var viewportHeight: Float = 1080f,
     var trackpadSensitivity: Float = 1.35f,
@@ -163,12 +161,6 @@ class GestureController(
     }
 
     private fun handleStylusEvent(action: PointerAction, sample: PointerSample): GestureResult {
-        if (!TierCapabilities.isAllowed(tier, GatedFeature.STYLUS_PRESSURE_TILT)) {
-            return GestureResult(
-                events = emptyList(),
-                tierGateRequired = SubscriptionTier.ULTRA,
-            )
-        }
         val normX = normalizeX(sample.x)
         val normY = normalizeY(sample.y)
         cursorX = normX

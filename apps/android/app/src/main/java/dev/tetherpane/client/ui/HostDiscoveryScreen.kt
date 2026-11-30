@@ -65,15 +65,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import dev.tetherpane.client.core.GatedFeature
 import dev.tetherpane.client.core.QrCodeAnalyzer
-import dev.tetherpane.client.core.SubscriptionTier
-import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.core.WireProtocol
 import dev.tetherpane.client.data.TetherPaneViewModel
 import dev.tetherpane.client.ui.components.BadgeVariant
 import dev.tetherpane.client.ui.components.StatusBadge
-import dev.tetherpane.client.ui.components.TierGateBanner
 import dev.tetherpane.client.ui.theme.TetherPaneColors
 import java.util.concurrent.Executors
 
@@ -166,7 +162,7 @@ fun HostDiscoveryScreen(
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings and Billing",
+                            contentDescription = "Settings",
                             tint = TetherPaneColors.TextPrimary,
                         )
                     }
@@ -338,16 +334,6 @@ fun HostDiscoveryScreen(
                     }
                 }
 
-                if (!TierCapabilities.isAllowed(account.tier, GatedFeature.CLOUD_RELAY_4G_5G)) {
-                    item {
-                        TierGateBanner(
-                            requiredTier = SubscriptionTier.PRO,
-                            message = "Connect to your Windows PC from anywhere over 4G/5G with zero-knowledge X25519 + AES-256-GCM relay.",
-                            onUpgradeClick = onOpenSettings,
-                        )
-                    }
-                }
-
                 if (cloudHosts.isEmpty()) {
                     item {
                         EmptySectionCard(
@@ -357,14 +343,11 @@ fun HostDiscoveryScreen(
                     }
                 } else {
                     items(cloudHosts, key = { it.hostId }) { entry ->
-                        val relayAllowed = TierCapabilities.isAllowed(account.tier, GatedFeature.CLOUD_RELAY_4G_5G)
                         val variant = when {
-                            !relayAllowed -> BadgeVariant.PLAN_LOCKED
                             entry.relayOnline -> BadgeVariant.ONLINE_RELAY
                             else -> BadgeVariant.OFFLINE
                         }
                         val label = when {
-                            !relayAllowed -> "PRO RELAY"
                             entry.relayOnline -> "ONLINE RELAY"
                             else -> "OFFLINE"
                         }
@@ -374,11 +357,8 @@ fun HostDiscoveryScreen(
                             badgeText = label,
                             badgeVariant = variant,
                             onConnect = {
-                                if (viewModel.connectCloudHost(entry)) {
-                                    onOpenStream(entry.hostId)
-                                } else {
-                                    onOpenSettings()
-                                }
+                                viewModel.connectCloudHost(entry)
+                                onOpenStream(entry.hostId)
                             },
                         )
                     }

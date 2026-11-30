@@ -1,5 +1,6 @@
 package dev.tetherpane.client
 
+import dev.tetherpane.client.core.BillingUiState
 import dev.tetherpane.client.core.E2eeCrypto
 import dev.tetherpane.client.core.GatedFeature
 import dev.tetherpane.client.core.KvmMode
@@ -7,6 +8,7 @@ import dev.tetherpane.client.core.OfflineEntitlementClaims
 import dev.tetherpane.client.core.StreamQualityConfig
 import dev.tetherpane.client.core.SubscriptionTier
 import dev.tetherpane.client.core.TierCapabilities
+import dev.tetherpane.client.data.AccountProfileState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -15,6 +17,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TierCapabilitiesTest {
+
+    @Test
+    fun freshInstallAndSignedInAccountHaveFullUltraCapabilities() {
+        val state = BillingUiState()
+        val spec = TierCapabilities.specFor()
+
+        assertEquals(SubscriptionTier.ULTRA, state.activeTier)
+        assertEquals(SubscriptionTier.ULTRA, AccountProfileState().tier)
+        assertEquals(SubscriptionTier.ULTRA, AccountProfileState(signedIn = true).tier)
+        assertEquals(SubscriptionTier.ULTRA, SubscriptionTier.fromWireName(null))
+        assertEquals(spec, state.capabilities)
+        assertTrue(GatedFeature.entries.all { TierCapabilities.isAllowed(state.activeTier, it) })
+        assertTrue(spec.allowCloudRelay)
+        assertTrue(spec.allowDeviceLock)
+        assertTrue(spec.allowVirtualDisplay)
+        assertTrue(spec.allowChroma444)
+        assertTrue(spec.allowStylus)
+        assertEquals(3, spec.relayPriority)
+        assertEquals(KvmMode.MULTI_4EDGE, spec.kvmMode)
+        assertEquals(4, TierCapabilities.virtualDisplayPresets().count {
+            TierCapabilities.isVirtualDisplayPresetAllowed(state.activeTier, it)
+        })
+
+        val maxQuality = StreamQualityConfig()
+        assertEquals(3840, maxQuality.width)
+        assertEquals(2160, maxQuality.height)
+        assertEquals(120, maxQuality.fps)
+        assertTrue(maxQuality.chroma444)
+        assertEquals(maxQuality, TierCapabilities.clampQuality(state.activeTier, maxQuality))
+        assertNull(TierCapabilities.textSharp444Preset().second)
+    }
 
     @Test
     fun tierSpecs_matchFreeProPremiumUltraCaps() {

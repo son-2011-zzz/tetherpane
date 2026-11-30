@@ -88,37 +88,67 @@ class RemoteTransportClient(
     private val _lastRttMs = MutableStateFlow<Long?>(null)
     val lastRttMs: StateFlow<Long?> = _lastRttMs.asStateFlow()
 
-    private var activeWebSocket: WebSocket? = null
-    private var activeTarget: HostConnectionTarget? = null
-    private var activeTier: SubscriptionTier = SubscriptionTier.FREE
+    @Volatile private var activeWebSocket: WebSocket? = null
+    @Volatile private var activeTarget: HostConnectionTarget? = null
+    @Volatile private var activeQuality = StreamQualityConfig()
     private var ephemeralKeyPair: KeyPairBytes? = null
     private var sessionCipherKey: SessionCipherKey? = null
     private var pingJob: Job? = null
     private var failoverAttempt: Int = 0
-    private var manuallyDisconnected: Boolean = false
+    @Volatile private var manuallyDisconnected: Boolean = false
 
     fun connect(
         target: HostConnectionTarget,
-        tier: SubscriptionTier,
         preferRelay: Boolean = false,
     ) {
+        pingJob?.cancel()
+        closeActiveSocketSilently()
         manuallyDisconnected = false
         activeTarget = target
-        activeTier = tier
         failoverAttempt = 0
 
         val useRelay = preferRelay || target.lanBaseHttpUrl.isNullOrBlank()
         if (useRelay) {
-            if (!TierCapabilities.isAllowed(tier, GatedFeature.CLOUD_RELAY_4G_5G)) {
-                _connectionState.value = ConnectionState.Error(
-                    "4G/5G E2EE Cloud Relay requires Pro tier or higher",
-                )
-                return
-            }
             connectOverRelay(target)
         } else {
             connectOverLan(target)
         }
+    }
+
+    fun updateQuality(quality: StreamQualityConfig) {
+        val previous = activeQuality
+        activeQuality = quality
+        if (quality.width == previous.width && quality.height == previous.height &&
+            quality.fps == previous.fps && quality.chroma444 == previous.chroma444
+        ) {
+            sendControl(
+                ControlFrame(
+                    action = ControlFrame.ACTION_REQUEST_IDR,
+                    width = quality.width,
+                    height = quality.height,
+                    refreshHz = quality.fps,
+                    codec = quality.codec,
+                    chroma444 = quality.chroma444,
+                    bitrateKbps = quality.bitrateKbps,
+                ),
+            )
+            return
+        }
+
+        // These parameters are accepted in hello and negotiated once per session.
+        val path = when (val state = connectionState.value) {
+            is ConnectionState.Connected -> state.path
+            is ConnectionState.Connecting -> state.path
+            else -> return
+        }
+        val target = activeTarget ?: return
+        if (path == TransportPath.RELAY && activeWebSocket == null) return
+        val reconnectTarget = if (path == TransportPath.RELAY && !target.cloudAuthToken.isNullOrBlank()) {
+            target.copy(relayTicket = null)
+        } else {
+            target
+        }
+        connect(reconnectTarget, preferRelay = path == TransportPath.RELAY)
     }
 
     private fun connectOverLan(target: HostConnectionTarget) {
@@ -164,9 +194,10 @@ class RemoteTransportClient(
             return
         }
 
+        _connectionState.value = ConnectionState.Connecting(TransportPath.RELAY, target.hostName)
         scope.launch {
-            _connectionState.value = ConnectionState.Connecting(TransportPath.RELAY, target.hostName)
             val result = requestRelaySession(cloudBase, cloudJwt, target.hostId)
+            if (manuallyDisconnected || activeTarget !== target) return@launch
             result.onSuccess { session ->
                 val updated = target.copy(
                     relayWsUrl = session.relayWsUrl,
@@ -213,20 +244,28 @@ class RemoteTransportClient(
             requestBuilder.build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val quality = activeQuality
                     val hello = HelloFrame(
                         protocolVersion = WireProtocol.PROTOCOL_VERSION,
                         clientEphemeralPubB64 = keys.publicKeyBase64,
                         deviceId = deviceId,
-                        capabilities = TierCapabilities.capabilitiesForHello(activeTier),
+                        capabilities = TierCapabilities.capabilitiesForHello().copy(
+                            maxW = quality.width,
+                            maxH = quality.height,
+                            maxFps = quality.fps,
+                            chroma444 = quality.chroma444,
+                        ),
                     )
                     webSocket.send(WireProtocol.encodeTextFrame(hello))
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (activeWebSocket !== webSocket) return
                     handleTextMessage(path, text)
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (activeWebSocket !== webSocket) return
                     handleBinaryMessage(bytes.toByteArray())
                 }
 
@@ -235,6 +274,7 @@ class RemoteTransportClient(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (activeWebSocket !== webSocket) return
                     pingJob?.cancel()
                     if (code == 4403) {
                         handleRevoked(reason.ifBlank { "Device revoked (403)" })
@@ -244,6 +284,7 @@ class RemoteTransportClient(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (activeWebSocket !== webSocket) return
                     pingJob?.cancel()
                     if (response?.code == 403) {
                         handleRevoked("Access revoked (HTTP 403). Re-pair this device via QR code.")
@@ -305,10 +346,9 @@ class RemoteTransportClient(
     }
 
     private fun attemptFailoverOrError(target: HostConnectionTarget, reason: String) {
-        if (manuallyDisconnected) return
+        if (manuallyDisconnected || activeTarget !== target) return
         failoverAttempt++
-        val canUseRelay = TierCapabilities.isAllowed(activeTier, GatedFeature.CLOUD_RELAY_4G_5G) &&
-            (!target.relayWsUrl.isNullOrBlank() || !target.cloudApiBaseUrl.isNullOrBlank())
+        val canUseRelay = !target.relayWsUrl.isNullOrBlank() || !target.cloudApiBaseUrl.isNullOrBlank()
 
         if (canUseRelay && failoverAttempt <= 3) {
             _connectionState.value = ConnectionState.Reconnecting(
@@ -318,7 +358,7 @@ class RemoteTransportClient(
             )
             scope.launch {
                 delay((failoverAttempt * 600L).coerceAtMost(2500L))
-                if (!manuallyDisconnected) {
+                if (!manuallyDisconnected && activeTarget === target) {
                     connectOverRelay(target)
                 }
             }
@@ -330,7 +370,7 @@ class RemoteTransportClient(
             )
             scope.launch {
                 delay((failoverAttempt * 700L).coerceAtMost(2500L))
-                if (!manuallyDisconnected) {
+                if (!manuallyDisconnected && activeTarget === target) {
                     connectOverLan(target)
                 }
             }
@@ -357,12 +397,13 @@ class RemoteTransportClient(
     }
 
     fun sendInput(event: InputEventDto) {
+        if (connectionState.value !is ConnectionState.Connected) return
         val frame = InputFrame(seq = inputSeq.incrementAndGet(), event = event)
         sendTextFrame(frame)
     }
 
     fun sendControl(control: ControlFrame) {
-        sendTextFrame(control)
+        if (connectionState.value is ConnectionState.Connected) sendTextFrame(control)
     }
 
     private fun sendTextFrame(frame: WsTextFrame) {

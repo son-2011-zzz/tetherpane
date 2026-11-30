@@ -36,14 +36,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.tetherpane.client.core.GatedFeature
 import dev.tetherpane.client.core.InputMode
 import dev.tetherpane.client.core.StreamQualityConfig
-import dev.tetherpane.client.core.SubscriptionTier
 import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.data.StreamControlsState
-import dev.tetherpane.client.ui.components.TierGateBanner
-import dev.tetherpane.client.ui.components.TierLockChip
 import dev.tetherpane.client.ui.theme.TetherPaneColors
 import kotlin.math.roundToInt
 
@@ -51,45 +47,31 @@ private data class ResolutionPreset(
     val label: String,
     val width: Int,
     val height: Int,
-    val requiredTier: SubscriptionTier,
-)
-
-private data class FpsPreset(
-    val fps: Int,
-    val requiredTier: SubscriptionTier,
 )
 
 /**
  * S10 — Input Mode & Stream Quality Drawer
- * Segmented Touch/Trackpad/Stylus selector + Resolution/FPS/Codec/Bitrate/4:4:4 controls with tier lock badges.
+ * Segmented Touch/Trackpad/Stylus selector + Resolution/FPS/Codec/Bitrate/4:4:4 controls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InputQualityDrawer(
-    currentTier: SubscriptionTier,
     controls: StreamControlsState,
     onSelectInputMode: (InputMode) -> Unit,
     onSensitivityChange: (Float) -> Unit,
     onQualityChange: (StreamQualityConfig) -> Unit,
     onApplyTextSharp444Preset: () -> Unit = {},
     onToggleAdaptiveBitrate: (Boolean) -> Unit = {},
-    onUpgradeClick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val resPresets = listOf(
-        ResolutionPreset("1080p", 1920, 1080, SubscriptionTier.FREE),
-        ResolutionPreset("2K", 2560, 1440, SubscriptionTier.PRO),
-        ResolutionPreset("4K", 3840, 2160, SubscriptionTier.PREMIUM),
+        ResolutionPreset("1080p", 1920, 1080),
+        ResolutionPreset("2K", 2560, 1440),
+        ResolutionPreset("4K", 3840, 2160),
     )
-    val fpsPresets = listOf(
-        FpsPreset(30, SubscriptionTier.FREE),
-        FpsPreset(60, SubscriptionTier.PRO),
-        FpsPreset(120, SubscriptionTier.ULTRA),
-    )
+    val fpsPresets = listOf(30, 60, 120)
     val codecs = listOf("h264", "hevc", "mjpeg")
-    val stylusAllowed = TierCapabilities.isAllowed(currentTier, GatedFeature.STYLUS_PRESSURE_TILT)
-    val chroma444Allowed = TierCapabilities.isAllowed(currentTier, GatedFeature.CHROMA_444)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -140,9 +122,6 @@ fun InputQualityDrawer(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TetherPaneColors.TextPrimary,
                             )
-                        }
-                        if (!chroma444Allowed) {
-                            TierLockChip(requiredTier = SubscriptionTier.ULTRA)
                         }
                     }
                     Text(
@@ -207,17 +186,7 @@ fun InputQualityDrawer(
                                     modifier = Modifier.size(16.dp),
                                 )
                             },
-                            label = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(label)
-                                    if (mode == InputMode.STYLUS && !stylusAllowed) {
-                                        TierLockChip(requiredTier = SubscriptionTier.ULTRA)
-                                    }
-                                }
-                            },
+                            label = { Text(label) },
                         )
                     }
                 }
@@ -262,7 +231,6 @@ fun InputQualityDrawer(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     resPresets.forEach { preset ->
-                        val locked = currentTier.rank < preset.requiredTier.rank
                         val selected = controls.quality.width == preset.width && controls.quality.height == preset.height
                         FilterChip(
                             selected = selected,
@@ -271,17 +239,7 @@ fun InputQualityDrawer(
                                     controls.quality.copy(width = preset.width, height = preset.height),
                                 )
                             },
-                            label = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(preset.label)
-                                    if (locked) {
-                                        TierLockChip(requiredTier = preset.requiredTier)
-                                    }
-                                }
-                            },
+                            label = { Text(preset.label) },
                         )
                     }
                 }
@@ -294,22 +252,11 @@ fun InputQualityDrawer(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    fpsPresets.forEach { preset ->
-                        val locked = currentTier.rank < preset.requiredTier.rank
+                    fpsPresets.forEach { fps ->
                         FilterChip(
-                            selected = controls.quality.fps == preset.fps,
-                            onClick = { onQualityChange(controls.quality.copy(fps = preset.fps)) },
-                            label = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text("${preset.fps} FPS")
-                                    if (locked) {
-                                        TierLockChip(requiredTier = preset.requiredTier)
-                                    }
-                                }
-                            },
+                            selected = controls.quality.fps == fps,
+                            onClick = { onQualityChange(controls.quality.copy(fps = fps)) },
+                            label = { Text("$fps FPS") },
                         )
                     }
                 }
@@ -338,12 +285,7 @@ fun InputQualityDrawer(
                     Text("Target Bitrate", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
                     Text("${controls.quality.bitrateKbps / 1000} Mbps", style = MaterialTheme.typography.labelLarge, color = TetherPaneColors.Primary)
                 }
-                val maxMbps = when (currentTier) {
-                    SubscriptionTier.FREE -> 12f
-                    SubscriptionTier.PRO -> 25f
-                    SubscriptionTier.PREMIUM -> 45f
-                    SubscriptionTier.ULTRA -> 80f
-                }
+                val maxMbps = TierCapabilities.specFor().maxBitrateKbps / 1000f
                 Slider(
                     value = (controls.quality.bitrateKbps / 1000f).coerceIn(2f, maxMbps),
                     onValueChange = { mbps ->
@@ -353,7 +295,7 @@ fun InputQualityDrawer(
                 )
             }
 
-            // 4:4:4 Chroma Toggle (Ultra gated)
+            // 4:4:4 Chroma Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -364,10 +306,7 @@ fun InputQualityDrawer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("4:4:4 Chroma Subsampling", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
-                        if (!chroma444Allowed) {
-                            TierLockChip(requiredTier = SubscriptionTier.ULTRA)
-                        }
+                        Text("4:4:4 Chroma", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
                     }
                     Text(
                         text = "Razor-sharp text and color accuracy for code, CAD, and grading.",
@@ -380,14 +319,6 @@ fun InputQualityDrawer(
                     onCheckedChange = { enabled ->
                         onQualityChange(controls.quality.copy(chroma444 = enabled))
                     },
-                )
-            }
-
-            if (controls.tierGatePrompt != null) {
-                TierGateBanner(
-                    requiredTier = controls.tierGatePrompt,
-                    message = "Your current plan is ${currentTier.displayName}. Upgrade to unlock ${controls.tierGatePrompt.displayName} quality and input capabilities.",
-                    onUpgradeClick = onUpgradeClick,
                 )
             }
 

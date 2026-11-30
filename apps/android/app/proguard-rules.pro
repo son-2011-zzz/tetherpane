@@ -26,7 +26,3 @@
 -keep class org.bouncycastle.crypto.params.** { *; }
 -keep class org.bouncycastle.crypto.signers.** { *; }
 -keep class org.bouncycastle.crypto.agreement.** { *; }
-
-# Google Play Billing v7
--keep class com.android.vending.billing.** { *; }
--keep class com.android.billingclient.api.** { *; }

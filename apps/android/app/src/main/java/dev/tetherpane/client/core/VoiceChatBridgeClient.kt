@@ -1,13 +1,20 @@
 package dev.tetherpane.client.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -49,12 +56,6 @@ sealed interface MediaUploadOutcome {
         val chunksUploaded: Int,
     ) : MediaUploadOutcome
 
-    data class PlanGated(
-        val requiredTier: SubscriptionTier,
-        val fileBytes: Long,
-        val currentLimitLabel: String,
-    ) : MediaUploadOutcome
-
     data class Aborted(val uploadId: String?, val reason: String) : MediaUploadOutcome
     data class Failed(val message: String) : MediaUploadOutcome
 }
@@ -62,7 +63,7 @@ sealed interface MediaUploadOutcome {
 /**
  * Clean-room local HTTP client & pure-Kotlin helpers for:
  * - S17 Voice Studio (7 languages, 56 neural TTS voices, local Whisper/ONNX STT, Personal Voice Cloning)
- * - S18 Chat & Media Hub (synced multi-conversation CRUD, actionable transcript cards, tiered SHA-256 chunked uploads)
+ * - S18 Chat & Media Hub (synced multi-conversation CRUD, actionable transcript cards, SHA-256 chunked uploads)
  */
 class VoiceChatBridgeClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -267,9 +268,24 @@ class VoiceChatBridgeClient(
         peerTicket: String,
         slotName: String,
         lang: String,
-        referenceWavBytes: ByteArray,
+        openReference: () -> InputStream,
     ): Result<PersonalVoiceSlot> = withContext(Dispatchers.IO) {
         runCatching {
+            // The bridge accepts up to 25 MiB per reference WAV.
+            val maxReferenceBytes = 25 * 1024 * 1024
+            val referenceWavBytes = openReference().buffered().use { input ->
+                val sample = ByteArrayOutputStream()
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count == -1) break
+                    if (sample.size() + count > maxReferenceBytes) {
+                        throw IOException("The reference WAV exceeds 25 MiB")
+                    }
+                    sample.write(buffer, 0, count)
+                }
+                sample.toByteArray()
+            }
             val payload = VoiceCloneRequest(
                 slotName = slotName,
                 lang = lang,
@@ -347,31 +363,45 @@ class VoiceChatBridgeClient(
         }
     }
 
-    // --- S18 Tiered Chunked Media Upload ---
+    // --- S18 Chunked Media Upload ---
 
     suspend fun uploadMediaChunked(
         baseHttpUrl: String,
         peerTicket: String,
-        tier: SubscriptionTier,
         conversationId: String?,
         fileName: String,
         mimeType: String,
-        fileBytes: ByteArray,
+        cacheDir: File,
+        openSource: () -> InputStream,
         isCancelled: () -> Boolean = { false },
+        onPrepared: (String) -> Unit = {},
         onProgress: (Float) -> Unit = {},
     ): MediaUploadOutcome = withContext(Dispatchers.IO) {
-        val totalBytes = fileBytes.size.toLong()
-        if (!TierCapabilities.isMediaUploadAllowed(tier, totalBytes)) {
-            return@withContext MediaUploadOutcome.PlanGated(
-                requiredTier = TierCapabilities.requiredTierForMediaUpload(totalBytes),
-                fileBytes = totalBytes,
-                currentLimitLabel = TierCapabilities.mediaLimitLabel(tier),
-            )
-        }
-
-        val sha256Hex = computeSha256Hex(fileBytes)
+        var stagedFile: File? = null
         var uploadId: String? = null
         try {
+            // Media init requires the length and hash before sending the first chunk.
+            val file = File.createTempFile("attachment-", ".tmp", cacheDir)
+            stagedFile = file
+            val digest = MessageDigest.getInstance("SHA-256")
+            DigestInputStream(openSource().buffered(), digest).use { source ->
+                file.outputStream().buffered().use { destination ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        ensureActive()
+                        if (isCancelled()) {
+                            return@withContext MediaUploadOutcome.Aborted(null, "Cancelled by user")
+                        }
+                        val count = source.read(buffer)
+                        if (count == -1) break
+                        destination.write(buffer, 0, count)
+                    }
+                }
+            }
+            val totalBytes = file.length()
+            val sha256Hex = digest.digest().joinToString(separator = "") { "%02x".format(it) }
+            onPrepared(sha256Hex)
+
             val initPayload = MediaInitRequest(
                 conversationId = conversationId,
                 fileName = fileName,
@@ -386,41 +416,46 @@ class VoiceChatBridgeClient(
                 )
                 .build()
             val initResp = httpClient.newCall(initReq).execute().use { resp ->
-                if (resp.code == 402 || resp.code == 413) {
-                    return@withContext MediaUploadOutcome.PlanGated(
-                        requiredTier = TierCapabilities.requiredTierForMediaUpload(totalBytes),
-                        fileBytes = totalBytes,
-                        currentLimitLabel = TierCapabilities.mediaLimitLabel(tier),
-                    )
-                }
                 if (!resp.isSuccessful) throw IOException("Media init failed: HTTP ${resp.code}")
                 val raw = resp.body?.string() ?: throw IOException("Empty media init response")
                 WireProtocol.json.decodeFromString(MediaInitResponse.serializer(), raw)
             }
             uploadId = initResp.uploadId
 
-            val chunks = splitIntoChunks(fileBytes, initResp.chunkSize.coerceAtLeast(16_384))
+            val chunkSize = initResp.chunkSize
+            if (chunkSize <= 0) throw IOException("Invalid media chunk size: $chunkSize")
             val encoder = Base64.getEncoder()
-            chunks.forEachIndexed { idx, chunkBytes ->
-                if (isCancelled()) {
-                    abortMediaUpload(baseHttpUrl, peerTicket, initResp.uploadId)
-                    return@withContext MediaUploadOutcome.Aborted(initResp.uploadId, "Cancelled by user")
-                }
-                val chunkPayload = MediaChunkRequest(
-                    uploadId = initResp.uploadId,
-                    index = idx,
-                    chunkB64 = encoder.encodeToString(chunkBytes),
-                )
-                val chunkReq = buildRequest(baseHttpUrl, WireProtocol.PATH_LOCAL_MEDIA_CHUNK, peerTicket)
-                    .post(
-                        WireProtocol.json.encodeToString(MediaChunkRequest.serializer(), chunkPayload)
-                            .toRequestBody(jsonMediaType),
+            var chunksUploaded = 0
+            var remaining = totalBytes
+            DataInputStream(file.inputStream().buffered()).use { input ->
+                do {
+                    ensureActive()
+                    if (isCancelled()) {
+                        abortMediaUpload(baseHttpUrl, peerTicket, initResp.uploadId)
+                        return@withContext MediaUploadOutcome.Aborted(initResp.uploadId, "Cancelled by user")
+                    }
+                    val chunkBytes = ByteArray(minOf(remaining, chunkSize.toLong()).toInt())
+                    input.readFully(chunkBytes)
+                    val chunkPayload = MediaChunkRequest(
+                        uploadId = initResp.uploadId,
+                        index = chunksUploaded,
+                        chunkB64 = encoder.encodeToString(chunkBytes),
                     )
-                    .build()
-                httpClient.newCall(chunkReq).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("Chunk $idx failed: HTTP ${resp.code}")
-                }
-                onProgress((idx + 1).toFloat() / chunks.size.toFloat())
+                    val chunkReq = buildRequest(baseHttpUrl, WireProtocol.PATH_LOCAL_MEDIA_CHUNK, peerTicket)
+                        .post(
+                            WireProtocol.json.encodeToString(MediaChunkRequest.serializer(), chunkPayload)
+                                .toRequestBody(jsonMediaType),
+                        )
+                        .build()
+                    httpClient.newCall(chunkReq).execute().use { resp ->
+                        val status = resp.code
+                        if (!resp.isSuccessful) throw IOException("Chunk $chunksUploaded failed: HTTP $status")
+                    }
+                    chunksUploaded++
+                    remaining -= chunkBytes.size
+                    val sentFraction = if (totalBytes == 0L) 1f else (totalBytes - remaining).toFloat() / totalBytes
+                    onProgress(sentFraction)
+                } while (remaining > 0)
             }
 
             val completePayload = MediaCompleteRequest(uploadId = initResp.uploadId)
@@ -441,13 +476,16 @@ class VoiceChatBridgeClient(
                 fileName = fileName,
                 sizeBytes = completeResp.sizeBytes,
                 sha256Hex = completeResp.sha256Hex,
-                chunksUploaded = chunks.size,
+                chunksUploaded = chunksUploaded,
             )
         } catch (ex: Exception) {
             uploadId?.let { id ->
                 runCatching { abortMediaUpload(baseHttpUrl, peerTicket, id) }
             }
+            if (ex is CancellationException) throw ex
             MediaUploadOutcome.Failed(ex.message ?: "Chunked media upload failed")
+        } finally {
+            stagedFile?.delete()
         }
     }
 

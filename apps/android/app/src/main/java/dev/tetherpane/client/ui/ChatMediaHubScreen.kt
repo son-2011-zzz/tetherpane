@@ -1,6 +1,5 @@
 package dev.tetherpane.client.ui
 
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -8,7 +7,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -60,37 +58,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import dev.tetherpane.client.R
 import dev.tetherpane.client.core.ActionableTranscriptCard
 import dev.tetherpane.client.core.ChatMessageDto
-import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.core.VoiceChatBridgeClient
 import dev.tetherpane.client.data.TetherPaneViewModel
 import dev.tetherpane.client.ui.components.BadgeVariant
 import dev.tetherpane.client.ui.components.StatusBadge
-import dev.tetherpane.client.ui.components.TierGateBanner
 import dev.tetherpane.client.ui.theme.TetherPaneColors
 
 /**
  * S18 — Android Chat & Media Hub
  * - Synced multi-conversation list (create, rename, pin, star, archive, delete) via /local/v1/conversations
  * - Push-to-talk + Always-Visible Actionable Text Transcript Card alongside every TTS voice reply (Entrepreneur Fix #4)
- * - Tiered chunked file & video uploads via /local/v1/media/{init,chunk,complete,abort} with SHA-256 checksum & tier limits
+ * - Chunked file & video uploads via /local/v1/media/{init,chunk,complete,abort} with SHA-256 checksum
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatMediaHubScreen(
     viewModel: TetherPaneViewModel,
     onNavigateBack: () -> Unit,
-    onOpenUpgrade: () -> Unit,
 ) {
-    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val account by viewModel.account.collectAsState()
     val chatState by viewModel.chatMediaState.collectAsState()
-    val mediaLimitLabel = TierCapabilities.mediaLimitLabel(account.tier)
 
     var messageDraft by remember { mutableStateOf("") }
     var renameTargetId by remember { mutableStateOf<String?>(null) }
@@ -99,25 +92,7 @@ fun ChatMediaHubScreen(
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
-            runCatching {
-                var displayName = "attachment.bin"
-                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIdx >= 0 && cursor.moveToFirst()) {
-                        displayName = cursor.getString(nameIdx) ?: displayName
-                    }
-                }
-                val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: return@runCatching
-                viewModel.uploadMediaBytes(
-                    fileName = displayName,
-                    mimeType = mimeType,
-                    bytes = bytes,
-                )
-            }
-        }
+        if (uri != null) viewModel.uploadMedia(uri)
     }
 
     LaunchedEffect(Unit) {
@@ -136,7 +111,10 @@ fun ChatMediaHubScreen(
                     Column {
                         Text("Chat & Media Hub", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = "${activeConversation?.title ?: "Conversations"} · Upload cap: $mediaLimitLabel",
+                            text = stringResource(
+                                R.string.chat_upload_summary,
+                                activeConversation?.title ?: stringResource(R.string.chat_conversations),
+                            ),
                             style = MaterialTheme.typography.labelSmall,
                             color = TetherPaneColors.TextSecondary,
                         )
@@ -258,7 +236,7 @@ fun ChatMediaHubScreen(
                 }
             }
 
-            // 2. Chunked Media Upload Progress & Tier Limit Feedback
+            // 2. Chunked Media Upload Progress
             if (chatState.uploadInProgress) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -309,15 +287,6 @@ fun ChatMediaHubScreen(
                         Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TetherPaneColors.TextSecondary, modifier = Modifier.size(16.dp))
                     }
                 }
-            }
-
-            chatState.uploadPlanGate?.let { requiredTier ->
-                TierGateBanner(
-                    requiredTier = requiredTier,
-                    message = "File exceeds your ${account.tier.displayName} upload cap ($mediaLimitLabel). Limits: 5 MB Free / 20 MB Pro / Unlimited chunked Premium+.",
-                    onUpgradeClick = onOpenUpgrade,
-                    onDismiss = { viewModel.clearUploadBanner() },
-                )
             }
 
             // 3. Message Feed with Always-Visible Actionable Text Transcript Cards (Entrepreneur Fix #4)

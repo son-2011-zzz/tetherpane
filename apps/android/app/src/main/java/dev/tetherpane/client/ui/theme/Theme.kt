@@ -20,8 +20,6 @@ object TetherPaneColors {
     val Success = Color(0xFF15803D)
     val Warning = Color(0xFFB45309)
     val Error = Color(0xFFB91C1C)
-    val TierPro = Primary
-    val TierPremium = Tertiary
     val TierUltra = Warning
 }
 

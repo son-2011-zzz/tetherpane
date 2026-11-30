@@ -98,9 +98,6 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraXVersion")
     implementation("com.google.zxing:core:3.5.3")
 
-    // Google Play Billing Library v7
-    implementation("com.android.billingclient:billing-ktx:7.1.1")
-
     // Unit testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

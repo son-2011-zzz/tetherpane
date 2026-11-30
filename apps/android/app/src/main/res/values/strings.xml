@@ -13,4 +13,22 @@
     <string name="action_grant">Grant</string>
     <string name="action_granted">Granted</string>
     <string name="action_open_settings">Open Settings</string>
+    <string name="settings_title">Settings &amp; Capabilities</string>
+    <string name="settings_no_cloud_account">No cloud account linked</string>
+    <string name="settings_device_lock_available">Available</string>
+    <string name="ultra_unlocked_badge">✦ Ultra · Full Unlocked</string>
+    <string name="ultra_capabilities_title">Unlocked capabilities</string>
+    <string name="ultra_streaming">4K at 120 fps with 4:4:4 chroma</string>
+    <string name="ultra_displays">4 virtual display presets</string>
+    <string name="ultra_kvm">4-edge cross-OS KVM (configured on the Windows host)</string>
+    <string name="ultra_linked_pcs">Up to 10 linked PCs</string>
+    <string name="ultra_stylus">Stylus and Wacom pressure and tilt</string>
+    <string name="ultra_relay">Priority Cloud Relay</string>
+    <string name="ultra_device_lock">Device Lock</string>
+    <string name="ultra_voice_media">Unlimited personal voice slots and file and video uploads</string>
+    <string name="voice_choose_wav">Clone from a WAV sample</string>
+    <string name="voice_cloning">Extracting voice embedding…</string>
+    <string name="voice_unlimited_slots">Unlimited slots</string>
+    <string name="chat_conversations">Conversations</string>
+    <string name="chat_upload_summary">%1$s · Unlimited uploads</string>
 </resources>

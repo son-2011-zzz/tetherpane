@@ -6,10 +6,8 @@ import dev.tetherpane.client.core.InputMode
 import dev.tetherpane.client.core.PointerAction
 import dev.tetherpane.client.core.PointerSample
 import dev.tetherpane.client.core.PointerToolType
-import dev.tetherpane.client.core.SubscriptionTier
 import dev.tetherpane.client.core.TwoFingerButtonPolicy
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -224,7 +222,7 @@ class GestureControllerTest {
     }
 
     @Test
-    fun stylusPressureTiltAndOrientation_gatedByUltraTier() {
+    fun stylusPressureTiltAndOrientation_forwardedWithoutEntitlement() {
         val stylusSample = PointerSample(
             pointerId = 0,
             x = 500f,
@@ -235,36 +233,18 @@ class GestureControllerTest {
             toolType = PointerToolType.STYLUS,
         )
 
-        // Non-Ultra tier (Premium) must block stylus pressure/tilt forwarding
-        val premiumController = GestureController(
+        val controller = GestureController(
             mode = InputMode.STYLUS,
-            tier = SubscriptionTier.PREMIUM,
             viewportWidth = 1000f,
             viewportHeight = 1000f,
         )
-        val blocked = premiumController.onPointerEvent(
+        val result = controller.onPointerEvent(
             action = PointerAction.MOVE,
             pointers = listOf(stylusSample),
             timestampMs = 100L,
         )
-        assertTrue(blocked.events.isEmpty())
-        assertEquals(SubscriptionTier.ULTRA, blocked.tierGateRequired)
-
-        // Ultra tier allows full stylus pressure + tilt + orientation forwarding
-        val ultraController = GestureController(
-            mode = InputMode.STYLUS,
-            tier = SubscriptionTier.ULTRA,
-            viewportWidth = 1000f,
-            viewportHeight = 1000f,
-        )
-        val allowed = ultraController.onPointerEvent(
-            action = PointerAction.MOVE,
-            pointers = listOf(stylusSample),
-            timestampMs = 100L,
-        )
-        assertNull(allowed.tierGateRequired)
-        assertEquals(1, allowed.events.size)
-        val ev = allowed.events[0]
+        assertEquals(1, result.events.size)
+        val ev = result.events[0]
         assertEquals(InputEventDto.KIND_STYLUS, ev.kind)
         assertEquals(0.5, ev.x!!, 1e-5)
         assertEquals(0.25, ev.y!!, 1e-5)

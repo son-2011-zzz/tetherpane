@@ -4,12 +4,15 @@ import dev.tetherpane.client.core.ClientCapabilitiesDto
 import dev.tetherpane.client.core.ControlFrame
 import dev.tetherpane.client.core.DisplayDescriptorDto
 import dev.tetherpane.client.core.HelloFrame
+import dev.tetherpane.client.core.MediaInitRequest
+import dev.tetherpane.client.core.VoiceCloneRequest
 import dev.tetherpane.client.core.InputEventDto
 import dev.tetherpane.client.core.InputFrame
 import dev.tetherpane.client.core.NegotiatedStreamDto
 import dev.tetherpane.client.core.PingFrame
 import dev.tetherpane.client.core.PongFrame
 import dev.tetherpane.client.core.WelcomeFrame
+import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.core.WireProtocol
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -17,6 +20,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WireProtocolTest {
+
+    @Test
+    fun helloAdvertisesDefaultUltraStreamLimits() {
+        val hello = HelloFrame(
+            clientEphemeralPubB64 = "test-public-key",
+            deviceId = "android-test",
+            capabilities = TierCapabilities.capabilitiesForHello(),
+        )
+        val roundTrip = WireProtocol.decodeTextFrame(WireProtocol.encodeTextFrame(hello)) as HelloFrame
+        assertEquals(3840, roundTrip.capabilities.maxW)
+        assertEquals(2160, roundTrip.capabilities.maxH)
+        assertEquals(120, roundTrip.capabilities.maxFps)
+        assertTrue(roundTrip.capabilities.chroma444)
+        assertTrue(roundTrip.capabilities.stylus)
+    }
+
+    @Test
+    fun bridgeRequestsSendUltraExplicitly() {
+        val voice = VoiceCloneRequest(slotName = "Test voice", lang = "en", referenceWavB64 = "AAAA")
+        val media = MediaInitRequest(
+            fileName = "large.mp4",
+            mimeType = "video/mp4",
+            totalBytes = 5_000_000_000,
+            sha256Hex = "sample",
+        )
+        val voiceJson = WireProtocol.json.encodeToString(VoiceCloneRequest.serializer(), voice)
+        val mediaJson = WireProtocol.json.encodeToString(MediaInitRequest.serializer(), media)
+        assertTrue(voiceJson.contains("\"tier\":\"ultra\""))
+        assertTrue(mediaJson.contains("\"tier\":\"ultra\""))
+        assertTrue(mediaJson.contains("\"total_bytes\":5000000000"))
+    }
 
     @Test
     fun binaryFrameRoundtrip_exact16ByteBigEndianHeader() {

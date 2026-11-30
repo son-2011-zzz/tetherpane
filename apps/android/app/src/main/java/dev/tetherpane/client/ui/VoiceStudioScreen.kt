@@ -1,5 +1,7 @@
 package dev.tetherpane.client.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -48,41 +50,39 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import dev.tetherpane.client.core.TierCapabilities
+import dev.tetherpane.client.R
 import dev.tetherpane.client.core.VoiceChatBridgeClient
 import dev.tetherpane.client.data.TetherPaneViewModel
 import dev.tetherpane.client.ui.components.BadgeVariant
 import dev.tetherpane.client.ui.components.StatusBadge
-import dev.tetherpane.client.ui.components.TierGateBanner
 import dev.tetherpane.client.ui.theme.TetherPaneColors
 
 /**
  * S17 — Android Voice Studio (Local STT, 56-Voice Neural TTS across 7 Languages, Personal Voice Cloning)
  * - Calls /local/v1/voice/catalog, /local/v1/voice/speak, /local/v1/voice/stop
  * - Calls /local/v1/voice/transcribe for local Whisper/ONNX STT
- * - Calls /local/v1/voice/clone with tier slot cap badge (1/2/5/unlimited) and explicit raw_audio_deleted=true badge
+ * - Calls /local/v1/voice/clone with an explicit raw_audio_deleted=true badge
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceStudioScreen(
     viewModel: TetherPaneViewModel,
     onNavigateBack: () -> Unit,
-    onOpenUpgrade: () -> Unit,
     onSendTranscriptToChat: (String) -> Unit,
 ) {
-    val account by viewModel.account.collectAsState()
     val voiceState by viewModel.voiceStudioState.collectAsState()
 
     var ttsInputText by remember { mutableStateOf("Build finished cleanly with zero errors.") }
     var cloneSlotName by remember { mutableStateOf("My Studio Voice") }
+    val referencePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.clonePersonalVoice(cloneSlotName, uri)
+    }
 
     val voicesForLanguage = remember(voiceState.catalog, voiceState.selectedLang) {
         voiceState.catalog.filter { it.lang == voiceState.selectedLang }
     }
-    val slotCapLabel = TierCapabilities.voiceSlotCapLabel(account.tier)
-    val canAddSlot = TierCapabilities.canCreateVoiceSlot(account.tier, voiceState.clonedSlots.size)
 
     LaunchedEffect(Unit) {
         viewModel.refreshVoiceCatalog()
@@ -341,8 +341,8 @@ fun VoiceStudioScreen(
                             color = TetherPaneColors.TextPrimary,
                         )
                         StatusBadge(
-                            label = "SLOTS ${voiceState.clonedSlots.size} / $slotCapLabel",
-                            variant = if (canAddSlot) BadgeVariant.ONLINE_LAN else BadgeVariant.PLAN_LOCKED,
+                            label = stringResource(R.string.voice_unlimited_slots),
+                            variant = BadgeVariant.ONLINE_LAN,
                         )
                     }
 
@@ -380,21 +380,15 @@ fun VoiceStudioScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    if (!canAddSlot) {
-                        val nextTier = TierCapabilities.nextTierForVoiceSlot(voiceState.clonedSlots.size)
-                        TierGateBanner(
-                            requiredTier = nextTier,
-                            message = "Your ${account.tier.displayName} plan allows $slotCapLabel personal voice slot(s) (1 Free / 2 Pro / 5 Premium / Unlimited Ultra). Upgrade to add more slots.",
-                            onUpgradeClick = onOpenUpgrade,
-                        )
-                    } else {
-                        Button(
-                            onClick = { viewModel.clonePersonalVoice(cloneSlotName) },
-                            enabled = cloneSlotName.isNotBlank() && !voiceState.isCloning,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(if (voiceState.isCloning) "Extracting Embedding…" else "Clone Voice Locally (10s sample)")
-                        }
+                    Button(
+                        onClick = {
+                            referencePicker.launch(arrayOf("audio/wav", "audio/x-wav", "audio/vnd.wave"))
+                        },
+                        enabled = cloneSlotName.isNotBlank() && !voiceState.isCloning,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val label = if (voiceState.isCloning) R.string.voice_cloning else R.string.voice_choose_wav
+                        Text(stringResource(label))
                     }
 
                     if (voiceState.clonedSlots.isNotEmpty()) {
@@ -447,14 +441,6 @@ fun VoiceStudioScreen(
                 }
             }
 
-            voiceState.tierGatePrompt?.let { reqTier ->
-                TierGateBanner(
-                    requiredTier = reqTier,
-                    message = "Upgrade to ${reqTier.displayName} (${reqTier.monthlyPriceLabel}) to expand Personal Voice Cloning slots.",
-                    onUpgradeClick = onOpenUpgrade,
-                    onDismiss = { viewModel.dismissVoiceTierGate() },
-                )
-            }
         }
     }
 }

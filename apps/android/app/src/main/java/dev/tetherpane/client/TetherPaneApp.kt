@@ -80,7 +80,6 @@ fun TetherPaneApp(
                     hostId = hostId,
                     viewModel = viewModel,
                     onExitStream = { navController.popBackStack() },
-                    onOpenUpgrade = { navController.navigate(TetherPaneRoutes.SETTINGS) },
                 )
             }
 
@@ -88,7 +87,6 @@ fun TetherPaneApp(
                 VoiceStudioScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() },
-                    onOpenUpgrade = { navController.navigate(TetherPaneRoutes.SETTINGS) },
                     onSendTranscriptToChat = { transcript ->
                         viewModel.sendChatMessage(transcript)
                         navController.navigate(TetherPaneRoutes.CHAT)
@@ -100,7 +98,6 @@ fun TetherPaneApp(
                 ChatMediaHubScreen(
                     viewModel = viewModel,
                     onNavigateBack = { navController.popBackStack() },
-                    onOpenUpgrade = { navController.navigate(TetherPaneRoutes.SETTINGS) },
                 )
             }
 

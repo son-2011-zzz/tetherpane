@@ -38,12 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.tetherpane.client.core.DisplayDescriptorDto
-import dev.tetherpane.client.core.SubscriptionTier
 import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.data.TetherPaneViewModel
 import dev.tetherpane.client.ui.components.BadgeVariant
 import dev.tetherpane.client.ui.components.StatusBadge
-import dev.tetherpane.client.ui.components.TierGateBanner
 import dev.tetherpane.client.ui.theme.TetherPaneColors
 
 /**
@@ -56,14 +54,12 @@ import dev.tetherpane.client.ui.theme.TetherPaneColors
 @Composable
 fun MonitorSwitcherSheet(
     viewModel: TetherPaneViewModel,
-    onUpgradeClick: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val displays by viewModel.displays.collectAsState()
     val controls by viewModel.streamControls.collectAsState()
-    val account by viewModel.account.collectAsState()
-    val tierSpec = TierCapabilities.specFor(account.tier)
+    val capabilities = viewModel.billingState.capabilities
 
     var selectedVirtualMode by remember { mutableStateOf(controls.virtualDisplayMode) }
     var selectedVirtualRes by remember { mutableStateOf(Pair(1920, 1080)) }
@@ -167,7 +163,7 @@ fun MonitorSwitcherSheet(
                             )
                             Text(
                                 text = if (controls.vddReady) {
-                                    "Spin up a HiDPI virtual monitor on Windows (up to ${tierSpec.maxWidth}x${tierSpec.maxHeight}@${tierSpec.maxFps}Hz)."
+                                    "Spin up a HiDPI virtual monitor on Windows (up to ${capabilities.maxWidth}x${capabilities.maxHeight}@${capabilities.maxFps}Hz)."
                                 } else {
                                     "Install Virtual Display Driver on your Windows host first."
                                 },
@@ -183,7 +179,7 @@ fun MonitorSwitcherSheet(
                                     enabled = enabled,
                                     width = selectedVirtualRes.first,
                                     height = selectedVirtualRes.second,
-                                    refreshHz = tierSpec.maxFps.coerceAtMost(60),
+                                    refreshHz = capabilities.maxFps.coerceAtMost(60),
                                     dpiScale = 125,
                                     mode = selectedVirtualMode,
                                 )
@@ -203,7 +199,7 @@ fun MonitorSwitcherSheet(
                                             enabled = true,
                                             width = selectedVirtualRes.first,
                                             height = selectedVirtualRes.second,
-                                            refreshHz = tierSpec.maxFps.coerceAtMost(60),
+                                            refreshHz = capabilities.maxFps.coerceAtMost(60),
                                             mode = key,
                                         )
                                     }
@@ -222,7 +218,6 @@ fun MonitorSwitcherSheet(
                     val presets = TierCapabilities.virtualDisplayPresets()
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         presets.forEach { preset ->
-                            val allowed = TierCapabilities.isVirtualDisplayPresetAllowed(account.tier, preset)
                             val isSelected = controls.selectedVirtualPresetId == preset.id && controls.virtualDisplayEnabled
                             Card(
                                 onClick = {
@@ -262,12 +257,7 @@ fun MonitorSwitcherSheet(
                                             color = TetherPaneColors.TextSecondary,
                                         )
                                     }
-                                    if (!allowed) {
-                                        StatusBadge(
-                                            label = preset.requiredTier.displayName.uppercase(),
-                                            variant = BadgeVariant.PLAN_LOCKED,
-                                        )
-                                    } else if (isSelected) {
+                                    if (isSelected) {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
                                             contentDescription = "Active preset",
@@ -279,14 +269,6 @@ fun MonitorSwitcherSheet(
                         }
                     }
                 }
-            }
-
-            if (account.tier == SubscriptionTier.FREE) {
-                TierGateBanner(
-                    requiredTier = SubscriptionTier.PRO,
-                    message = "Free tier caps virtual extended displays at 1080p 30fps. Upgrade to Pro for 2K 60fps or Premium for 4K 60fps.",
-                    onUpgradeClick = onUpgradeClick,
-                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))

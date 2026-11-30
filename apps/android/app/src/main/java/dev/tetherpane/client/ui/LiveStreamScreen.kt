@@ -70,7 +70,6 @@ import dev.tetherpane.client.data.TetherPaneViewModel
 import dev.tetherpane.client.ui.components.BadgeVariant
 import dev.tetherpane.client.ui.components.ConfirmModal
 import dev.tetherpane.client.ui.components.StatusBadge
-import dev.tetherpane.client.ui.components.TierGateBanner
 import dev.tetherpane.client.ui.theme.TetherPaneColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -88,13 +87,11 @@ fun LiveStreamScreen(
     hostId: String,
     viewModel: TetherPaneViewModel,
     onExitStream: () -> Unit,
-    onOpenUpgrade: () -> Unit,
 ) {
     val connectionState by viewModel.connectionState.collectAsState()
     val controls by viewModel.streamControls.collectAsState()
     val lastRttMs by viewModel.lastRttMs.collectAsState()
     val liveFps by viewModel.liveFps.collectAsState()
-    val account by viewModel.account.collectAsState()
 
     var showInputQualityDrawer by remember { mutableStateOf(false) }
     var showMonitorSheet by remember { mutableStateOf(false) }
@@ -181,9 +178,6 @@ fun LiveStreamScreen(
                         )
                         if (result.holdFeedbackTriggered) {
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        }
-                        if (result.tierGateRequired != null) {
-                            viewModel.reportTierGate(result.tierGateRequired)
                         }
                         result.events.forEach { ev -> viewModel.sendInputEvent(ev) }
                         true
@@ -320,26 +314,7 @@ fun LiveStreamScreen(
             },
         )
 
-        // 5. Tier Gate prompt overlay (e.g. Stylus attempted on non-Ultra tier)
-        controls.tierGatePrompt?.let { requiredTier ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 64.dp, start = 16.dp, end = 16.dp),
-            ) {
-                TierGateBanner(
-                    requiredTier = requiredTier,
-                    message = "Upgrade to ${requiredTier.displayName} (${requiredTier.monthlyPriceLabel}) to unlock this streaming or input feature.",
-                    onUpgradeClick = {
-                        viewModel.dismissTierGatePrompt()
-                        onOpenUpgrade()
-                    },
-                    onDismiss = { viewModel.dismissTierGatePrompt() },
-                )
-            }
-        }
-
-        // 6. Pinned Keyboard Toggle & Hotkey Shortcut Bar (handles imePadding cleanly without shifting viewport)
+        // Pinned Keyboard Toggle & Hotkey Shortcut Bar (handles imePadding cleanly without shifting viewport)
         PinnedKeyboardShortcutBar(
             keyboardVisible = keyboardVisible,
             inputBuffer = keyboardInputBuffer,
@@ -367,17 +342,12 @@ fun LiveStreamScreen(
     // S10 Overlay: Input Mode & Stream Quality Drawer
     if (showInputQualityDrawer) {
         InputQualityDrawer(
-            currentTier = account.tier,
             controls = controls,
             onSelectInputMode = { viewModel.setInputMode(it) },
             onSensitivityChange = { viewModel.setTrackpadSensitivity(it) },
             onQualityChange = { viewModel.updateQuality(it) },
             onApplyTextSharp444Preset = { viewModel.applyTextSharp444Preset() },
             onToggleAdaptiveBitrate = { viewModel.toggleAdaptiveBitrate(it) },
-            onUpgradeClick = {
-                showInputQualityDrawer = false
-                onOpenUpgrade()
-            },
             onDismiss = { showInputQualityDrawer = false },
         )
     }
@@ -386,10 +356,6 @@ fun LiveStreamScreen(
     if (showMonitorSheet) {
         MonitorSwitcherSheet(
             viewModel = viewModel,
-            onUpgradeClick = {
-                showMonitorSheet = false
-                onOpenUpgrade()
-            },
             onDismiss = { showMonitorSheet = false },
         )
     }
