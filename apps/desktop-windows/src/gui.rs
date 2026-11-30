@@ -1,8 +1,10 @@
 use std::{
+    borrow::Cow,
     io,
     os::windows::io::{FromRawHandle, OwnedHandle},
     path::Path,
     ptr::null,
+    sync::Arc,
 };
 
 use image::{imageops::FilterType, ImageFormat};
@@ -14,23 +16,22 @@ use tao::{
     window::{Icon, Window, WindowBuilder},
 };
 use tray_icon::{
-    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
     MouseButton, TrayIconBuilder, TrayIconEvent,
 };
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
     System::Threading::CreateMutexW,
-    UI::{
-        Shell::ShellExecuteW,
-        WindowsAndMessaging::{
-            FindWindowW, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, SW_RESTORE,
-            SW_SHOWNORMAL,
-        },
+    UI::WindowsAndMessaging::{
+        FindWindowW, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, SW_RESTORE,
     },
 };
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
-use crate::{AppResult, Host};
+use crate::{
+    ipc::{self, App},
+    AppResult,
+};
 
 const TITLE: &str = "TetherPane";
 const WINDOW_CLASS: &str = "TetherPaneDesktopWindow";
@@ -62,9 +63,11 @@ pub fn single_instance() -> io::Result<Option<OwnedHandle>> {
 enum DesktopEvent {
     Menu(MenuId),
     Open,
+    Reply(String, serde_json::Value),
+    Refresh(serde_json::Value),
 }
 
-pub fn run(host: &Host, root: &Path) -> AppResult<()> {
+pub fn run(app: Arc<App>, runtime: tokio::runtime::Handle, root: &Path) -> AppResult<()> {
     let mut events = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
     let icon = image::load_from_memory_with_format(ICON_BYTES, ImageFormat::Ico)?;
     let rgba = |size| {
@@ -81,21 +84,54 @@ pub fn run(host: &Host, root: &Path) -> AppResult<()> {
         .with_visible(false)
         .build(&events)?;
     let mut context = WebContext::new(Some(root.join("webview")));
-    let allowed_origin = host.url.clone();
-    let _webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_url(&host.url)
-        .with_navigation_handler(move |url| url.starts_with(&allowed_origin))
+    let proxy = events.create_proxy();
+    let handler_app = app.clone();
+    let handler_runtime = runtime.clone();
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_custom_protocol("tetherpane".into(), |_, request| {
+            let (status, mime, bytes) = ipc::asset(request.uri());
+            wry::http::Response::builder()
+                .status(status)
+                .header("Content-Type", mime)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "no-store")
+                .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+                .body(Cow::Borrowed(bytes))
+                .expect("static protocol response")
+        })
+        .with_url(ipc::APP_URL)
+        .with_navigation_handler(|url| url.parse::<wry::http::Uri>().is_ok_and(|uri| {
+            ipc::allowed_origin(&uri) && matches!(uri.path(), "/" | "/app.html")
+        }))
+        .with_ipc_handler(move |request| {
+            if !ipc::allowed_origin(request.uri()) || !matches!(request.uri().path(), "/" | "/app.html") {
+                return;
+            }
+            let raw = request.into_body();
+            let app = handler_app.clone();
+            let proxy = proxy.clone();
+            handler_runtime.spawn(async move {
+                let (id, response) = app.handle(&raw).await;
+                let _ = proxy.send_event(DesktopEvent::Reply(id, response));
+            });
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .build(&window)?;
 
+    let state = runtime.block_on(app.dispatch("home", &serde_json::Value::Null))?;
     let menu = Menu::new();
     let open = MenuItem::new("Open TetherPane", true, None);
-    let browser = MenuItem::new("Open in Browser", true, None);
-    let privacy = MenuItem::new("Toggle Privacy Curtain", true, None);
+    let share = CheckMenuItem::new("Share This PC", true, state["sharing"] == true, None);
+    let privacy = CheckMenuItem::new(
+        "Privacy Curtain",
+        state["sharing"] == true,
+        state["privacy"] == true,
+        None,
+    );
     let quit = MenuItem::new("Quit TetherPane", true, None);
     menu.append_items(&[
         &open,
-        &browser,
+        &share,
         &privacy,
         &PredefinedMenuItem::separator(),
         &quit,
@@ -123,6 +159,7 @@ pub fn run(host: &Host, root: &Path) -> AppResult<()> {
         }
     }));
 
+    let tray_proxy = events.create_proxy();
     show(&window);
     let code = events.run_return(|event, _, flow| match event {
         Event::NewEvents(StartCause::Init) => *flow = ControlFlow::Wait,
@@ -132,15 +169,42 @@ pub fn run(host: &Host, root: &Path) -> AppResult<()> {
         } => window.set_visible(false),
         Event::UserEvent(DesktopEvent::Open) => show(&window),
         Event::UserEvent(DesktopEvent::Menu(id)) if id == *open.id() => show(&window),
-        Event::UserEvent(DesktopEvent::Menu(id)) if id == *browser.id() => {
-            if let Err(error) = open_browser(&host.url) {
-                tracing::warn!(%error, "Could not open the TetherPane dashboard in the browser");
-            }
+        Event::UserEvent(DesktopEvent::Menu(id)) if id == *share.id() || id == *privacy.id() => {
+            let call = if id == *share.id() {
+                "share.toggle"
+            } else {
+                "share.privacy.toggle"
+            };
+            let app = app.clone();
+            let proxy = tray_proxy.clone();
+            runtime.spawn(async move {
+                if let Err(error) = app.dispatch(call, &serde_json::Value::Null).await {
+                    tracing::warn!(%error, "Tray action failed");
+                }
+                if let Ok(state) = app.dispatch("home", &serde_json::Value::Null).await {
+                    let _ = proxy.send_event(DesktopEvent::Refresh(state));
+                }
+            });
         }
-        Event::UserEvent(DesktopEvent::Menu(id)) if id == *privacy.id() => {
-            host.state
-                .privacy
-                .set_enabled(!host.state.privacy.is_active());
+        Event::UserEvent(DesktopEvent::Reply(id, response)) => {
+            if let Some(shared) = response["result"]["sharing"].as_bool() {
+                share.set_checked(shared);
+                privacy.set_enabled(shared);
+                privacy.set_checked(response["result"]["privacy"] == true);
+            }
+            if id.is_empty() {
+                return;
+            }
+            let id = serde_json::to_string(&id).expect("IPC ID serializes");
+            let response = serde_json::to_string(&response).expect("IPC response serializes");
+            let _ =
+                webview.evaluate_script(&format!("window.__tetherpaneReply({id}, {response});"));
+        }
+        Event::UserEvent(DesktopEvent::Refresh(state)) => {
+            share.set_checked(state["sharing"] == true);
+            privacy.set_enabled(state["sharing"] == true);
+            privacy.set_checked(state["privacy"] == true);
+            let _ = webview.evaluate_script("window.__tetherpaneRefresh?.()");
         }
         Event::UserEvent(DesktopEvent::Menu(id)) if id == *quit.id() => *flow = ControlFlow::Exit,
         _ => {}
@@ -155,25 +219,6 @@ fn show(window: &Window) {
     window.set_visible(true);
     window.set_minimized(false);
     window.set_focus();
-}
-
-fn open_browser(url: &str) -> AppResult<()> {
-    let verb = wide("open");
-    let url = wide(url);
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            url.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    } as isize;
-    if result <= 32 {
-        return Err(format!("ShellExecuteW returned {result}").into());
-    }
-    Ok(())
 }
 
 pub fn show_error(message: &str) {
