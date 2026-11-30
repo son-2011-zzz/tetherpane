@@ -67,7 +67,7 @@ fun SettingsBillingScreen(
                     IconButton(onClick = onNavigateBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.action_back),
                             tint = TetherPaneColors.TextPrimary,
                         )
                     }
@@ -165,18 +165,18 @@ fun SettingsBillingScreen(
                             tint = TetherPaneColors.Secondary,
                         )
                         Text(
-                            text = "Device Security & Pairing",
+                            text = stringResource(R.string.settings_security_pairing),
                             style = MaterialTheme.typography.titleMedium,
                             color = TetherPaneColors.TextPrimary,
                         )
                     }
                     Text(
-                        text = "Android Device: ${viewModel.deviceName} (${viewModel.deviceId})",
+                        text = stringResource(R.string.settings_android_device, viewModel.deviceName, viewModel.deviceId),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TetherPaneColors.TextSecondary,
                     )
                     Text(
-                        text = "Ed25519 Fingerprint: ${viewModel.deviceKeyFingerprintShort}",
+                        text = stringResource(R.string.settings_fingerprint, viewModel.deviceKeyFingerprintShort),
                         style = MaterialTheme.typography.labelSmall,
                         color = TetherPaneColors.Primary,
                     )
@@ -185,7 +185,7 @@ fun SettingsBillingScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Device Lock:",
+                            text = stringResource(R.string.settings_device_lock),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TetherPaneColors.TextPrimary,
                         )
@@ -197,7 +197,7 @@ fun SettingsBillingScreen(
 
                     if (pairedHosts.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text("Paired Local Hosts", style = MaterialTheme.typography.labelLarge, color = TetherPaneColors.TextPrimary)
+                        Text(stringResource(R.string.settings_paired_hosts), style = MaterialTheme.typography.labelLarge, color = TetherPaneColors.TextPrimary)
                         pairedHosts.forEach { host ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -209,7 +209,7 @@ fun SettingsBillingScreen(
                                     Text(host.lanBaseHttpUrl, style = MaterialTheme.typography.labelSmall, color = TetherPaneColors.TextSecondary)
                                 }
                                 OutlinedButton(onClick = { hostPendingRevoke = host }) {
-                                    Text("Revoke", color = TetherPaneColors.Error)
+                                    Text(stringResource(R.string.action_revoke), color = TetherPaneColors.Error)
                                 }
                             }
                         }
@@ -230,7 +230,7 @@ fun SettingsBillingScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.size(8.dp))
-                    Text("Sign Out", color = TetherPaneColors.Error)
+                    Text(stringResource(R.string.action_sign_out), color = TetherPaneColors.Error)
                 }
             }
 
@@ -240,9 +240,9 @@ fun SettingsBillingScreen(
 
     if (showSignOutModal) {
         ConfirmModal(
-            title = "Sign Out of TetherPane?",
-            body = "Cloud relay sync and linked PCs will be cleared from this device. LAN QR pairing remains available.",
-            confirmLabel = "Sign Out",
+            title = stringResource(R.string.settings_signout_title),
+            body = stringResource(R.string.settings_signout_body),
+            confirmLabel = stringResource(R.string.action_sign_out),
             isDanger = true,
             onConfirm = {
                 showSignOutModal = false
@@ -254,9 +254,9 @@ fun SettingsBillingScreen(
 
     hostPendingRevoke?.let { record ->
         ConfirmModal(
-            title = "Revoke Paired Host?",
-            body = "Remove local pairing credentials for ${record.hostName}? You will need to scan a fresh QR code to reconnect.",
-            confirmLabel = "Revoke",
+            title = stringResource(R.string.settings_revoke_title),
+            body = stringResource(R.string.settings_revoke_body, record.hostName),
+            confirmLabel = stringResource(R.string.action_revoke),
             isDanger = true,
             onConfirm = {
                 hostPendingRevoke = null

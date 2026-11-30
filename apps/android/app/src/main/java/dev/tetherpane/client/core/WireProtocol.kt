@@ -22,6 +22,7 @@ import java.nio.ByteOrder
 object WireProtocol {
     const val PROTOCOL_VERSION: Int = 1
     const val DEFAULT_HOST_PORT = 19420
+    const val WINDOWS_STREAM_CODEC = "mjpeg"
     const val MAGIC_0: Byte = 0x52 // 'R'
     const val MAGIC_1: Byte = 0x44 // 'D'
     const val BINARY_HEADER_SIZE: Int = 16
@@ -346,10 +347,20 @@ data class PongFrame(
 data class QrPairingPayload(
     @SerialName("invite_id") val inviteId: String,
     val nonce: String,
-    @SerialName("host_url") val hostUrl: String,
+    @SerialName("host_url") val hostUrl: String? = null,
     @SerialName("host_pubkey") val hostPubkey: String? = null,
     @SerialName("host_name") val hostName: String? = null,
-)
+    @SerialName("lan_addrs") val lanAddrs: List<String> = emptyList(),
+    @SerialName("host_id") val hostId: String? = null,
+) {
+    fun resolvedHostUrl(): String? {
+        hostUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val address = lanAddrs.firstOrNull { it.isNotBlank() }?.trim() ?: return null
+        return if (address.startsWith("http://", ignoreCase = true) ||
+            address.startsWith("https://", ignoreCase = true)
+        ) address else "http://$address"
+    }
+}
 
 @Serializable
 data class PairingRedeemRequest(
@@ -362,10 +373,13 @@ data class PairingRedeemRequest(
 @Serializable
 data class PairingRedeemResponse(
     @SerialName("host_id") val hostId: String,
-    @SerialName("session_token") val sessionToken: String,
+    @SerialName("session_token") val sessionToken: String = "",
     @SerialName("host_pubkey") val hostPubkey: String,
     @SerialName("host_name") val hostName: String? = null,
-)
+    @SerialName("peer_ticket") val peerTicket: String? = null,
+) {
+    fun resolvedTicket(): String = peerTicket?.takeIf { it.isNotBlank() } ?: sessionToken
+}
 
 @Serializable
 data class DisplaysResponse(

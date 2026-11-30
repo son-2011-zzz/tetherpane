@@ -34,9 +34,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.tetherpane.client.R
 import dev.tetherpane.client.core.DisplayDescriptorDto
 import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.data.TetherPaneViewModel
@@ -82,14 +84,14 @@ fun MonitorSwitcherSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Monitors & Extended Display",
+                    text = stringResource(R.string.display_title),
                     style = MaterialTheme.typography.headlineMedium,
                     color = TetherPaneColors.TextPrimary,
                 )
                 IconButton(onClick = { viewModel.refreshDisplays() }) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh displays",
+                        contentDescription = stringResource(R.string.display_refresh),
                         tint = TetherPaneColors.Primary,
                     )
                 }
@@ -101,7 +103,7 @@ fun MonitorSwitcherSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text("Querying host monitors…", style = MaterialTheme.typography.bodyMedium, color = TetherPaneColors.TextSecondary)
+                    Text(stringResource(R.string.display_loading), style = MaterialTheme.typography.bodyMedium, color = TetherPaneColors.TextSecondary)
                 }
             }
 
@@ -111,7 +113,7 @@ fun MonitorSwitcherSheet(
 
             // Physical & active display list
             Text(
-                text = "Connected Displays",
+                text = stringResource(R.string.display_connected),
                 style = MaterialTheme.typography.titleMedium,
                 color = TetherPaneColors.TextPrimary,
             )
@@ -123,7 +125,7 @@ fun MonitorSwitcherSheet(
                     colors = CardDefaults.cardColors(containerColor = TetherPaneColors.SurfaceVariant),
                 ) {
                     Text(
-                        text = "Primary Windows monitor active. Tap Refresh to enumerate all physical and virtual outputs.",
+                        text = stringResource(R.string.display_refresh_help),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TetherPaneColors.TextSecondary,
                         modifier = Modifier.padding(14.dp),
@@ -157,15 +159,15 @@ fun MonitorSwitcherSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Virtual Extended Display",
+                                text = stringResource(R.string.display_virtual_title),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TetherPaneColors.TextPrimary,
                             )
                             Text(
                                 text = if (controls.vddReady) {
-                                    "Spin up a HiDPI virtual monitor on Windows (up to ${capabilities.maxWidth}x${capabilities.maxHeight}@${capabilities.maxFps}Hz)."
+                                    stringResource(R.string.display_virtual_desc, capabilities.maxWidth, capabilities.maxHeight, capabilities.maxFps)
                                 } else {
-                                    "Install Virtual Display Driver on your Windows host first."
+                                    stringResource(R.string.display_install_driver)
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TetherPaneColors.TextSecondary,
@@ -189,7 +191,7 @@ fun MonitorSwitcherSheet(
 
                     // Extend vs Mirror mode selector
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("extend" to "Extend Desktop", "mirror" to "Mirror Primary").forEach { (key, label) ->
+                        listOf("extend" to stringResource(R.string.display_extend), "mirror" to stringResource(R.string.display_mirror)).forEach { (key, label) ->
                             FilterChip(
                                 selected = selectedVirtualMode == key,
                                 onClick = {
@@ -211,7 +213,7 @@ fun MonitorSwitcherSheet(
 
                     // Entrepreneur Fix #3: 1-Click Virtual Display Presets (1080p, 2K, 4K, Portrait Tablet 1600x2560)
                     Text(
-                        text = "1-Click Virtual Display Presets",
+                        text = stringResource(R.string.display_presets),
                         style = MaterialTheme.typography.labelLarge,
                         color = TetherPaneColors.TextPrimary,
                     )
@@ -247,12 +249,22 @@ fun MonitorSwitcherSheet(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = preset.label,
+                                            text = if (preset.id == "vdd_portrait_tablet") {
+                                                stringResource(R.string.display_preset_portrait)
+                                            } else {
+                                                preset.label
+                                            },
                                             style = MaterialTheme.typography.titleMedium,
                                             color = TetherPaneColors.TextPrimary,
                                         )
                                         Text(
-                                            text = preset.subtitle,
+                                            text = stringResource(
+                                                R.string.display_specs,
+                                                preset.width,
+                                                preset.height,
+                                                preset.refreshHz,
+                                                preset.dpiScale,
+                                            ),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = TetherPaneColors.TextSecondary,
                                         )
@@ -260,7 +272,7 @@ fun MonitorSwitcherSheet(
                                     if (isSelected) {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "Active preset",
+                                            contentDescription = stringResource(R.string.display_preset_active),
                                             tint = TetherPaneColors.Primary,
                                         )
                                     }
@@ -307,17 +319,18 @@ private fun MonitorCard(
                 tint = if (selected) TetherPaneColors.Primary else TetherPaneColors.TextSecondary,
             )
             Column(modifier = Modifier.weight(1f)) {
+                val displayTags = listOfNotNull(
+                    display.label,
+                    if (display.isPrimary) stringResource(R.string.display_primary) else null,
+                    if (display.isVirtual) stringResource(R.string.display_virtual) else null,
+                )
                 Text(
-                    text = buildString {
-                        append(display.label)
-                        if (display.isPrimary) append(" · Primary")
-                        if (display.isVirtual) append(" · Virtual")
-                    },
+                    text = displayTags.joinToString(" · "),
                     style = MaterialTheme.typography.titleMedium,
                     color = TetherPaneColors.TextPrimary,
                 )
                 Text(
-                    text = "${display.width}×${display.height} · ${display.refreshHz}Hz · ${display.dpiScale}% DPI",
+                    text = stringResource(R.string.display_specs, display.width, display.height, display.refreshHz, display.dpiScale),
                     style = MaterialTheme.typography.bodyMedium,
                     color = TetherPaneColors.TextSecondary,
                 )
@@ -325,7 +338,7 @@ private fun MonitorCard(
             if (selected) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Selected monitor",
+                    contentDescription = stringResource(R.string.display_selected),
                     tint = TetherPaneColors.Primary,
                 )
             }

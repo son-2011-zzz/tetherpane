@@ -74,25 +74,23 @@ fun WelcomePermissionsScreen(
     onContinue: () -> Unit,
 ) {
     val context = LocalContext.current
-    val slides = remember {
-        listOf(
-            OnboardingSlide(
-                title = "Local-First Remote Desktop",
-                subtitle = "Hardware-accelerated H.264/HEVC streaming straight from your Windows PC over LAN with zero account required.",
-                icon = Icons.Rounded.Computer,
-            ),
-            OnboardingSlide(
-                title = "Virtual Extended Display",
-                subtitle = "Spin up a crisp HiDPI virtual second monitor on Windows and control it with touch, 320ms hold-drag, or trackpad.",
-                icon = Icons.Rounded.Wifi,
-            ),
-            OnboardingSlide(
-                title = "End-to-End Encrypted Relay",
-                subtitle = "Every frame is encrypted with X25519 + AES-256-GCM before leaving your PC—even across 4G/5G cloud relay.",
-                icon = Icons.Rounded.Security,
-            ),
-        )
-    }
+    val slides = listOf(
+        OnboardingSlide(
+            title = stringResource(R.string.welcome_lan_title),
+            subtitle = stringResource(R.string.welcome_lan_desc),
+            icon = Icons.Rounded.Computer,
+        ),
+        OnboardingSlide(
+            title = stringResource(R.string.display_virtual_title),
+            subtitle = stringResource(R.string.welcome_display_desc),
+            icon = Icons.Rounded.Wifi,
+        ),
+        OnboardingSlide(
+            title = stringResource(R.string.welcome_relay_title),
+            subtitle = stringResource(R.string.welcome_relay_desc),
+            icon = Icons.Rounded.Security,
+        ),
+    )
     val pagerState = rememberPagerState(pageCount = { slides.size })
 
     var cameraGranted by remember {
@@ -229,7 +227,7 @@ fun WelcomePermissionsScreen(
             }
 
             Text(
-                text = "Permissions",
+                text = stringResource(R.string.permissions_title),
                 style = MaterialTheme.typography.titleMedium,
                 color = TetherPaneColors.TextPrimary,
             )
@@ -335,7 +333,7 @@ private fun PermissionCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (optional) "$title · Optional" else title,
+                        text = if (optional) stringResource(R.string.permission_optional, title) else title,
                         style = MaterialTheme.typography.titleMedium,
                         color = TetherPaneColors.TextPrimary,
                     )
@@ -348,7 +346,7 @@ private fun PermissionCard(
                 if (granted) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "Granted",
+                        contentDescription = stringResource(R.string.action_granted),
                         tint = TetherPaneColors.Success,
                     )
                 } else {
@@ -371,12 +369,12 @@ private fun PermissionCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Warning,
-                            contentDescription = "Permission denied",
+                            contentDescription = stringResource(R.string.permission_denied),
                             tint = TetherPaneColors.Warning,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Permission denied. You can still use manual IP or grant it in Settings.",
+                            text = stringResource(R.string.permission_denied_help),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TetherPaneColors.Warning,
                         )

@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.tetherpane.client.R
 import dev.tetherpane.client.core.QrCodeAnalyzer
 import dev.tetherpane.client.core.WireProtocol
 import dev.tetherpane.client.data.TetherPaneViewModel
@@ -125,9 +127,10 @@ fun HostDiscoveryScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("TetherPane Hosts", style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.hosts_title), style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = "${account.tier.displayName} · ${account.displayName}",
+                            text = "${account.tier.displayName} · " +
+                                if (account.signedIn) account.displayName else stringResource(R.string.hosts_local_mode),
                             style = MaterialTheme.typography.labelSmall,
                             color = TetherPaneColors.TextSecondary,
                         )
@@ -141,28 +144,28 @@ fun HostDiscoveryScreen(
                     IconButton(onClick = onOpenVoiceStudio) {
                         Icon(
                             imageVector = Icons.Rounded.Mic,
-                            contentDescription = "Voice Studio",
+                            contentDescription = stringResource(R.string.voice_title),
                             tint = TetherPaneColors.Secondary,
                         )
                     }
                     IconButton(onClick = onOpenChatHub) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Chat,
-                            contentDescription = "Chat and Media Hub",
+                            contentDescription = stringResource(R.string.chat_title),
                             tint = TetherPaneColors.Primary,
                         )
                     }
                     IconButton(onClick = { viewModel.startLanDiscovery() }) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Rescan LAN",
+                            contentDescription = stringResource(R.string.hosts_rescan),
                             tint = TetherPaneColors.Primary,
                         )
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
+                            contentDescription = stringResource(R.string.action_settings),
                             tint = TetherPaneColors.TextPrimary,
                         )
                     }
@@ -203,7 +206,7 @@ fun HostDiscoveryScreen(
                         ) {
                             Icon(Icons.Rounded.QrCodeScanner, contentDescription = null)
                             Spacer(modifier = Modifier.size(8.dp))
-                            Text("Scan Host QR")
+                            Text(stringResource(R.string.hosts_scan_qr))
                         }
                         OutlinedButton(
                             onClick = { showManualDialog = true },
@@ -212,7 +215,7 @@ fun HostDiscoveryScreen(
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null)
                             Spacer(modifier = Modifier.size(6.dp))
-                            Text("Manual IP")
+                            Text(stringResource(R.string.hosts_manual_ip))
                         }
                     }
                 }
@@ -233,7 +236,7 @@ fun HostDiscoveryScreen(
                 if (pairedHosts.isNotEmpty()) {
                     item {
                         Text(
-                            text = "Paired Windows Hosts",
+                            text = stringResource(R.string.hosts_paired),
                             style = MaterialTheme.typography.titleMedium,
                             color = TetherPaneColors.TextPrimary,
                         )
@@ -242,7 +245,7 @@ fun HostDiscoveryScreen(
                         HostCard(
                             title = record.hostName,
                             subtitle = record.lanBaseHttpUrl,
-                            badgeText = "LAN PAIRED",
+                            badgeText = stringResource(R.string.hosts_lan_paired),
                             badgeVariant = BadgeVariant.ONLINE_LAN,
                             onConnect = {
                                 val target = dev.tetherpane.client.core.HostConnectionTarget(
@@ -276,7 +279,7 @@ fun HostDiscoveryScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "Local Network (LAN)",
+                                text = stringResource(R.string.hosts_lan),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TetherPaneColors.TextPrimary,
                             )
@@ -294,8 +297,8 @@ fun HostDiscoveryScreen(
                 if (discoveredLanHosts.isEmpty()) {
                     item {
                         EmptySectionCard(
-                            title = "Searching local Wi-Fi for TetherPane hosts…",
-                            subtitle = "Ensure your Windows PC is running TetherPane on the same Wi-Fi, or tap Scan Host QR / Manual IP.",
+                            title = stringResource(R.string.hosts_searching),
+                            subtitle = stringResource(R.string.hosts_search_help),
                         )
                     }
                 } else {
@@ -303,7 +306,7 @@ fun HostDiscoveryScreen(
                         HostCard(
                             title = host.serviceName,
                             subtitle = "${host.hostAddress}:${host.port}",
-                            badgeText = "ONLINE LAN",
+                            badgeText = stringResource(R.string.hosts_online_lan),
                             badgeVariant = BadgeVariant.ONLINE_LAN,
                             onConnect = {
                                 val target = viewModel.connectDiscoveredLanHost(host)
@@ -327,7 +330,7 @@ fun HostDiscoveryScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Cloud Relay PCs (4G/5G E2EE)",
+                            text = stringResource(R.string.hosts_cloud_relay),
                             style = MaterialTheme.typography.titleMedium,
                             color = TetherPaneColors.TextPrimary,
                         )
@@ -337,8 +340,8 @@ fun HostDiscoveryScreen(
                 if (cloudHosts.isEmpty()) {
                     item {
                         EmptySectionCard(
-                            title = if (account.signedIn) "No cloud-linked Windows PCs yet" else "Sign in for 4G/5G Relay sync",
-                            subtitle = "Link your Windows host in TetherPane Desktop Settings to see it here when away from home Wi-Fi.",
+                            title = if (account.signedIn) stringResource(R.string.hosts_no_cloud_pcs) else stringResource(R.string.hosts_sign_in),
+                            subtitle = stringResource(R.string.hosts_link_help),
                         )
                     }
                 } else {
@@ -348,12 +351,12 @@ fun HostDiscoveryScreen(
                             else -> BadgeVariant.OFFLINE
                         }
                         val label = when {
-                            entry.relayOnline -> "ONLINE RELAY"
-                            else -> "OFFLINE"
+                            entry.relayOnline -> stringResource(R.string.hosts_online_relay)
+                            else -> stringResource(R.string.hosts_offline)
                         }
                         HostCard(
                             title = entry.name,
-                            subtitle = "${entry.monitorsCount} display(s) · E2EE Relay",
+                            subtitle = stringResource(R.string.hosts_relay_display_count, entry.monitorsCount),
                             badgeText = label,
                             badgeVariant = variant,
                             onConnect = {
@@ -430,7 +433,7 @@ private fun HostCard(
                 onClick = onConnect,
                 shape = RoundedCornerShape(10.dp),
             ) {
-                Text("Connect")
+                Text(stringResource(R.string.action_connect))
             }
         }
     }
@@ -527,7 +530,7 @@ private fun QrScannerOverlay(
                     color = TetherPaneColors.Background.copy(alpha = 0.85f),
                 ) {
                     Text(
-                        text = "Point at Windows Host QR Code",
+                        text = stringResource(R.string.hosts_qr_prompt),
                         style = MaterialTheme.typography.titleMedium,
                         color = TetherPaneColors.TextPrimary,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -538,7 +541,7 @@ private fun QrScannerOverlay(
                     color = TetherPaneColors.Background.copy(alpha = 0.85f),
                 ) {
                     IconButton(onClick = onClose) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close scanner", tint = TetherPaneColors.TextPrimary)
+                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.hosts_close_scanner), tint = TetherPaneColors.TextPrimary)
                     }
                 }
             }
@@ -558,25 +561,25 @@ private fun ManualLanConnectDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = TetherPaneColors.Surface,
-        title = { Text("Manual LAN Connection", color = TetherPaneColors.TextPrimary) },
+        title = { Text(stringResource(R.string.hosts_manual_title), color = TetherPaneColors.TextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = ip,
                     onValueChange = { ip = it },
-                    label = { Text("Host LAN IP") },
+                    label = { Text(stringResource(R.string.hosts_lan_ip)) },
                     singleLine = true,
                 )
                 OutlinedTextField(
                     value = portText,
                     onValueChange = { portText = it.filter(Char::isDigit) },
-                    label = { Text("Port") },
+                    label = { Text(stringResource(R.string.hosts_port)) },
                     singleLine = true,
                 )
                 OutlinedTextField(
                     value = peerTicket,
                     onValueChange = { peerTicket = it },
-                    label = { Text("Peer Ticket / Pairing Token (optional)") },
+                    label = { Text(stringResource(R.string.hosts_pairing_token)) },
                     singleLine = true,
                 )
             }
@@ -589,12 +592,12 @@ private fun ManualLanConnectDialog(
                 },
                 enabled = ip.isNotBlank(),
             ) {
-                Text("Connect")
+                Text(stringResource(R.string.action_connect))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(stringResource(R.string.action_cancel))
             }
         },
     )

@@ -62,7 +62,7 @@ sealed interface MediaUploadOutcome {
 
 /**
  * Clean-room local HTTP client & pure-Kotlin helpers for:
- * - S17 Voice Studio (7 languages, 56 neural TTS voices, local Whisper/ONNX STT, Personal Voice Cloning)
+ * - Voice Studio (transcription, 56 TTS voices across seven languages, and Personal Voice)
  * - S18 Chat & Media Hub (synced multi-conversation CRUD, actionable transcript cards, SHA-256 chunked uploads)
  */
 class VoiceChatBridgeClient(
@@ -75,16 +75,16 @@ class VoiceChatBridgeClient(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     companion object {
-        const val DEFAULT_PORT = 18790
+        const val DEFAULT_PORT = WireProtocol.DEFAULT_HOST_PORT
+        private val explicitPort = Regex("""^https?://[^/?#]*:\d+(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
 
         fun baseUrlForHost(hostUrl: String?): String {
-            val host = hostUrl?.toHttpUrlOrNull()
-            return if (host != null) {
-                val address = if (':' in host.host) "[${host.host}]" else host.host
-                "http://$address:$DEFAULT_PORT"
-            } else {
-                "http://127.0.0.1:$DEFAULT_PORT"
-            }
+            val url = hostUrl.orEmpty().trim()
+            val host = url.toHttpUrlOrNull() ?: return "http://127.0.0.1:$DEFAULT_PORT"
+            val address = if (':' in host.host) "[${host.host}]" else host.host
+            // HttpUrl fills in the scheme's default port even when the input omits it.
+            val port = if (explicitPort.containsMatchIn(url)) host.port else DEFAULT_PORT
+            return "${host.scheme}://$address:$port"
         }
 
         val SUPPORTED_LANGUAGES: List<Pair<String, String>> = listOf(

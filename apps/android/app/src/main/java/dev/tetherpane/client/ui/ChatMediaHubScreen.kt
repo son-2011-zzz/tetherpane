@@ -84,6 +84,7 @@ fun ChatMediaHubScreen(
 ) {
     val clipboard = LocalClipboardManager.current
     val chatState by viewModel.chatMediaState.collectAsState()
+    val newSessionTitle = stringResource(R.string.chat_new_session)
 
     var messageDraft by remember { mutableStateOf("") }
     var renameTargetId by remember { mutableStateOf<String?>(null) }
@@ -109,7 +110,7 @@ fun ChatMediaHubScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Chat & Media Hub", style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.chat_title), style = MaterialTheme.typography.titleLarge)
                         Text(
                             text = stringResource(
                                 R.string.chat_upload_summary,
@@ -124,14 +125,14 @@ fun ChatMediaHubScreen(
                     IconButton(onClick = onNavigateBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.action_back),
                             tint = TetherPaneColors.TextPrimary,
                         )
                     }
                 },
                 actions = {
-                    IconButton(onClick = { viewModel.createConversation("New Session") }) {
-                        Icon(Icons.Rounded.Add, contentDescription = "New conversation", tint = TetherPaneColors.Primary)
+                    IconButton(onClick = { viewModel.createConversation(newSessionTitle) }) {
+                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.chat_new_conversation), tint = TetherPaneColors.Primary)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -180,12 +181,12 @@ fun ChatMediaHubScreen(
                         FilterChip(
                             selected = chatState.brainSource == "local_agent",
                             onClick = { viewModel.setBrainSource("local_agent") },
-                            label = { Text("Local Agent") },
+                            label = { Text(stringResource(R.string.chat_local_agent)) },
                         )
                         FilterChip(
                             selected = chatState.brainSource == "byok_llm",
                             onClick = { viewModel.setBrainSource("byok_llm") },
-                            label = { Text("BYOK LLM") },
+                            label = { Text(stringResource(R.string.chat_byok)) },
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -196,7 +197,7 @@ fun ChatMediaHubScreen(
                             },
                             modifier = Modifier.size(34.dp),
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = TetherPaneColors.TextSecondary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.action_rename), tint = TetherPaneColors.TextSecondary, modifier = Modifier.size(18.dp))
                         }
                         IconButton(
                             onClick = { viewModel.togglePinConversation(activeConversation.id) },
@@ -204,7 +205,7 @@ fun ChatMediaHubScreen(
                         ) {
                             Icon(
                                 Icons.Rounded.PushPin,
-                                contentDescription = "Pin",
+                                contentDescription = stringResource(R.string.action_pin),
                                 tint = if (activeConversation.pinned) TetherPaneColors.Primary else TetherPaneColors.TextSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -215,7 +216,7 @@ fun ChatMediaHubScreen(
                         ) {
                             Icon(
                                 Icons.Rounded.Star,
-                                contentDescription = "Star",
+                                contentDescription = stringResource(R.string.action_star),
                                 tint = if (activeConversation.starred) TetherPaneColors.Warning else TetherPaneColors.TextSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -224,13 +225,13 @@ fun ChatMediaHubScreen(
                             onClick = { viewModel.archiveConversation(activeConversation.id) },
                             modifier = Modifier.size(34.dp),
                         ) {
-                            Icon(Icons.Rounded.Archive, contentDescription = "Archive", tint = TetherPaneColors.TextSecondary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Archive, contentDescription = stringResource(R.string.action_archive), tint = TetherPaneColors.TextSecondary, modifier = Modifier.size(18.dp))
                         }
                         IconButton(
                             onClick = { viewModel.deleteConversation(activeConversation.id) },
                             modifier = Modifier.size(34.dp),
                         ) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = TetherPaneColors.Error, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Delete, contentDescription = stringResource(R.string.action_delete), tint = TetherPaneColors.Error, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -253,12 +254,12 @@ fun ChatMediaHubScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Uploading ${chatState.uploadingFileName ?: "file"}… ${(chatState.uploadProgress * 100).toInt()}%",
+                                text = stringResource(R.string.chat_uploading, chatState.uploadingFileName ?: stringResource(R.string.chat_file), (chatState.uploadProgress * 100).toInt()),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = TetherPaneColors.TextPrimary,
                             )
                             TextButton(onClick = { viewModel.cancelActiveUpload() }) {
-                                Text("Abort", color = TetherPaneColors.Error)
+                                Text(stringResource(R.string.action_abort), color = TetherPaneColors.Error)
                             }
                         }
                         LinearProgressIndicator(
@@ -267,7 +268,7 @@ fun ChatMediaHubScreen(
                         )
                         chatState.lastUploadSha256?.let { sha ->
                             Text(
-                                text = "SHA-256: ${sha.take(20)}…",
+                                text = stringResource(R.string.chat_sha, sha.take(20)),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TetherPaneColors.TextSecondary,
                             )
@@ -284,7 +285,7 @@ fun ChatMediaHubScreen(
                 ) {
                     StatusBadge(label = status, variant = BadgeVariant.ONLINE_LAN)
                     IconButton(onClick = { viewModel.clearUploadBanner() }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TetherPaneColors.TextSecondary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.action_dismiss), tint = TetherPaneColors.TextSecondary, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -305,9 +306,9 @@ fun ChatMediaHubScreen(
                             border = BorderStroke(1.dp, TetherPaneColors.Outline),
                         ) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Synced PC & Mobile Workspace", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
+                                Text(stringResource(R.string.chat_synced_workspace), style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
                                 Text(
-                                    text = "Type a command, tap Push-to-Talk, or upload files/videos with SHA-256 chunk verification. Every voice reply renders an actionable transcript card so you never miss details in silent meetings.",
+                                    text = stringResource(R.string.chat_empty_help),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TetherPaneColors.TextSecondary,
                                 )
@@ -348,7 +349,7 @@ fun ChatMediaHubScreen(
                     IconButton(onClick = { filePickerLauncher.launch(arrayOf("*/*")) }) {
                         Icon(
                             imageVector = Icons.Rounded.AttachFile,
-                            contentDescription = "Upload file or video",
+                            contentDescription = stringResource(R.string.chat_upload_file),
                             tint = TetherPaneColors.Primary,
                         )
                     }
@@ -359,14 +360,14 @@ fun ChatMediaHubScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Mic,
-                            contentDescription = "Push to talk",
+                            contentDescription = stringResource(R.string.chat_push_to_talk),
                             tint = TetherPaneColors.Secondary,
                         )
                     }
                     OutlinedTextField(
                         value = messageDraft,
                         onValueChange = { messageDraft = it },
-                        placeholder = { Text("Message or voice command…") },
+                        placeholder = { Text(stringResource(R.string.chat_message_hint)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -381,7 +382,7 @@ fun ChatMediaHubScreen(
                         enabled = messageDraft.isNotBlank(),
                         shape = RoundedCornerShape(10.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.action_send), modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -392,12 +393,12 @@ fun ChatMediaHubScreen(
         AlertDialog(
             onDismissRequest = { renameTargetId = null },
             containerColor = TetherPaneColors.Surface,
-            title = { Text("Rename Conversation", color = TetherPaneColors.TextPrimary) },
+            title = { Text(stringResource(R.string.chat_rename_title), color = TetherPaneColors.TextPrimary) },
             text = {
                 OutlinedTextField(
                     value = renameTitleDraft,
                     onValueChange = { renameTitleDraft = it },
-                    label = { Text("Title") },
+                    label = { Text(stringResource(R.string.chat_title_field)) },
                     singleLine = true,
                 )
             },
@@ -409,12 +410,12 @@ fun ChatMediaHubScreen(
                     },
                     enabled = renameTitleDraft.isNotBlank(),
                 ) {
-                    Text("Save")
+                    Text(stringResource(R.string.action_save))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { renameTargetId = null }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )
@@ -430,6 +431,11 @@ private fun ChatMessageRow(
     onReplayVoice: (String) -> Unit,
 ) {
     val isUser = message.role == "user"
+    val brainSource = when (message.brainSource) {
+        "local_agent" -> stringResource(R.string.chat_local_agent)
+        "byok_llm" -> stringResource(R.string.chat_byok)
+        else -> message.brainSource
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -451,12 +457,12 @@ private fun ChatMessageRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (isUser) "You" else "Assistant (${message.brainSource})",
+                    text = if (isUser) stringResource(R.string.chat_you) else stringResource(R.string.chat_assistant, brainSource),
                     style = MaterialTheme.typography.labelLarge,
                     color = if (isUser) TetherPaneColors.Primary else TetherPaneColors.Secondary,
                 )
                 if (message.ttsPlayed) {
-                    StatusBadge(label = "TTS + TRANSCRIPT", variant = BadgeVariant.ONLINE_RELAY)
+                    StatusBadge(label = stringResource(R.string.chat_tts_transcript), variant = BadgeVariant.ONLINE_RELAY)
                 }
             }
             Text(
@@ -483,12 +489,12 @@ private fun ChatMessageRow(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = "Actionable voice transcript",
+                                contentDescription = stringResource(R.string.chat_transcript),
                                 tint = TetherPaneColors.Secondary,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Actionable Transcript (Silent-Meeting Ready)",
+                                text = stringResource(R.string.chat_transcript),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TetherPaneColors.Secondary,
                             )
@@ -500,7 +506,7 @@ private fun ChatMessageRow(
                         )
                         if (transcriptCard.credentialsRedacted) {
                             Text(
-                                text = "Sensitive credentials redacted before voice playback.",
+                                text = stringResource(R.string.chat_redacted),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TetherPaneColors.Warning,
                             )
@@ -513,19 +519,19 @@ private fun ChatMessageRow(
                                 onClick = { onCopy(transcriptCard.redactedText) },
                                 modifier = Modifier.height(34.dp),
                             ) {
-                                Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                Text(stringResource(R.string.action_copy), style = MaterialTheme.typography.labelSmall)
                             }
                             OutlinedButton(
                                 onClick = { onSendToPc(transcriptCard.redactedText) },
                                 modifier = Modifier.height(34.dp),
                             ) {
-                                Text("Type on PC", style = MaterialTheme.typography.labelSmall)
+                                Text(stringResource(R.string.chat_type_on_pc), style = MaterialTheme.typography.labelSmall)
                             }
                             OutlinedButton(
                                 onClick = { onReplayVoice(transcriptCard.redactedText) },
                                 modifier = Modifier.height(34.dp),
                             ) {
-                                Text("Replay TTS", style = MaterialTheme.typography.labelSmall)
+                                Text(stringResource(R.string.chat_replay), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }

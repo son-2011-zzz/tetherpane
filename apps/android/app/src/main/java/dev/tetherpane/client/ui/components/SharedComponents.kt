@@ -17,11 +17,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import dev.tetherpane.client.R
 import dev.tetherpane.client.ui.theme.TetherPaneColors
 
 enum class BadgeVariant {
@@ -97,7 +99,7 @@ fun ConfirmModal(
         },
         dismissButton = {
             OutlinedButton(onClick = onDismiss) {
-                Text("Cancel", color = TetherPaneColors.TextPrimary)
+                Text(stringResource(R.string.action_cancel), color = TetherPaneColors.TextPrimary)
             }
         },
     )
