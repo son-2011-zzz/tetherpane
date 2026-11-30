@@ -60,9 +60,9 @@ import dev.tetherpane.client.ui.components.StatusBadge
 import dev.tetherpane.client.ui.theme.TetherPaneColors
 
 /**
- * S17 — Android Voice Studio (Local STT, 56-Voice Neural TTS across 7 Languages, Personal Voice Cloning)
+ * Android Voice Studio with transcription, 56 TTS voices across seven languages, and Personal Voice.
  * - Calls /local/v1/voice/catalog, /local/v1/voice/speak, /local/v1/voice/stop
- * - Calls /local/v1/voice/transcribe for local Whisper/ONNX STT
+ * - Requests speech transcription through /local/v1/voice/transcribe
  * - Calls /local/v1/voice/clone with an explicit raw_audio_deleted=true badge
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,8 +74,10 @@ fun VoiceStudioScreen(
 ) {
     val voiceState by viewModel.voiceStudioState.collectAsState()
 
-    var ttsInputText by remember { mutableStateOf("Build finished cleanly with zero errors.") }
-    var cloneSlotName by remember { mutableStateOf("My Studio Voice") }
+    val sampleText = stringResource(R.string.voice_sample_text)
+    val defaultVoiceName = stringResource(R.string.voice_default_name)
+    var ttsInputText by remember { mutableStateOf(sampleText) }
+    var cloneSlotName by remember { mutableStateOf(defaultVoiceName) }
     val referencePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.clonePersonalVoice(cloneSlotName, uri)
     }
@@ -94,9 +96,9 @@ fun VoiceStudioScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Voice Studio", style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.voice_title), style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = "Offline STT · 56-Voice TTS · Local Voice Cloning",
+                            text = stringResource(R.string.voice_subtitle),
                             style = MaterialTheme.typography.labelSmall,
                             color = TetherPaneColors.TextSecondary,
                         )
@@ -106,7 +108,7 @@ fun VoiceStudioScreen(
                     IconButton(onClick = onNavigateBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.action_back),
                             tint = TetherPaneColors.TextPrimary,
                         )
                     }
@@ -115,7 +117,7 @@ fun VoiceStudioScreen(
                     IconButton(onClick = { viewModel.refreshVoiceCatalog() }) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh voice catalog",
+                            contentDescription = stringResource(R.string.voice_refresh),
                             tint = TetherPaneColors.Primary,
                         )
                     }
@@ -150,12 +152,12 @@ fun VoiceStudioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Language (${VoiceChatBridgeClient.SUPPORTED_LANGUAGES.size} Languages)",
+                        text = stringResource(R.string.voice_languages, VoiceChatBridgeClient.SUPPORTED_LANGUAGES.size),
                         style = MaterialTheme.typography.titleMedium,
                         color = TetherPaneColors.TextPrimary,
                     )
                     StatusBadge(
-                        label = "${voiceState.catalog.size} NEURAL VOICES",
+                        label = stringResource(R.string.voice_catalog_count, voiceState.catalog.size),
                         variant = BadgeVariant.ONLINE_RELAY,
                     )
                 }
@@ -187,7 +189,7 @@ fun VoiceStudioScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Neural TTS Voices (${voicesForLanguage.size} in ${voiceState.selectedLang.uppercase()})",
+                        text = stringResource(R.string.voice_tts_catalog, voicesForLanguage.size, voiceState.selectedLang.uppercase()),
                         style = MaterialTheme.typography.titleMedium,
                         color = TetherPaneColors.TextPrimary,
                     )
@@ -209,7 +211,7 @@ fun VoiceStudioScreen(
                     OutlinedTextField(
                         value = ttsInputText,
                         onValueChange = { ttsInputText = it },
-                        label = { Text("Text to speak locally (credentials auto-redacted)") },
+                        label = { Text(stringResource(R.string.voice_speak_input)) },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2,
                     )
@@ -225,7 +227,7 @@ fun VoiceStudioScreen(
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (voiceState.isSpeaking) "Speaking…" else "Speak")
+                            Text(if (voiceState.isSpeaking) stringResource(R.string.voice_speaking) else stringResource(R.string.voice_speak))
                         }
                         OutlinedButton(
                             onClick = { viewModel.stopSpeaking() },
@@ -233,13 +235,13 @@ fun VoiceStudioScreen(
                         ) {
                             Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Stop")
+                            Text(stringResource(R.string.voice_stop))
                         }
                     }
 
                     voiceState.lastRedactedPreview?.let { redacted ->
                         Text(
-                            text = "Spoken (redacted): $redacted",
+                            text = stringResource(R.string.voice_spoken, redacted),
                             style = MaterialTheme.typography.labelSmall,
                             color = TetherPaneColors.Secondary,
                         )
@@ -264,13 +266,13 @@ fun VoiceStudioScreen(
                     ) {
                         Icon(Icons.Rounded.Mic, contentDescription = null, tint = TetherPaneColors.Primary)
                         Text(
-                            text = "Local Speech-to-Text (Whisper/ONNX)",
+                            text = stringResource(R.string.voice_stt_title),
                             style = MaterialTheme.typography.titleMedium,
                             color = TetherPaneColors.TextPrimary,
                         )
                     }
                     Text(
-                        text = "Audio is transcribed locally on your Windows host over LAN/E2EE—zero third-party cloud uploads.",
+                        text = stringResource(R.string.voice_stt_desc),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TetherPaneColors.TextSecondary,
                     )
@@ -283,9 +285,9 @@ fun VoiceStudioScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             if (voiceState.isTranscribing) {
-                                "Transcribing (${voiceState.selectedLang.uppercase()})…"
+                                stringResource(R.string.voice_transcribing, voiceState.selectedLang.uppercase())
                             } else {
-                                "Capture & Transcribe Locally"
+                                stringResource(R.string.voice_transcribe)
                             },
                         )
                     }
@@ -301,7 +303,7 @@ fun VoiceStudioScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "Transcript (${voiceState.selectedLang.uppercase()})",
+                                    text = stringResource(R.string.voice_transcript, voiceState.selectedLang.uppercase()),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TetherPaneColors.Primary,
                                 )
@@ -311,7 +313,7 @@ fun VoiceStudioScreen(
                                     color = TetherPaneColors.TextPrimary,
                                 )
                                 OutlinedButton(onClick = { onSendTranscriptToChat(transcript) }) {
-                                    Text("Send to Chat Hub")
+                                    Text(stringResource(R.string.voice_send_to_chat))
                                 }
                             }
                         }
@@ -336,7 +338,7 @@ fun VoiceStudioScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Personal Voice Cloning",
+                            text = stringResource(R.string.voice_personal_title),
                             style = MaterialTheme.typography.titleMedium,
                             color = TetherPaneColors.TextPrimary,
                         )
@@ -360,12 +362,12 @@ fun VoiceStudioScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Security,
-                                contentDescription = "Zero raw audio retention",
+                                contentDescription = stringResource(R.string.voice_reference_policy),
                                 tint = TetherPaneColors.Success,
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "Privacy Lock: raw reference audio is deleted immediately after non-reversible speaker embedding extraction (raw_audio_deleted = true).",
+                                text = stringResource(R.string.voice_reference_desc),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TetherPaneColors.TextPrimary,
                             )
@@ -375,7 +377,7 @@ fun VoiceStudioScreen(
                     OutlinedTextField(
                         value = cloneSlotName,
                         onValueChange = { cloneSlotName = it },
-                        label = { Text("Voice Slot Label") },
+                        label = { Text(stringResource(R.string.voice_slot_label)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -413,7 +415,7 @@ fun VoiceStudioScreen(
                                             color = TetherPaneColors.TextPrimary,
                                         )
                                         Text(
-                                            text = "Embedding: ${slot.embeddingSha256.take(16)}…",
+                                            text = stringResource(R.string.voice_embedding, slot.embeddingSha256.take(16)),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = TetherPaneColors.TextSecondary,
                                         )
@@ -422,16 +424,18 @@ fun VoiceStudioScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "Raw audio deleted",
-                                            tint = TetherPaneColors.Success,
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                                        if (slot.rawAudioDeleted) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = TetherPaneColors.Success,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                         Text(
-                                            text = if (slot.rawAudioDeleted) "raw_audio_deleted" else "pending",
+                                            text = if (slot.rawAudioDeleted) stringResource(R.string.voice_reference_deleted) else stringResource(R.string.voice_pending),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TetherPaneColors.Success,
+                                            color = if (slot.rawAudioDeleted) TetherPaneColors.Success else TetherPaneColors.TextSecondary,
                                         )
                                     }
                                 }

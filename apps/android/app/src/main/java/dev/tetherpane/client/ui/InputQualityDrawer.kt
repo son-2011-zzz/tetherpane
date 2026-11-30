@@ -33,9 +33,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.tetherpane.client.R
 import dev.tetherpane.client.core.InputMode
 import dev.tetherpane.client.core.StreamQualityConfig
 import dev.tetherpane.client.core.TierCapabilities
@@ -51,7 +53,7 @@ private data class ResolutionPreset(
 
 /**
  * S10 — Input Mode & Stream Quality Drawer
- * Segmented Touch/Trackpad/Stylus selector + Resolution/FPS/Codec/Bitrate/4:4:4 controls.
+ * Touch, trackpad, and stylus modes with stream quality controls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,7 +73,6 @@ fun InputQualityDrawer(
         ResolutionPreset("4K", 3840, 2160),
     )
     val fpsPresets = listOf(30, 60, 120)
-    val codecs = listOf("h264", "hevc", "mjpeg")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -86,7 +87,7 @@ fun InputQualityDrawer(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "Input & Stream Quality",
+                text = stringResource(R.string.quality_title),
                 style = MaterialTheme.typography.headlineMedium,
                 color = TetherPaneColors.TextPrimary,
             )
@@ -118,14 +119,14 @@ fun InputQualityDrawer(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "Text-Sharp 4:4:4 IDE Preset",
+                                text = stringResource(R.string.quality_text_sharp),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TetherPaneColors.TextPrimary,
                             )
                         }
                     }
                     Text(
-                        text = "Eliminates blurry code/IDE subpixel text by switching to crisp 4:4:4 chroma and locked high bitrate.",
+                        text = stringResource(R.string.quality_text_sharp_desc),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TetherPaneColors.TextSecondary,
                     )
@@ -136,9 +137,9 @@ fun InputQualityDrawer(
                     ) {
                         Text(
                             if (controls.quality.chroma444) {
-                                "Text-Sharp 4:4:4 Active"
+                                stringResource(R.string.quality_text_sharp_selected)
                             } else {
-                                "Apply 1-Tap Text-Sharp 4:4:4 Preset"
+                                stringResource(R.string.quality_text_sharp_apply)
                             },
                         )
                     }
@@ -148,7 +149,7 @@ fun InputQualityDrawer(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Adaptive Bitrate (smooth Wi-Fi/5G handoff)",
+                            text = stringResource(R.string.quality_adaptive_bitrate),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TetherPaneColors.TextPrimary,
                             modifier = Modifier.weight(1f),
@@ -164,14 +165,14 @@ fun InputQualityDrawer(
             // Segmented Input Mode selector
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Pointer Input Mode",
+                    text = stringResource(R.string.quality_input_mode),
                     style = MaterialTheme.typography.titleMedium,
                     color = TetherPaneColors.TextPrimary,
                 )
                 val modes = listOf(
-                    Triple(InputMode.DIRECT_TOUCH, "Touch", Icons.Rounded.TouchApp),
-                    Triple(InputMode.VIRTUAL_TRACKPAD, "Trackpad", Icons.Rounded.Mouse),
-                    Triple(InputMode.STYLUS, "Stylus", Icons.Rounded.Edit),
+                    Triple(InputMode.DIRECT_TOUCH, stringResource(R.string.quality_touch), Icons.Rounded.TouchApp),
+                    Triple(InputMode.VIRTUAL_TRACKPAD, stringResource(R.string.quality_trackpad), Icons.Rounded.Mouse),
+                    Triple(InputMode.STYLUS, stringResource(R.string.quality_stylus), Icons.Rounded.Edit),
                 )
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     modes.forEachIndexed { idx, (mode, label, icon) ->
@@ -198,7 +199,7 @@ fun InputQualityDrawer(
                     border = BorderStroke(1.dp, TetherPaneColors.Outline),
                 ) {
                     Text(
-                        text = "Gestures: Hold 320ms then drag to move windows; hold 320ms and lift for right-click; two-finger hold + drag holds left/right mouse button.",
+                        text = stringResource(R.string.quality_gestures),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TetherPaneColors.TextSecondary,
                         modifier = Modifier.padding(12.dp),
@@ -212,8 +213,12 @@ fun InputQualityDrawer(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Trackpad Sensitivity", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
-                        Text("${(controls.trackpadSensitivity * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = TetherPaneColors.Primary)
+                        Text(stringResource(R.string.quality_trackpad_sensitivity), style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
+                        Text(
+                            stringResource(R.string.quality_sensitivity_value, (controls.trackpadSensitivity * 100).roundToInt()),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TetherPaneColors.Primary,
+                        )
                     }
                     Slider(
                         value = controls.trackpadSensitivity,
@@ -225,7 +230,7 @@ fun InputQualityDrawer(
 
             // Resolution selector
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Resolution Cap", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
+                Text(stringResource(R.string.quality_resolution_cap), style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -247,7 +252,7 @@ fun InputQualityDrawer(
 
             // Frame rate selector
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Frame Rate (FPS)", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
+                Text(stringResource(R.string.quality_fps), style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -256,24 +261,15 @@ fun InputQualityDrawer(
                         FilterChip(
                             selected = controls.quality.fps == fps,
                             onClick = { onQualityChange(controls.quality.copy(fps = fps)) },
-                            label = { Text("$fps FPS") },
+                            label = { Text(stringResource(R.string.quality_fps_value, fps)) },
                         )
                     }
                 }
             }
 
-            // Codec selector
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Video Codec", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    codecs.forEach { codec ->
-                        FilterChip(
-                            selected = controls.quality.codec.equals(codec, ignoreCase = true),
-                            onClick = { onQualityChange(controls.quality.copy(codec = codec)) },
-                            label = { Text(codec.uppercase()) },
-                        )
-                    }
-                }
+                Text(stringResource(R.string.quality_codec), style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
+                Text(stringResource(R.string.quality_codec_mjpeg), color = TetherPaneColors.TextSecondary)
             }
 
             // Bitrate slider
@@ -282,8 +278,8 @@ fun InputQualityDrawer(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Target Bitrate", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
-                    Text("${controls.quality.bitrateKbps / 1000} Mbps", style = MaterialTheme.typography.labelLarge, color = TetherPaneColors.Primary)
+                    Text(stringResource(R.string.quality_bitrate), style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
+                    Text(stringResource(R.string.quality_mbps_value, controls.quality.bitrateKbps / 1000), style = MaterialTheme.typography.labelLarge, color = TetherPaneColors.Primary)
                 }
                 val maxMbps = TierCapabilities.specFor().maxBitrateKbps / 1000f
                 Slider(
@@ -306,10 +302,10 @@ fun InputQualityDrawer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("4:4:4 Chroma", style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
+                        Text(stringResource(R.string.quality_chroma_444), style = MaterialTheme.typography.titleMedium, color = TetherPaneColors.TextPrimary)
                     }
                     Text(
-                        text = "Razor-sharp text and color accuracy for code, CAD, and grading.",
+                        text = stringResource(R.string.quality_chroma_444_desc),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TetherPaneColors.TextSecondary,
                     )

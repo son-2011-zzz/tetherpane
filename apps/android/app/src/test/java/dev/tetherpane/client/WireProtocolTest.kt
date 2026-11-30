@@ -9,17 +9,59 @@ import dev.tetherpane.client.core.VoiceCloneRequest
 import dev.tetherpane.client.core.InputEventDto
 import dev.tetherpane.client.core.InputFrame
 import dev.tetherpane.client.core.NegotiatedStreamDto
+import dev.tetherpane.client.core.PairingRedeemResponse
 import dev.tetherpane.client.core.PingFrame
 import dev.tetherpane.client.core.PongFrame
+import dev.tetherpane.client.core.QrPairingPayload
 import dev.tetherpane.client.core.WelcomeFrame
 import dev.tetherpane.client.core.TierCapabilities
 import dev.tetherpane.client.core.WireProtocol
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WireProtocolTest {
+
+    @Test
+    fun windowsQrResolvesLanAddressWithoutLegacyHostUrl() {
+        val payload = WireProtocol.json.decodeFromString(
+            QrPairingPayload.serializer(),
+            """{"v":1,"app":"TetherPane","invite_id":"invite-1","nonce":"test-nonce",
+                "host_id":"pc-1","host_name":"Windows PC","host_ephemeral_pub_b64":"AAAA",
+                "lan_addrs":["192.168.1.25:19420"],"expires_at":"2026-11-30T10:00:00Z"}""",
+        )
+        assertEquals("pc-1", payload.hostId)
+        assertNull(payload.hostUrl)
+        assertEquals("http://192.168.1.25:19420", payload.resolvedHostUrl())
+        assertEquals(
+            "https://pc.local:19420",
+            payload.copy(hostUrl = " ", lanAddrs = listOf("", " https://pc.local:19420 ")).resolvedHostUrl(),
+        )
+        assertNull(payload.copy(lanAddrs = listOf(" ")).resolvedHostUrl())
+    }
+
+    @Test
+    fun legacyQrResolvesHostUrl() {
+        val payload = WireProtocol.json.decodeFromString(
+            QrPairingPayload.serializer(),
+            """{"invite_id":"invite-1","nonce":"test-nonce","host_url":" http://192.168.1.25:19420 "}""",
+        )
+        assertEquals("http://192.168.1.25:19420", payload.resolvedHostUrl())
+        assertEquals(payload.resolvedHostUrl(), payload.copy(lanAddrs = listOf("pc.local")).resolvedHostUrl())
+    }
+
+    @Test
+    fun redeemUsesPeerTicketWithLegacySessionTokenFallback() {
+        val payload = WireProtocol.json.decodeFromString(
+            PairingRedeemResponse.serializer(),
+            """{"host_id":"pc-1","host_pubkey":"AAAA","peer_ticket":"peer"}""",
+        )
+        assertEquals("peer", payload.resolvedTicket())
+        assertEquals("peer", payload.copy(sessionToken = "legacy").resolvedTicket())
+        assertEquals("legacy", payload.copy(peerTicket = " ", sessionToken = "legacy").resolvedTicket())
+    }
 
     @Test
     fun helloAdvertisesDefaultUltraStreamLimits() {

@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.tetherpane.client.R
 import dev.tetherpane.client.core.AudioTrackPlayer
 import dev.tetherpane.client.core.BillingUiState
 import dev.tetherpane.client.core.ChatMessageDto
@@ -60,7 +61,7 @@ data class CloudHostEntry(
 
 data class StreamControlsState(
     val inputMode: InputMode = InputMode.DIRECT_TOUCH,
-    val quality: StreamQualityConfig = StreamQualityConfig(),
+    val quality: StreamQualityConfig = StreamQualityConfig(codec = WireProtocol.WINDOWS_STREAM_CODEC),
     val trackpadSensitivity: Float = 1.35f,
     val privacyCurtainEnabled: Boolean = false,
     val audioEnabled: Boolean = true,
@@ -97,15 +98,7 @@ data class VoiceStudioState(
 )
 
 data class ChatMediaState(
-    val conversations: List<ConversationSummaryDto> = listOf(
-        ConversationSummaryDto(
-            id = "conv-default",
-            title = "Workspace Assistant",
-            pinned = true,
-            starred = false,
-            archived = false,
-        ),
-    ),
+    val conversations: List<ConversationSummaryDto>,
     val activeConversationId: String? = "conv-default",
     val messagesByConversation: Map<String, List<ChatMessageDto>> = emptyMap(),
     val brainSource: String = "local_agent",
@@ -158,7 +151,19 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     private val _voiceStudioState = MutableStateFlow(VoiceStudioState())
     val voiceStudioState: StateFlow<VoiceStudioState> = _voiceStudioState.asStateFlow()
 
-    private val _chatMediaState = MutableStateFlow(ChatMediaState())
+    private val _chatMediaState = MutableStateFlow(
+        ChatMediaState(
+            conversations = listOf(
+                ConversationSummaryDto(
+                    id = "conv-default",
+                    title = application.getString(R.string.chat_workspace_title),
+                    pinned = true,
+                    starred = false,
+                    archived = false,
+                ),
+            ),
+        ),
+    )
     val chatMediaState: StateFlow<ChatMediaState> = _chatMediaState.asStateFlow()
 
     private val _pairingStatus = MutableStateFlow<String?>(null)
@@ -249,19 +254,20 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     fun redeemQrPayload(rawQrText: String, onPaired: (HostConnectionTarget) -> Unit) {
         viewModelScope.launch {
             _pairingError.value = null
-            _pairingStatus.value = "Redeeming QR invite..."
+            _pairingStatus.value = getApplication<Application>().getString(R.string.pairing_redeeming)
             val parsed = runCatching {
                 WireProtocol.json.decodeFromString(QrPairingPayload.serializer(), rawQrText)
             }.getOrNull()
 
-            if (parsed == null) {
+            val hostUrl = parsed?.resolvedHostUrl()
+            if (parsed == null || hostUrl == null) {
                 _pairingStatus.value = null
-                _pairingError.value = "Invalid TetherPane QR code format."
+                _pairingError.value = getApplication<Application>().getString(R.string.pairing_invalid_qr)
                 return@launch
             }
 
             val result = transportClient.redeemPairingInvite(
-                lanBaseHttpUrl = parsed.hostUrl,
+                lanBaseHttpUrl = hostUrl,
                 inviteId = parsed.inviteId,
                 nonce = parsed.nonce,
                 deviceName = deviceName,
@@ -269,16 +275,16 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
             )
 
             result.onSuccess { resp ->
-                val resolvedName = resp.hostName ?: parsed.hostName ?: "Windows Host"
+                val resolvedName = resp.hostName ?: parsed.hostName ?: getApplication<Application>().getString(R.string.pairing_windows_host)
                 val record = PairedHostRecord(
                     hostId = resp.hostId,
                     hostName = resolvedName,
-                    lanBaseHttpUrl = parsed.hostUrl,
-                    peerTicket = resp.sessionToken,
+                    lanBaseHttpUrl = hostUrl,
+                    peerTicket = resp.resolvedTicket(),
                     hostPubkey = resp.hostPubkey,
                 )
                 _pairedHosts.update { list -> list.filterNot { it.hostId == record.hostId } + record }
-                _pairingStatus.value = "Paired with $resolvedName"
+                _pairingStatus.value = getApplication<Application>().getString(R.string.pairing_success, resolvedName)
                 val target = HostConnectionTarget(
                     hostId = record.hostId,
                     hostName = record.hostName,
@@ -288,7 +294,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                 onPaired(target)
             }.onFailure { err ->
                 _pairingStatus.value = null
-                _pairingError.value = err.message ?: "Failed to pair over LAN"
+                _pairingError.value = err.message ?: getApplication<Application>().getString(R.string.pairing_failed)
             }
         }
     }
@@ -297,7 +303,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         ipAddress: String,
         port: Int,
         peerTicket: String,
-        hostName: String = "Manual LAN Host",
+        hostName: String = getApplication<Application>().getString(R.string.pairing_manual_host),
     ): HostConnectionTarget {
         val cleanIp = ipAddress.trim().removePrefix("http://").removePrefix("https://")
         val baseUrl = "http://$cleanIp:$port"
@@ -394,7 +400,10 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateQuality(requested: StreamQualityConfig) {
-        val clamped = TierCapabilities.clampQuality(billingState.activeTier, requested)
+        val clamped = TierCapabilities.clampQuality(
+            billingState.activeTier,
+            requested.copy(codec = WireProtocol.WINDOWS_STREAM_CODEC),
+        )
         _streamControls.update { it.copy(quality = clamped) }
         transportClient.updateQuality(clamped)
     }
@@ -447,7 +456,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                 _streamControls.update {
                     it.copy(
                         displaysLoading = false,
-                        displaysError = err.message ?: "Unable to fetch displays",
+                        displaysError = err.message ?: getApplication<Application>().getString(R.string.display_fetch_error),
                     )
                 }
             }
@@ -543,7 +552,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                     _streamControls.update {
                         it.copy(
                             displaysLoading = false,
-                            displaysError = err.message ?: "Virtual display command failed",
+                            displaysError = err.message ?: getApplication<Application>().getString(R.string.display_command_error),
                         )
                     }
                 }
@@ -603,14 +612,14 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                     it.copy(
                         isSpeaking = false,
                         lastRedactedPreview = resp.redactedText.ifBlank { text },
-                        statusMessage = "Spoke locally via ${st.selectedVoiceId}",
+                        statusMessage = getApplication<Application>().getString(R.string.voice_played_status, st.selectedVoiceId),
                     )
                 }
             }.onFailure { err ->
                 _voiceStudioState.update {
                     it.copy(
                         isSpeaking = false,
-                        errorMessage = err.message ?: "Local voice bridge offline",
+                        errorMessage = err.message ?: getApplication<Application>().getString(R.string.voice_offline_error),
                     )
                 }
             }
@@ -620,7 +629,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     fun stopSpeaking() {
         viewModelScope.launch {
             voiceChatClient.stopSpeaking(resolveLocalBridgeBaseUrl(), resolveLocalPeerTicket())
-            _voiceStudioState.update { it.copy(isSpeaking = false, statusMessage = "TTS playback stopped") }
+            _voiceStudioState.update { it.copy(isSpeaking = false, statusMessage = getApplication<Application>().getString(R.string.voice_stopped_status)) }
         }
     }
 
@@ -641,14 +650,14 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                     it.copy(
                         isTranscribing = false,
                         lastTranscript = resp.text,
-                        statusMessage = "Transcribed locally (${resp.durationMs}ms)",
+                        statusMessage = getApplication<Application>().getString(R.string.voice_stt_status, resp.durationMs),
                     )
                 }
             }.onFailure { err ->
                 _voiceStudioState.update {
                     it.copy(
                         isTranscribing = false,
-                        errorMessage = err.message ?: "Local STT bridge unavailable",
+                        errorMessage = err.message ?: getApplication<Application>().getString(R.string.voice_stt_error),
                     )
                 }
             }
@@ -667,7 +676,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                 lang = lang,
                 openReference = {
                     getApplication<Application>().contentResolver.openInputStream(reference)
-                        ?: throw IOException("Could not open the reference WAV")
+                        ?: throw IOException(getApplication<Application>().getString(R.string.voice_reference_open_error))
                 },
             )
             res.onSuccess { slot ->
@@ -675,14 +684,14 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                     st.copy(
                         isCloning = false,
                         clonedSlots = st.clonedSlots + slot,
-                        statusMessage = "Cloned '${slot.slotName}' (raw_audio_deleted = true)",
+                        statusMessage = getApplication<Application>().getString(R.string.voice_clone_status, slot.slotName),
                     )
                 }
             }.onFailure { err ->
                 _voiceStudioState.update {
                     it.copy(
                         isCloning = false,
-                        errorMessage = err.message ?: "Voice cloning failed",
+                        errorMessage = err.message ?: getApplication<Application>().getString(R.string.voice_clone_error),
                     )
                 }
             }
@@ -860,17 +869,13 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
             res.onSuccess { resp ->
                 appendMessage(cid, resp.assistantMsg)
             }.onFailure {
-                // Offline fallback actionable assistant transcript card so silent-meeting flow stays inspectable
                 val fallbackAssistant = ChatMessageDto(
                     id = "a-${UUID.randomUUID().toString().take(8)}",
                     conversationId = cid,
                     role = "assistant",
-                    text = "Queued locally for PC host: $text",
+                    text = getApplication<Application>().getString(R.string.chat_message_unavailable),
                     lang = lang,
                     brainSource = state.brainSource,
-                    redactedText = "Queued locally for PC host: $text",
-                    ttsPlayed = true,
-                    actionSummary = "Ready to execute on Windows host when LAN/Relay reconnects.",
                 )
                 appendMessage(cid, fallbackAssistant)
             }
@@ -891,8 +896,10 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                     sendChatMessage(resp.text)
                 }
             }.onFailure { err ->
+                val app = getApplication<Application>()
+                val reason = err.message ?: app.getString(R.string.voice_stt_error)
                 _chatMediaState.update {
-                    it.copy(uploadStatusMessage = "Push-to-talk bridge offline: ${err.message}")
+                    it.copy(uploadStatusMessage = app.getString(R.string.chat_ptt_error, reason))
                 }
             }
         }
@@ -949,7 +956,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                             uploadInProgress = false,
                             uploadProgress = 1f,
                             lastUploadSha256 = outcome.sha256Hex,
-                            uploadStatusMessage = "Uploaded ${outcome.fileName} (${outcome.chunksUploaded} chunks, SHA-256 verified)",
+                            uploadStatusMessage = getApplication<Application>().getString(R.string.chat_upload_success, outcome.fileName, outcome.chunksUploaded),
                         )
                     }
                 }
@@ -957,7 +964,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                     _chatMediaState.update {
                         it.copy(
                             uploadInProgress = false,
-                            uploadStatusMessage = "Upload aborted (${outcome.reason})",
+                            uploadStatusMessage = getApplication<Application>().getString(R.string.chat_upload_aborted, outcome.reason),
                         )
                     }
                 }
@@ -965,7 +972,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
                     _chatMediaState.update {
                         it.copy(
                             uploadInProgress = false,
-                            uploadStatusMessage = "Upload error: ${outcome.message}",
+                            uploadStatusMessage = getApplication<Application>().getString(R.string.chat_upload_error, outcome.message),
                         )
                     }
                 }

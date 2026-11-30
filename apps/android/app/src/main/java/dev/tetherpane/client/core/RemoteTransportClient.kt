@@ -90,7 +90,7 @@ class RemoteTransportClient(
 
     @Volatile private var activeWebSocket: WebSocket? = null
     @Volatile private var activeTarget: HostConnectionTarget? = null
-    @Volatile private var activeQuality = StreamQualityConfig()
+    @Volatile private var activeQuality = StreamQualityConfig(codec = WireProtocol.WINDOWS_STREAM_CODEC)
     private var ephemeralKeyPair: KeyPairBytes? = null
     private var sessionCipherKey: SessionCipherKey? = null
     private var pingJob: Job? = null

@@ -98,10 +98,19 @@ class VoiceChatClientTest {
     }
 
     @Test
-    fun bridgeUsesItsOwnPortOnTheSelectedHost() {
-        assertEquals("http://127.0.0.1:18790", VoiceChatBridgeClient.baseUrlForHost(null))
-        assertEquals("http://192.168.0.2:18790", VoiceChatBridgeClient.baseUrlForHost("http://192.168.0.2:19420"))
-        assertEquals("http://[::1]:18790", VoiceChatBridgeClient.baseUrlForHost("http://[::1]:19420"))
+    fun bridgeUsesUnifiedPortWhenNoPortIsSpecified() {
+        assertEquals(19420, VoiceChatBridgeClient.DEFAULT_PORT)
+        assertEquals("http://192.168.1.25:19420", VoiceChatBridgeClient.baseUrlForHost("http://192.168.1.25"))
+        assertEquals("http://[::1]:19420", VoiceChatBridgeClient.baseUrlForHost("http://[::1]"))
+        for (invalid in listOf(null, " ", "not-a-url")) {
+            assertEquals("http://127.0.0.1:19420", VoiceChatBridgeClient.baseUrlForHost(invalid))
+        }
+    }
+
+    @Test
+    fun bridgePreservesExplicitSchemeAndPort() {
+        assertEquals("http://127.0.0.1:54321", VoiceChatBridgeClient.baseUrlForHost("http://127.0.0.1:54321"))
+        assertEquals("https://[::1]:443", VoiceChatBridgeClient.baseUrlForHost("https://[::1]:443/stream"))
     }
 
     @Test

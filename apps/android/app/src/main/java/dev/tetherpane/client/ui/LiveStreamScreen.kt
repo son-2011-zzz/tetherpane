@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -63,6 +64,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.tetherpane.client.R
 import dev.tetherpane.client.core.ConnectionState
 import dev.tetherpane.client.core.GestureMotionAdapter
 import dev.tetherpane.client.core.TransportPath
@@ -203,8 +205,8 @@ fun LiveStreamScreen(
         when (val state = connectionState) {
             is ConnectionState.Connecting -> {
                 StreamStateOverlay(
-                    title = "Connecting over ${state.path.name}…",
-                    subtitle = "Performing X25519 + AES-256-GCM handshake with ${state.targetLabel}",
+                    title = stringResource(R.string.stream_connecting, pathLabel(state.path)),
+                    subtitle = stringResource(R.string.stream_handshake, state.targetLabel),
                     showSpinner = true,
                     onCancel = {
                         viewModel.disconnectStream()
@@ -214,7 +216,7 @@ fun LiveStreamScreen(
             }
             is ConnectionState.Reconnecting -> {
                 StreamStateOverlay(
-                    title = "Reconnecting (${state.path.name}, attempt ${state.attempt})…",
+                    title = stringResource(R.string.stream_reconnecting, pathLabel(state.path), state.attempt),
                     subtitle = state.reason,
                     showSpinner = true,
                     onCancel = {
@@ -225,7 +227,7 @@ fun LiveStreamScreen(
             }
             is ConnectionState.Error -> {
                 StreamStateOverlay(
-                    title = "Stream Disconnected",
+                    title = stringResource(R.string.stream_disconnected),
                     subtitle = state.message,
                     showSpinner = false,
                     onCancel = {
@@ -236,9 +238,9 @@ fun LiveStreamScreen(
             }
             is ConnectionState.Revoked -> {
                 ConfirmModal(
-                    title = "Device Access Revoked (403)",
+                    title = stringResource(R.string.stream_access_revoked),
                     body = state.reason,
-                    confirmLabel = "Return to Hosts",
+                    confirmLabel = stringResource(R.string.stream_return_to_hosts),
                     isDanger = true,
                     onConfirm = {
                         viewModel.disconnectStream()
@@ -264,9 +266,10 @@ fun LiveStreamScreen(
             ) {
                 val rttDisplay = lastRttMs?.let { "${it}ms" } ?: "--ms"
                 val fpsDisplay = if (liveFps > 0) liveFps else connectedState.negotiated.fps
-                val chromaTag = if (controls.quality.chroma444) " · 4:4:4" else ""
+                val chromaTag = if (connectedState.negotiated.chroma444) " · 4:4:4" else ""
+                val transport = pathLabel(connectedState.path)
                 val hudLabel = buildString {
-                    append(if (connectedState.path == TransportPath.LAN) "LAN" else "E2EE RELAY")
+                    append(transport)
                     append(" · ")
                     append("$rttDisplay · ${fpsDisplay}fps")
                     append(" · ")
@@ -362,6 +365,10 @@ fun LiveStreamScreen(
 }
 
 @Composable
+private fun pathLabel(path: TransportPath): String =
+    stringResource(if (path == TransportPath.LAN) R.string.stream_path_lan else R.string.stream_path_relay)
+
+@Composable
 private fun FloatingControlBar(
     expanded: Boolean,
     privacyActive: Boolean,
@@ -391,7 +398,7 @@ private fun FloatingControlBar(
             IconButton(onClick = onToggleExpand, modifier = Modifier.size(38.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.DragIndicator,
-                    contentDescription = "Drag or toggle control bar",
+                    contentDescription = stringResource(R.string.stream_controls),
                     tint = TetherPaneColors.Primary,
                 )
             }
@@ -399,7 +406,7 @@ private fun FloatingControlBar(
                 IconButton(onClick = onTogglePrivacy, modifier = Modifier.size(38.dp)) {
                     Icon(
                         imageVector = if (privacyActive) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = "Toggle host privacy curtain",
+                        contentDescription = stringResource(R.string.stream_privacy),
                         tint = if (privacyActive) TetherPaneColors.Warning else TetherPaneColors.TextPrimary,
                     )
                 }
@@ -410,35 +417,35 @@ private fun FloatingControlBar(
                         } else {
                             Icons.AutoMirrored.Rounded.VolumeOff
                         },
-                        contentDescription = "Toggle PC audio",
+                        contentDescription = stringResource(R.string.stream_audio),
                         tint = if (audioEnabled) TetherPaneColors.Secondary else TetherPaneColors.TextSecondary,
                     )
                 }
                 IconButton(onClick = onOpenMonitors, modifier = Modifier.size(38.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Monitor,
-                        contentDescription = "Switch monitor or virtual display",
+                        contentDescription = stringResource(R.string.stream_switch_display),
                         tint = TetherPaneColors.TextPrimary,
                     )
                 }
                 IconButton(onClick = onOpenInputQuality, modifier = Modifier.size(38.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Input mode and stream quality",
+                        contentDescription = stringResource(R.string.quality_title),
                         tint = TetherPaneColors.TextPrimary,
                     )
                 }
                 IconButton(onClick = onToggleKeyboard, modifier = Modifier.size(38.dp)) {
                     Icon(
                         imageVector = if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
-                        contentDescription = "Show or hide keyboard",
+                        contentDescription = stringResource(R.string.stream_toggle_keyboard),
                         tint = if (keyboardVisible) TetherPaneColors.Primary else TetherPaneColors.TextPrimary,
                     )
                 }
                 IconButton(onClick = onDisconnect, modifier = Modifier.size(38.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Disconnect session",
+                        contentDescription = stringResource(R.string.stream_disconnect_session),
                         tint = TetherPaneColors.Error,
                     )
                 }
@@ -478,12 +485,12 @@ private fun PinnedKeyboardShortcutBar(
             ) {
                 Icon(
                     imageVector = if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
-                    contentDescription = "Toggle Keyboard",
+                    contentDescription = stringResource(R.string.stream_toggle_keyboard),
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (keyboardVisible) "Hide KB" else "Keyboard",
+                    text = if (keyboardVisible) stringResource(R.string.stream_hide_keyboard) else stringResource(R.string.stream_keyboard),
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
@@ -557,7 +564,7 @@ private fun StreamStateOverlay(
             Text(title, style = MaterialTheme.typography.titleLarge, color = TetherPaneColors.TextPrimary)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = TetherPaneColors.TextSecondary)
             OutlinedButton(onClick = onCancel) {
-                Text("Disconnect", color = TetherPaneColors.TextPrimary)
+                Text(stringResource(R.string.action_disconnect), color = TetherPaneColors.TextPrimary)
             }
         }
     }

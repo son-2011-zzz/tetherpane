@@ -177,6 +177,20 @@ def main():
     if strings in xml:
         app_name = xml[strings].findtext("./string[@name='app_name']")
         require(app_name == "TetherPane", strings, "incorrect launcher app label")
+    vietnamese = strings.parent.with_name("values-vi") / strings.name
+    require(vietnamese.is_file(), vietnamese, "missing Vietnamese strings")
+    if strings in xml and vietnamese in xml:
+        default_keys = {item.get("name") for item in xml[strings].findall("string")}
+        localized_keys = {item.get("name") for item in xml[vietnamese].findall("string")}
+        for key in sorted(default_keys - localized_keys):
+            require(False, vietnamese, f"missing Vietnamese translation for {key}")
+        for key in sorted(localized_keys - default_keys):
+            require(False, vietnamese, f"missing default string for {key}")
+        require(
+            xml[vietnamese].findtext("./string[@name='app_name']") == "TetherPane",
+            vietnamese,
+            "incorrect Vietnamese launcher app label",
+        )
 
     gradle = APP / "build.gradle.kts"
     for path in sorted(ANDROID.rglob("*.gradle.kts")):
