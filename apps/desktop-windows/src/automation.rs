@@ -2,8 +2,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::Read,
-    path::Path,
-    sync::LazyLock,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -178,10 +181,11 @@ impl BrainConfig {
         if !matches!(self.source.as_str(), "local" | "byok")
             || !matches!(self.provider.as_str(), "gemini" | "openai" | "anthropic")
             || self.model.len() > 100
+            || self.model.contains("..")
             || !self
                 .model
                 .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || b"._-".contains(&ch))
+                .all(|ch| ch.is_ascii_alphanumeric() || b"._:/-".contains(&ch))
         {
             return Err("Invalid brain source, provider, or model".into());
         }
@@ -227,100 +231,32 @@ pub fn infer_provider(model: &str, provider_hint: &str) -> &'static str {
     }
 }
 
-pub fn model_groups() -> Value {
-    let groups: BTreeMap<_, _> = [
-        ("auto", &[("auto", "Auto (Follow Agent)")][..]),
-        (
-            "local",
-            &[
-                ("local", "Local Offline Engine"),
-                ("qwen3-vl-2b", "Qwen3-VL 2B (Vision)"),
-                ("gui-owl-4b", "GUI-Owl 4B (Desktop)"),
-            ],
-        ),
-        (
-            "openai",
-            &[
-                ("gpt-5.4", "GPT-5.4"),
-                ("gpt-5.3-codex", "GPT-5.3 Codex"),
-                ("gpt-4.1", "GPT-4.1"),
-                ("o4-mini", "o4-mini"),
-                ("gpt-4o-mini", "GPT-4o mini"),
-            ],
-        ),
-        (
-            "anthropic",
-            &[
-                ("claude-opus-4-6", "Claude Opus 4.6"),
-                ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
-                ("claude-haiku-4-5", "Claude Haiku 4.5"),
-            ],
-        ),
-        (
-            "gemini",
-            &[
-                ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-                ("gemini-2.5-flash", "Gemini 2.5 Flash"),
-            ],
-        ),
-    ]
-    .into_iter()
-    .map(|(provider, models)| {
-        let entries: Vec<_> = models
-            .iter()
-            .map(|(id, label)| json!({"id": id, "label": label, "provider": provider}))
-            .collect();
-        (provider, entries)
-    })
-    .collect();
-    json!(groups)
-}
-
 pub async fn respond(
     client: &reqwest::Client,
     cfg: &BrainConfig,
     key: Option<&str>,
     p: &Value,
-) -> AppResult<Value> {
+) -> AppResult<AgentTurnResult> {
     cfg.validate()?;
     let prompt = text(p, "prompt")?;
     if prompt.trim().is_empty() {
         return Err("Message is empty".into());
     }
-    if cfg.source == "local" {
-        return Ok(
-            json!({"reply_text": format!("Received locally. {}", prompt.trim()), "source": "local",
-            "provider": "local", "model": "offline_acknowledgement"}),
-        );
-    }
-    let default_model = match cfg.provider.as_str() {
-        "gemini" => "gemini-2.5-flash",
-        "openai" => "gpt-4o-mini",
-        _ => "claude-sonnet-4-6",
-    };
     let env_key = provider_env_key(&cfg.provider);
     let key = key
         .filter(|key| !key.trim().is_empty())
         .or(env_key.as_deref().map(String::as_str))
         .ok_or("Configure an API key for this provider")?;
-    let model = if cfg.model.is_empty() {
-        default_model
+    let discovered;
+    let model = if automatic(&cfg.model) || cfg.model == cfg.provider {
+        discovered = discover_cloud_model(client, &cfg.provider, key).await?;
+        discovered.as_str()
+    } else if cfg.provider == "gemini" {
+        cfg.model.strip_prefix("models/").unwrap_or(&cfg.model)
     } else {
         &cfg.model
     };
-    let history = p["history"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let mut messages: Vec<_> = history
-        .iter()
-        .skip(history.len().saturating_sub(10))
-        .filter_map(|message| {
-            let role = message["role"].as_str()?;
-            let content = message["content"].as_str()?;
-            matches!(role, "user" | "assistant").then(|| json!({"role": role, "content": content}))
-        })
-        .collect();
+    let mut messages = chat_history(p);
     messages.push(json!({"role": "user", "content": prompt}));
     let request = match cfg.provider.as_str() {
         "gemini" => {
@@ -359,7 +295,109 @@ pub async fn respond(
     if reply.trim().is_empty() {
         return Err("The provider returned no text".into());
     }
-    Ok(json!({"reply_text": reply, "source": "byok", "provider": cfg.provider, "model": model}))
+    let tokens = match cfg.provider.as_str() {
+        "gemini" => data["usageMetadata"]["totalTokenCount"].as_u64(),
+        _ => usage_tokens(&data["usage"]),
+    }
+    .unwrap_or_else(|| estimated_tokens(&reply));
+    Ok(AgentTurnResult {
+        reply_text: reply,
+        agent: String::new(),
+        model: model.into(),
+        provider: cfg.provider.clone(),
+        source: "byok".into(),
+        tokens,
+    })
+}
+
+async fn discover_cloud_model(
+    client: &reqwest::Client,
+    provider: &str,
+    key: &str,
+) -> AppResult<String> {
+    let request = match provider {
+        "gemini" => client
+            .get("https://generativelanguage.googleapis.com/v1beta/models")
+            .header("x-goog-api-key", key),
+        "openai" => client
+            .get("https://api.openai.com/v1/models")
+            .bearer_auth(key),
+        _ => client
+            .get("https://api.anthropic.com/v1/models")
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01"),
+    };
+    let data: Value = request.send().await?.error_for_status()?.json().await?;
+    let entries = if provider == "gemini" {
+        &data["models"]
+    } else {
+        &data["data"]
+    };
+    let mut models = entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = match provider {
+                "gemini" => {
+                    if !entry["supportedGenerationMethods"]
+                        .as_array()?
+                        .iter()
+                        .any(|method| method == "generateContent")
+                    {
+                        return None;
+                    }
+                    entry["name"].as_str()?.strip_prefix("models/")?
+                }
+                "openai" => {
+                    let id = entry["id"].as_str()?;
+                    if infer_provider(id, "") != "openai"
+                        || [
+                            "audio",
+                            "realtime",
+                            "tts",
+                            "transcrib",
+                            "image",
+                            "codex",
+                            "search",
+                            "instruct",
+                            "deep-research",
+                        ]
+                        .iter()
+                        .any(|word| id.contains(word))
+                    {
+                        return None;
+                    }
+                    id
+                }
+                _ => entry["id"].as_str()?,
+            };
+            Some((id, entry["created"].as_u64().unwrap_or_default()))
+        });
+    let model = if provider == "openai" {
+        models.max_by_key(|&(id, created)| (created, id))
+    } else {
+        models.next()
+    };
+    model
+        .map(|(id, _)| id.to_owned())
+        .ok_or_else(|| format!("{provider} did not report an available chat model").into())
+}
+
+fn chat_history(p: &Value) -> Vec<Value> {
+    let history = p["history"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    history
+        .iter()
+        .skip(history.len().saturating_sub(10))
+        .filter_map(|message| {
+            let role = message["role"].as_str()?;
+            let content = message["content"].as_str()?;
+            matches!(role, "user" | "assistant").then(|| json!({"role": role, "content": content}))
+        })
+        .collect()
 }
 
 fn join_text(blocks: &Value) -> String {
@@ -530,66 +568,168 @@ fn read_ide_config(path: &Path) -> Option<String> {
 }
 
 fn parse_configured_model(contents: &str, codex: bool) -> Option<String> {
-    #[derive(Deserialize)]
-    struct ModelSetting {
-        model: String,
-    }
-
     let model = if codex {
         let doc = contents.parse::<DocumentMut>().ok()?;
         doc.get("model")?.as_str()?.to_owned()
     } else {
-        serde_json::from_str::<ModelSetting>(contents).ok()?.model
+        serde_json::from_str::<Value>(contents).ok()?["model"]
+            .as_str()?
+            .to_owned()
     };
+    clean_model(&model).map(str::to_owned)
+}
+
+fn clean_model(model: &str) -> Option<&str> {
     let model = model.trim();
-    ((1..=80).contains(&model.len())
+    ((1..=100).contains(&model.len())
+        && !model.contains("..")
         && model
             .bytes()
             .all(|ch| ch.is_ascii_alphanumeric() || b"._:/-".contains(&ch))
         && redact_credentials_for_speech(model) == model)
-        .then(|| model.to_owned())
+        .then_some(model)
 }
 
-fn ide_status(root: &Path, exe: &Path, ide: &Ide, processes: &BTreeSet<String>) -> Value {
-    let path = root.join(ide.config);
-    let exe_name = exe.to_string_lossy().to_lowercase().replace('\\', "/");
-    let contents = read_ide_config(&path);
-    let linked = contents.as_ref().is_some_and(|contents| {
-        let contents = contents
-            .to_lowercase()
-            .replace("\\\\", "\\")
-            .replace('\\', "/");
-        contents.contains("tetherpane") || (!exe_name.is_empty() && contents.contains(&exe_name))
-    });
-    let settings = match ide.id {
-        "claude_code" => Some(".claude/settings.json"),
-        "antigravity" => Some(".gemini/antigravity/settings.json"),
-        _ => None,
-    }
-    .map(|path| root.join(path));
-    let configured_model = settings
-        .as_deref()
-        .and_then(read_ide_config)
-        .and_then(|contents| parse_configured_model(&contents, false))
-        .or_else(|| {
-            let codex = ide.id == "codex";
-            if codex || ide.config.ends_with(".json") {
-                parse_configured_model(contents.as_deref()?, codex)
-            } else {
-                None
+fn read_json(path: PathBuf) -> Value {
+    read_ide_config(&path)
+        .and_then(|contents| serde_json::from_str(&contents).ok())
+        .unwrap_or_default()
+}
+
+fn resolve_ide_binary(home_root: &Path, ide: &Ide, headless: bool) -> Option<PathBuf> {
+    let name = ide.process.trim_end_matches(".exe");
+    let mut dirs = vec![home_root.join("bin")];
+    if !headless {
+        if let Some(root) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            if let Some(relative) = ide
+                .candidate
+                .and_then(|path| path.strip_prefix("AppData/Local/"))
+            {
+                if let Some(parent) = root.join(relative).parent() {
+                    dirs.push(parent.to_owned());
+                }
             }
+            dirs.extend([
+                root.join("Programs").join(name),
+                root.join("Programs").join(name).join("bin"),
+                root.join(name),
+                root.join(name).join("bin"),
+                root.join("Microsoft/WinGet/Links"),
+                root,
+            ]);
+        }
+        for var in ["PROGRAMFILES", "PROGRAMFILES(X86)"] {
+            if let Some(root) = std::env::var_os(var).map(PathBuf::from) {
+                if let Some(relative) = ide
+                    .candidate
+                    .and_then(|path| path.strip_prefix("AppData/Local/Programs/"))
+                {
+                    if let Some(parent) = root.join(relative).parent() {
+                        dirs.push(parent.to_owned());
+                    }
+                }
+                dirs.extend([root.join(name), root.join(name).join("bin"), root]);
+            }
+        }
+        for (var, relative) in [("APPDATA", "npm"), ("USERPROFILE", ".local/bin")] {
+            if let Some(root) = std::env::var_os(var) {
+                dirs.push(PathBuf::from(root).join(relative));
+            }
+        }
+        if let Some(path) = std::env::var_os("PATH") {
+            dirs.extend(std::env::split_paths(&path).filter(|dir| dir.is_absolute()));
+        }
+    }
+    let explicit = ide.candidate.map(|path| home_root.join(path));
+    #[cfg(windows)]
+    let extensions = [".exe", ".cmd", ".bat"];
+    #[cfg(not(windows))]
+    let extensions = ["", ".exe", ".cmd", ".bat"];
+    explicit
+        .into_iter()
+        .chain(extensions.into_iter().flat_map(|ext| {
+            let file = format!("{name}{ext}");
+            dirs.iter().map(move |dir| dir.join(&file))
+        }))
+        .find(|path| path.is_file())
+        .and_then(|path| std::path::absolute(path).ok())
+}
+
+const AGY_SETTINGS: [&str; 2] = [
+    ".gemini/antigravity-cli/settings.json",
+    ".gemini/antigravity/settings.json",
+];
+
+fn configured_model(root: &Path, ide: &Ide) -> Option<String> {
+    let settings: &[&str] = match ide.id {
+        "claude_code" => &[".claude/settings.json"],
+        "antigravity" => &[".gemini/antigravity/settings.json"],
+        "agy_cli" => &AGY_SETTINGS,
+        _ => &[],
+    };
+    settings
+        .iter()
+        .copied()
+        .chain([ide.config])
+        .find_map(|path| {
+            let contents = read_ide_config(&root.join(path))?;
+            if path.ends_with(".yaml") {
+                let doc: Value = serde_yaml::from_str(&contents).ok()?;
+                return clean_model(doc["model"].as_str()?).map(str::to_owned);
+            }
+            parse_configured_model(&contents, ide.id == "codex")
+        })
+}
+
+fn claude_endpoint(settings: &Value) -> Option<(&str, bool)> {
+    let url = settings["env"]["ANTHROPIC_BASE_URL"].as_str()?;
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !matches!(parsed.host_str()?, "localhost" | "127.0.0.1") {
+        return None;
+    }
+    let port = parsed.port_or_known_default()?;
+    let ipv4 = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let reachable = if parsed.host_str() == Some("localhost") {
+        let ipv6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+        [ipv4, ipv6]
+            .into_iter()
+            .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok())
+    } else {
+        TcpStream::connect_timeout(&ipv4, Duration::from_millis(200)).is_ok()
+    };
+    Some((url, reachable))
+}
+
+fn has_tetherpane_entry(ide: &Ide, contents: &str) -> bool {
+    if ide.id == "codex" {
+        return contents.parse::<DocumentMut>().ok().is_some_and(|doc| {
+            doc.get(ide.table)
+                .and_then(toml_edit::Item::as_table_like)
+                .and_then(|table| table.get("tetherpane"))
+                .and_then(toml_edit::Item::as_table_like)
+                .is_some()
         });
+    }
+    let document = if ide.id == "goose_cli" {
+        serde_yaml::from_str::<Value>(contents).ok()
+    } else {
+        serde_json::from_str::<Value>(contents).ok()
+    };
+    document.is_some_and(|doc| doc[ide.table]["tetherpane"].is_object())
+}
+
+fn ide_status(root: &Path, ide: &Ide, processes: &BTreeSet<String>, headless: bool) -> Value {
+    let path = root.join(ide.config);
     let running = processes.contains(ide.process);
-    let installed = running
-        || path.is_file()
-        || settings.as_deref().is_some_and(Path::is_file)
-        || path
-            .parent()
-            .filter(|parent| *parent != root)
-            .is_some_and(Path::is_dir)
-        || ide
-            .candidate
-            .is_some_and(|candidate| root.join(candidate).is_file());
+    let installed = running || resolve_ide_binary(root, ide, headless).is_some();
+    let linked = installed
+        && read_ide_config(&path).is_some_and(|contents| has_tetherpane_entry(ide, &contents));
+    let settings = if ide.id == "claude_code" {
+        read_json(root.join(".claude/settings.json"))
+    } else {
+        Value::Null
+    };
+    let endpoint = claude_endpoint(&settings);
     let status = if running {
         "Live"
     } else if linked {
@@ -601,34 +741,791 @@ fn ide_status(root: &Path, exe: &Path, ide: &Ide, processes: &BTreeSet<String>) 
     };
     json!({"id": ide.id, "name": ide.name, "kind": ide.kind, "detected": installed,
         "installed": installed, "linked": linked, "running": running, "status_badge": status,
-        "config": path, "configured_model": configured_model})
+        "config": path, "configured_model": configured_model(root, ide),
+        "endpoint_reachable": endpoint.map(|(_, reachable)| reachable),
+        "endpoint_url": endpoint.map(|(url, _)| url)})
 }
 
-pub fn scan_ides(root: &Path, exe: &Path, smoke: bool) -> AppResult<Value> {
-    let processes = if smoke { BTreeSet::new() } else { processes()? };
+pub fn scan_ides(root: &Path, exe: &Path, headless: bool) -> AppResult<Value> {
+    let processes = if headless {
+        BTreeSet::new()
+    } else {
+        processes()?
+    };
     let targets: Vec<_> = IDES
         .iter()
-        .map(|ide| ide_status(root, exe, ide, &processes))
+        .map(|ide| ide_status(root, ide, &processes, headless))
         .collect();
     Ok(json!({"targets": targets, "ides": targets, "command": exe, "args": ["--mcp"]}))
 }
 
-pub fn link_ides(root: &Path, exe: &Path, p: &Value, write: bool) -> AppResult<Value> {
+pub fn link_ides(root: &Path, exe: &Path, p: &Value, headless: bool) -> AppResult<Value> {
     let requested = p["targets"].as_array();
+    let processes = if headless {
+        BTreeSet::new()
+    } else {
+        processes()?
+    };
     let mut results = Vec::new();
     for ide in &IDES {
-        if write && requested.is_some_and(|ids| !ids.iter().any(|value| value == ide.id)) {
+        if requested.is_some_and(|ids| !ids.iter().any(|value| value == ide.id)) {
             continue;
         }
-        let error = write
-            .then(|| write_ide(&root.join(ide.config), ide.id, ide.table, exe))
-            .and_then(Result::err)
+        let mut status = ide_status(root, ide, &processes, headless);
+        if requested.is_none() && status["installed"] != true {
+            continue;
+        }
+        let error = write_ide(&root.join(ide.config), ide.id, ide.table, exe)
+            .err()
             .map(|error| error.to_string());
-        let mut status = ide_status(root, exe, ide, &BTreeSet::new());
+        if error.is_none() && status["installed"] == true {
+            status["linked"] = json!(true);
+            if status["running"] != true {
+                status["status_badge"] = json!("Connected");
+            }
+        }
         status["error"] = json!(error);
         results.push(status);
     }
     Ok(json!({"targets": results, "command": exe, "args": ["--mcp"]}))
+}
+
+const LOCAL_MODEL_SERVERS: [(&str, &str, &str, &str); 2] = [
+    ("ollama", "http://127.0.0.1:11434", "/api/tags", "/api/chat"),
+    (
+        "lmstudio",
+        "http://127.0.0.1:1234",
+        "/v1/models",
+        "/v1/chat/completions",
+    ),
+];
+const RUNNABLE_CLIS: [&str; 3] = ["codex", "agy_cli", "claude_code"];
+
+fn agent_ide(agent: &str) -> Option<&'static Ide> {
+    IDES.iter().find(|ide| ide.id == agent)
+}
+
+fn is_fixture_binary(root: &Path, bin: &Path) -> bool {
+    std::path::absolute(root.join("bin")).is_ok_and(|directory| bin.starts_with(directory))
+}
+
+fn agent_command(bin: &Path, root: &Path) -> tokio::process::Command {
+    // Rust dispatches .cmd/.bat through cmd.exe on Windows and launches .exe directly.
+    let mut command = tokio::process::Command::new(bin);
+    command
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    command
+}
+
+type ListedModels = Vec<(String, String)>;
+type CachedAgyModels = BTreeMap<(PathBuf, PathBuf), (Instant, ListedModels)>;
+static AGY_MODELS: LazyLock<Mutex<CachedAgyModels>> = LazyLock::new(Mutex::default);
+
+pub fn invalidate_agy_models(root: &Path) {
+    AGY_MODELS
+        .lock()
+        .unwrap()
+        .retain(|(cached_root, _), _| cached_root != root);
+}
+
+fn agy_models(root: &Path, bin: &Path, headless: bool) -> ListedModels {
+    let cache_key = (root.to_owned(), bin.to_owned());
+    let mut cache = (!headless).then(|| AGY_MODELS.lock().unwrap());
+    if let Some((loaded, models)) = cache.as_ref().and_then(|cache| cache.get(&cache_key)) {
+        if loaded.elapsed() < Duration::from_secs(60) {
+            return models.clone();
+        }
+    }
+    let root = root.to_owned();
+    let bin = bin.to_owned();
+    let models = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let output = runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                agent_command(&bin, &root).arg("models").output(),
+            )
+            .await
+            .ok()?
+            .ok()
+        })?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| {
+                    let (id, label) = line.split_once('\t')?;
+                    Some((clean_model(id)?.to_owned(), label.trim().to_owned()))
+                })
+                .collect::<ListedModels>(),
+        )
+    })
+    .join()
+    .ok()
+    .flatten();
+    if let (Some(cache), Some(models)) = (cache.as_mut(), models.as_ref()) {
+        cache.insert(cache_key, (Instant::now(), models.clone()));
+    }
+    models.unwrap_or_default()
+}
+
+fn model_entry(
+    id: &str,
+    label: &str,
+    provider: &str,
+    agent: &str,
+    default: Option<&str>,
+    reachable: bool,
+) -> Value {
+    json!({"id": id, "label": label, "provider": provider, "agent": agent,
+        "is_default": default == Some(id), "reachable": reachable})
+}
+
+fn push_model(models: &mut Vec<Value>, entry: Value) {
+    if !models.iter().any(|model| model["id"] == entry["id"]) {
+        models.push(entry);
+    }
+}
+
+fn cli_models(root: &Path, ide: &Ide, bin: &Path, headless: bool) -> Vec<Value> {
+    let mut models = Vec::new();
+    let configured = configured_model(root, ide);
+    let provider = if ide.id == "agy_cli" {
+        "antigravity"
+    } else {
+        ide.id
+    };
+    let claude = if ide.id == "claude_code" {
+        read_json(root.join(".claude/settings.json"))
+    } else {
+        Value::Null
+    };
+    let reachable = claude_endpoint(&claude).is_none_or(|(_, reachable)| reachable);
+    let default = configured
+        .as_deref()
+        .or_else(|| clean_model(claude["env"]["ANTHROPIC_MODEL"].as_str()?));
+    let mut add = |id: &str, label: &str| {
+        push_model(
+            &mut models,
+            model_entry(id, label, provider, ide.id, default, reachable),
+        );
+    };
+    match ide.id {
+        "codex" => {
+            let cache = read_json(root.join(".codex/models_cache.json"));
+            for model in cache["models"].as_array().into_iter().flatten() {
+                if let Some(id) = model["slug"].as_str().and_then(clean_model) {
+                    if model["visibility"] != "hide" || default == Some(id) {
+                        add(
+                            id,
+                            model["display_name"]
+                                .as_str()
+                                .filter(|label| !label.trim().is_empty())
+                                .unwrap_or(id),
+                        );
+                    }
+                }
+            }
+        }
+        "agy_cli" => {
+            if !headless || is_fixture_binary(root, bin) {
+                for (id, label) in agy_models(root, bin, headless) {
+                    add(&id, if label.is_empty() { &id } else { &label });
+                }
+            }
+            for path in AGY_SETTINGS {
+                let settings = read_json(root.join(path));
+                if let Some(model) = settings["model"].as_str().and_then(clean_model) {
+                    add(model, model);
+                }
+            }
+        }
+        "claude_code" => {
+            let env = &claude["env"];
+            for (alias, key) in [
+                ("sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"),
+                ("opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"),
+                ("haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+            ] {
+                let model = env[key].as_str().and_then(clean_model);
+                if let Some(model) = model {
+                    let label = if alias == model {
+                        alias.to_owned()
+                    } else {
+                        format!("{model} ({alias})")
+                    };
+                    add(alias, &label);
+                    add(model, model);
+                } else {
+                    add(alias, alias);
+                }
+            }
+            for key in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL"] {
+                if let Some(model) = env[key].as_str().and_then(clean_model) {
+                    add(model, model);
+                }
+            }
+            for model in claude["modelSettings"]
+                .as_object()
+                .into_iter()
+                .flat_map(|settings| settings.keys())
+                .filter_map(|model| clean_model(model))
+            {
+                add(model, model);
+            }
+        }
+        _ => {}
+    }
+    if let Some(model) = default {
+        add(model, model);
+    }
+    models
+}
+
+async fn local_server_models(
+    client: &reqwest::Client,
+    provider: &str,
+    url: &str,
+) -> AppResult<Vec<Value>> {
+    let result: Value = client
+        .get(url)
+        .timeout(Duration::from_millis(250))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let (array, field) = if provider == "ollama" {
+        ("models", "name")
+    } else {
+        ("data", "id")
+    };
+    let mut models = Vec::new();
+    for model in result[array].as_array().into_iter().flatten() {
+        if let Some(id) = model[field].as_str().and_then(clean_model) {
+            push_model(
+                &mut models,
+                model_entry(id, id, provider, provider, None, true),
+            );
+        }
+    }
+    Ok(models)
+}
+
+pub fn discover_model_catalog(
+    home_root: &Path,
+    headless: bool,
+    configured_byok: &[&str],
+    brain: &BrainConfig,
+) -> Value {
+    let mut groups = BTreeMap::new();
+    for ide in IDES.iter().filter(|ide| ide.kind == "cli") {
+        if let Some(bin) = resolve_ide_binary(home_root, ide, headless) {
+            let models = cli_models(home_root, ide, &bin, headless);
+            if !models.is_empty() {
+                groups.insert(ide.id, models);
+            }
+        }
+    }
+    if !headless {
+        let local = std::thread::spawn(|| -> AppResult<_> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?;
+            let [(ollama, ollama_url, ollama_path, _), (studio, studio_url, studio_path, _)] =
+                LOCAL_MODEL_SERVERS;
+            let ollama_url = format!("{ollama_url}{ollama_path}");
+            let studio_url = format!("{studio_url}{studio_path}");
+            let (ollama_models, studio_models) = runtime.block_on(async {
+                tokio::join!(
+                    local_server_models(&client, ollama, &ollama_url),
+                    local_server_models(&client, studio, &studio_url)
+                )
+            });
+            Ok([(ollama, ollama_models), (studio, studio_models)])
+        });
+        if let Ok(Ok(local)) = local.join() {
+            for (provider, models) in local {
+                if let Ok(models) = models {
+                    if !models.is_empty() {
+                        groups.insert(provider, models);
+                    }
+                }
+            }
+        }
+    }
+    for &provider in configured_byok {
+        if !CLOUD_PROVIDERS.contains(&provider) {
+            continue;
+        }
+        let id = if brain.provider == provider && !automatic(&brain.model) {
+            &brain.model
+        } else {
+            provider
+        };
+        groups.insert(
+            provider,
+            vec![model_entry(id, id, provider, "", Some(id), true)],
+        );
+    }
+    json!({"groups": groups, "configured_providers": configured_byok})
+}
+
+const NO_AGENT: &str = "No installed AI CLI (Codex, Antigravity, Claude Code) or configured API key is available on this PC";
+
+fn automatic(value: &str) -> bool {
+    matches!(value, "" | "auto" | "local")
+}
+
+fn estimated_tokens(reply: &str) -> u64 {
+    reply.chars().count().div_ceil(4) as u64
+}
+
+fn usage_tokens(usage: &Value) -> Option<u64> {
+    usage["total_tokens"].as_u64().or_else(|| {
+        Some(
+            usage["input_tokens"]
+                .as_u64()?
+                .saturating_add(usage["output_tokens"].as_u64()?),
+        )
+    })
+}
+
+#[derive(Serialize)]
+pub struct AgentTurnResult {
+    pub reply_text: String,
+    agent: String,
+    model: String,
+    provider: String,
+    source: String,
+    tokens: u64,
+}
+
+impl AgentTurnResult {
+    fn local(
+        reply_text: String,
+        agent: &str,
+        model: &str,
+        provider: &str,
+        tokens: Option<u64>,
+    ) -> Self {
+        Self {
+            tokens: tokens.unwrap_or_else(|| estimated_tokens(&reply_text)),
+            reply_text,
+            agent: agent.into(),
+            model: model.into(),
+            provider: provider.into(),
+            source: "local".into(),
+        }
+    }
+}
+
+pub struct AgentContext<'a> {
+    pub home_root: &'a Path,
+    pub headless: bool,
+    pub catalog: &'a Value,
+    pub client: &'a reqwest::Client,
+    pub keys: &'a BTreeMap<&'static str, zeroize::Zeroizing<String>>,
+}
+
+impl AgentContext<'_> {
+    fn binary(&self, agent: &str) -> Option<PathBuf> {
+        let bin = resolve_ide_binary(self.home_root, agent_ide(agent)?, self.headless)?;
+        (!self.headless || is_fixture_binary(self.home_root, &bin)).then_some(bin)
+    }
+
+    fn models(&self, agent: &str) -> &[Value] {
+        self.catalog["groups"][agent]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn claude_proxy(&self) -> Option<String> {
+        let settings = read_json(self.home_root.join(".claude/settings.json"));
+        let (url, reachable) = claude_endpoint(&settings)?;
+        (!reachable).then(|| url.to_owned())
+    }
+
+    fn runnable(&self, agent: &str) -> bool {
+        match agent {
+            "codex" | "agy_cli" => self.binary(agent).is_some(),
+            "claude_code" => self.binary(agent).is_some() && self.claude_proxy().is_none(),
+            "ollama" | "lmstudio" => !self.models(agent).is_empty(),
+            _ => false,
+        }
+    }
+
+    fn deterministic(&self) -> bool {
+        self.headless
+            && RUNNABLE_CLIS
+                .into_iter()
+                .all(|agent| self.binary(agent).is_none())
+    }
+}
+
+pub async fn execute_agent_turn(
+    ctx: &AgentContext<'_>,
+    requested_agent: &str,
+    model: &str,
+    provider_hint: &str,
+    project: Option<&Path>,
+    p: &Value,
+) -> AppResult<AgentTurnResult> {
+    let prompt = text(p, "prompt")?;
+    if ctx.deterministic() {
+        if p["fixture_output"].is_null() && prompt.trim().is_empty() {
+            return Err("Message is empty".into());
+        }
+        let response = p["fixture_output"]
+            .as_str()
+            .unwrap_or("Headless assistant fixture.");
+        return Ok(AgentTurnResult::local(
+            response.into(),
+            requested_agent,
+            model,
+            infer_provider(model, provider_hint),
+            None,
+        ));
+    }
+    if prompt.trim().is_empty() {
+        return Err("Message is empty".into());
+    }
+    let requested = match requested_agent {
+        "antigravity" => "agy_cli",
+        other => other,
+    };
+    let priority = ["codex", "agy_cli", "claude_code", "ollama", "lmstudio"];
+    let agent = if automatic(requested) {
+        let active = match p["active_ide"].as_str().unwrap_or_default() {
+            "antigravity" => "agy_cli",
+            other => other,
+        };
+        priority
+            .into_iter()
+            .find(|agent| {
+                ctx.models(agent).iter().any(|entry| entry["id"] == model)
+                    && (ctx.runnable(agent)
+                        || (*agent == "claude_code" && ctx.binary(agent).is_some()))
+            })
+            .or_else(|| ctx.runnable(active).then_some(active))
+            .or_else(|| priority.into_iter().find(|agent| ctx.runnable(agent)))
+            .unwrap_or_default()
+    } else {
+        requested
+    };
+    let configured = ctx.models(agent);
+    let selected_model = if automatic(model) {
+        configured
+            .iter()
+            .find(|entry| entry["is_default"] == true)
+            .or_else(|| {
+                matches!(agent, "ollama" | "lmstudio")
+                    .then(|| configured.first())
+                    .flatten()
+            })
+            .and_then(|entry| entry["id"].as_str())
+            .unwrap_or_default()
+    } else {
+        model
+    };
+    if agent == "claude_code" && ctx.binary(agent).is_some() {
+        if let Some(url) = ctx.claude_proxy() {
+            return Err(format!("Claude Code local proxy ({url}) is not running").into());
+        }
+    }
+    if RUNNABLE_CLIS.contains(&agent) {
+        let bin = ctx
+            .binary(agent)
+            .ok_or_else(|| format!("{agent} executable is not installed"))?;
+        let workdir = project
+            .filter(|path| path.is_dir())
+            .unwrap_or(ctx.home_root);
+        return run_cli(agent, selected_model, &bin, workdir, prompt).await;
+    }
+    if ctx.headless {
+        return Err(NO_AGENT.into());
+    }
+    if let Some((_, base, _, path)) = LOCAL_MODEL_SERVERS
+        .into_iter()
+        .find(|&(id, ..)| id == agent)
+    {
+        if selected_model.is_empty() {
+            return Err(format!("{agent} did not report an available model").into());
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(180))
+            .build()?;
+        let mut messages = chat_history(p);
+        messages.push(json!({"role": "user", "content": prompt}));
+        let data: Value = client
+            .post(format!("{base}{path}"))
+            .json(&json!({"model": selected_model, "stream": false, "messages": messages}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let (reply, tokens) = if agent == "ollama" {
+            (
+                &data["message"]["content"],
+                data["prompt_eval_count"]
+                    .as_u64()
+                    .zip(data["eval_count"].as_u64())
+                    .map(|(input, output)| input.saturating_add(output)),
+            )
+        } else {
+            (
+                &data["choices"][0]["message"]["content"],
+                usage_tokens(&data["usage"]),
+            )
+        };
+        let reply = reply
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("The local model returned no text")?;
+        return Ok(AgentTurnResult::local(
+            reply.into(),
+            agent,
+            selected_model,
+            agent,
+            tokens,
+        ));
+    }
+    let inferred = infer_provider(model, "");
+    let provider = if CLOUD_PROVIDERS.contains(&agent) {
+        Some(agent)
+    } else if ctx.keys.contains_key(inferred) {
+        Some(inferred)
+    } else if automatic(model) {
+        [provider_hint]
+            .into_iter()
+            .chain(CLOUD_PROVIDERS)
+            .find(|provider| ctx.keys.contains_key(provider))
+    } else {
+        CLOUD_PROVIDERS.into_iter().find(|provider| {
+            ctx.keys.contains_key(provider)
+                && ctx
+                    .models(provider)
+                    .iter()
+                    .any(|entry| entry["id"] == model)
+        })
+    };
+    if let Some((provider, key)) = provider.and_then(|provider| ctx.keys.get_key_value(provider)) {
+        let cfg = BrainConfig {
+            source: "byok".into(),
+            provider: (*provider).into(),
+            model: if model == *provider || automatic(model) {
+                String::new()
+            } else {
+                model.into()
+            },
+        };
+        return respond(ctx.client, &cfg, Some(key.as_str()), p).await;
+    }
+    Err(NO_AGENT.into())
+}
+
+async fn run_cli(
+    agent: &str,
+    model: &str,
+    bin: &Path,
+    workdir: &Path,
+    prompt: &str,
+) -> AppResult<AgentTurnResult> {
+    let workdir = workdir.canonicalize()?;
+    // Windows tools may reject UNC-style extended path prefixes.
+    #[cfg(windows)]
+    let workdir = strip_extended_prefix(&workdir);
+    let temp = tempfile::tempdir()?;
+    let codex_output = temp.path().join("last-message.txt");
+    let mut command = agent_command(bin, &workdir);
+    let model_flag;
+    match agent {
+        "codex" => {
+            command
+                .args([
+                    "exec",
+                    "--skip-git-repo-check",
+                    "--ephemeral",
+                    "--json",
+                    "-c",
+                    "mcp_servers={}",
+                    "-s",
+                    "workspace-write",
+                    "-C",
+                ])
+                .arg(&workdir)
+                .arg("-o")
+                .arg(&codex_output);
+            model_flag = "-m";
+        }
+        "agy_cli" => {
+            command
+                .args([
+                    "--output-format",
+                    "json",
+                    "--disable-slash-commands",
+                    "--mode",
+                    "auto",
+                    "--print-timeout",
+                    "180s",
+                    "--add-dir",
+                ])
+                .arg(&workdir);
+            model_flag = "--model";
+        }
+        _ => {
+            command.args([
+                "--output-format",
+                "json",
+                "--permission-mode",
+                "acceptEdits",
+            ]);
+            model_flag = "--model";
+        }
+    }
+    if !automatic(model) {
+        command.arg(model_flag).arg(model);
+    }
+    command.arg(if agent == "codex" { "--" } else { "-p" });
+    #[cfg(windows)]
+    let batch_prompt;
+    #[cfg(windows)]
+    let prompt = if is_batch_script(bin) {
+        // cmd.exe cannot transport CR or LF in a batch argument.
+        batch_prompt = prompt.replace("\r\n", "\n").replace(['\r', '\n'], "\\n");
+        &batch_prompt
+    } else {
+        prompt
+    };
+    let output = tokio::time::timeout(Duration::from_secs(180), command.arg(prompt).output())
+        .await
+        .map_err(|_| format!("{agent} timed out after 180 seconds"))??;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail: String = redact_credentials_for_speech(stderr.trim())
+            .chars()
+            .take(500)
+            .collect();
+        return Err(format!("{agent} exited with {} {detail}", output.status)
+            .trim_end()
+            .to_owned()
+            .into());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let actual_model;
+    let (reply, tokens) = if agent == "codex" {
+        let mut last = String::new();
+        let mut tokens = None;
+        for event in stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        {
+            match event["type"].as_str() {
+                Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                    last = event["item"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                }
+                Some("agent_message") => {
+                    last = event["text"].as_str().unwrap_or_default().to_owned();
+                }
+                Some("turn.completed") => tokens = usage_tokens(&event["usage"]),
+                _ => {}
+            }
+        }
+        actual_model = model.to_owned();
+        (
+            fs::read_to_string(&codex_output)
+                .ok()
+                .filter(|reply| !reply.trim().is_empty())
+                .unwrap_or(last),
+            tokens,
+        )
+    } else {
+        let data: Value = serde_json::from_str(&stdout)?;
+        if data["is_error"] == true {
+            let error = data["result"].as_str().unwrap_or("no error details");
+            return Err(format!(
+                "{agent} returned an error: {}",
+                redact_credentials_for_speech(error)
+            )
+            .into());
+        }
+        let field = if agent == "agy_cli" {
+            "response"
+        } else {
+            "result"
+        };
+        actual_model = data["model"]
+            .as_str()
+            .or_else(|| {
+                data["modelUsage"]
+                    .as_object()
+                    .filter(|models| models.len() == 1)?
+                    .keys()
+                    .next()
+                    .map(String::as_str)
+            })
+            .unwrap_or(model)
+            .to_owned();
+        (
+            data[field].as_str().unwrap_or_default().to_owned(),
+            usage_tokens(&data["usage"]),
+        )
+    };
+    let reply = reply.trim();
+    if reply.is_empty() {
+        return Err(format!("{agent} returned no text").into());
+    }
+    let provider = if agent == "agy_cli" {
+        "antigravity"
+    } else {
+        agent
+    };
+    Ok(AgentTurnResult::local(
+        reply.into(),
+        agent,
+        &actual_model,
+        provider,
+        tokens,
+    ))
+}
+
+#[cfg(windows)]
+fn is_batch_script(bin: &Path) -> bool {
+    bin.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+#[cfg(windows)]
+fn strip_extended_prefix(path: &Path) -> PathBuf {
+    let Some(path_text) = path.to_str() else {
+        return path.to_owned();
+    };
+    if let Some(rest) = path_text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else {
+        PathBuf::from(path_text.strip_prefix(r"\\?\").unwrap_or(path_text))
+    }
 }
 
 pub fn ide_sessions(home_root: &Path, chats: &Value, smoke: bool) -> AppResult<Value> {
@@ -794,17 +1691,20 @@ struct Run {
     #[serde(default)]
     node_meta: BTreeMap<String, Value>,
     #[serde(default)]
-    total_tokens: usize,
+    total_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     run_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_project: Option<PathBuf>,
 }
 
 struct Step {
     id: String,
     agent: String,
     model: String,
-    provider: &'static str,
+    provider: String,
     prompt: String,
+    fixture_output: String,
     redact: bool,
 }
 
@@ -876,6 +1776,7 @@ impl Workflow {
                             | "node_meta"
                             | "total_tokens"
                             | "run_prompt"
+                            | "run_project"
                             | "snapshot"
                     )
                 })
@@ -962,19 +1863,12 @@ impl Workflow {
         Ok(order)
     }
 
-    pub fn run(&mut self) -> AppResult<()> {
-        self.run_with_prompt(None)
-    }
-
-    pub fn run_with_prompt(&mut self, prompt: Option<&str>) -> AppResult<()> {
-        self.execute_local(None, prompt)
-    }
-
-    pub fn approve(&mut self, id: &str) -> AppResult<()> {
-        self.execute_local(Some(id), None)
-    }
-
-    fn begin(&mut self, approved: Option<&str>, prompt: Option<&str>) -> AppResult<Vec<usize>> {
+    fn begin(
+        &mut self,
+        approved: Option<&str>,
+        prompt: Option<&str>,
+        project: Option<&Path>,
+    ) -> AppResult<Vec<usize>> {
         if let Some(id) = approved {
             if self.current.paused_node_id.as_deref() != Some(id) {
                 return Err("This node is not waiting for approval".into());
@@ -985,6 +1879,7 @@ impl Workflow {
             }
             self.snapshot = Some(std::mem::take(&mut self.current));
             self.current.run_prompt = prompt.map(str::to_owned);
+            self.current.run_project = project.map(Path::to_owned);
         }
         self.current.paused_node_id = None;
         let order = self.order()?;
@@ -996,42 +1891,35 @@ impl Workflow {
         Ok(order)
     }
 
-    fn execute_local(&mut self, approved: Option<&str>, prompt: Option<&str>) -> AppResult<()> {
-        let mut order = self.begin(approved, prompt)?.into_iter();
-        while let Some(step) = self.next_step(&mut order, approved) {
-            let output = step.cleaned(&step.prompt);
-            self.record(step, output, "local");
-        }
-        Ok(())
-    }
-
-    pub async fn execute_with_models(
+    pub async fn execute_with_context(
         &mut self,
         approved: Option<&str>,
         prompt: Option<&str>,
-        client: &reqwest::Client,
-        keys: &BTreeMap<&str, zeroize::Zeroizing<String>>,
+        project: Option<&Path>,
+        ctx: &AgentContext<'_>,
     ) -> AppResult<()> {
-        let mut order = self.begin(approved, prompt)?.into_iter();
+        let mut order = self.begin(approved, prompt, project)?.into_iter();
         while let Some(step) = self.next_step(&mut order, approved) {
-            let prompt = step.cleaned(&step.prompt);
-            let mut source = "local";
-            let mut output = prompt;
-            if !matches!(step.model.as_str(), "" | "auto" | "local") {
-                if let Some(key) = keys.get(step.provider) {
-                    let cfg = BrainConfig {
-                        source: "byok".into(),
-                        provider: step.provider.into(),
-                        model: step.model.clone(),
-                    };
-                    let response =
-                        respond(client, &cfg, Some(key.as_str()), &json!({"prompt": output}))
-                            .await?;
-                    output = step.cleaned(text(&response, "reply_text")?);
-                    source = "byok";
-                }
-            }
-            self.record(step, output, source);
+            let project = self
+                .current
+                .run_project
+                .as_deref()
+                .filter(|path| path.is_dir())
+                .or_else(|| {
+                    self.extra
+                        .get("project")
+                        .and_then(Value::as_str)
+                        .map(Path::new)
+                });
+            let result = execute_agent_turn(
+                ctx, &step.agent, &step.model, &step.provider, project,
+                &json!({"prompt": step.cleaned(&step.prompt), "fixture_output": step.cleaned(&step.fixture_output)}),
+            ).await?;
+            self.record(step, result);
+        }
+        if self.current.paused_node_id.is_none() {
+            self.current.run_project = None;
+            self.current.run_prompt = None;
         }
         Ok(())
     }
@@ -1066,45 +1954,61 @@ impl Workflow {
             let root_prompt = (self.current.executed_nodes.is_empty())
                 .then_some(self.current.run_prompt.as_deref())
                 .flatten();
-            let prompt = root_prompt.unwrap_or_else(|| setting("prompt"));
-            let prompt = if prompt.is_empty() {
+            let fixture_prompt = root_prompt.unwrap_or_else(|| setting("prompt"));
+            let fixture_output = if fixture_prompt.is_empty() {
                 node.config["text"]
                     .as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| inputs.join("\n"))
             } else {
-                std::iter::once(prompt)
-                    .chain(inputs.into_iter().filter(|input| !input.is_empty()))
+                std::iter::once(fixture_prompt)
+                    .chain(inputs.iter().copied().filter(|input| !input.is_empty()))
                     .collect::<Vec<_>>()
                     .join("\n")
             };
+            let instruction = [
+                setting("prompt"),
+                setting("text"),
+                node.label.as_str(),
+                node.id.as_str(),
+            ]
+            .into_iter()
+            .find(|value| !value.trim().is_empty())
+            .unwrap_or_default();
+            let context = root_prompt
+                .into_iter()
+                .chain(inputs.iter().copied())
+                .filter(|input| !input.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let prompt =
+                format!("Step instruction:\n{instruction}\n\nTask / Upstream context:\n{context}");
             let model = setting("model");
             return Some(Step {
                 id: node.id.clone(),
                 agent: setting("agent").to_owned(),
                 model: model.to_owned(),
-                provider: infer_provider(model, setting("provider")),
+                provider: setting("provider").to_owned(),
                 prompt,
+                fixture_output,
                 redact: node.kind == "redact",
             });
         }
         None
     }
 
-    fn record(&mut self, step: Step, output: String, source: &str) {
-        // A four-character approximation keeps the local and provider counts comparable.
-        let tokens = output.chars().count().div_ceil(4);
-        self.current.total_tokens += tokens;
+    fn record(&mut self, step: Step, result: AgentTurnResult) {
+        self.current.total_tokens = self.current.total_tokens.saturating_add(result.tokens);
         self.current.node_meta.insert(
             step.id.clone(),
             json!({
-                "agent": step.agent, "model": step.model, "provider": step.provider,
-                "source": source, "tokens": tokens,
+                "agent": result.agent, "model": result.model, "provider": result.provider,
+                "source": result.source, "tokens": result.tokens,
             }),
         );
         self.current
             .node_outputs
-            .insert(step.id.clone(), json!(output));
+            .insert(step.id.clone(), json!(step.cleaned(&result.reply_text)));
         self.current.executed_nodes.push(step.id);
         self.current.run_prompt = None;
     }

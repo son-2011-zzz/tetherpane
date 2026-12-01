@@ -39,7 +39,7 @@ impl MockDesktop {
 }
 
 pub fn hardware_scan(headless: bool) -> AppResult<Value> {
-    let mut result = if headless {
+    let result = if headless {
         json!({"gpu_name": "CPU only", "has_gpu": false, "vram_gb": 0.0,
             "ram_total_gb": 8.0, "ram_avail_gb": 4.0, "disk_free_gb": 20.0,
             "mic_devices": 0, "ocr_languages": ["en-US"]})
@@ -56,14 +56,18 @@ pub fn hardware_scan(headless: bool) -> AppResult<Value> {
     let vram = result["vram_gb"].as_f64().unwrap_or_default();
     let ram = result["ram_total_gb"].as_f64().unwrap_or_default();
     let disk = result["disk_free_gb"].as_f64().unwrap_or_default();
-    result["vram_mb"] = json!((vram * 1024.).round() as u64);
-    result["ram_mb"] = json!((ram * 1024.).round() as u64);
-    result["free_disk_gb"] = json!((disk * 10.).round() / 10.);
-    result["models"] = json!({
-        "qwen3_vl_2b": {"gpu_ready": vram >= 2., "cpu_ready": ram >= 8.},
-        "gui_owl_4b": {"gpu_ready": vram >= 4., "cpu_ready": ram >= 16.}
-    });
-    Ok(result)
+    Ok(json!({
+        "gpu_name": result["gpu_name"],
+        "has_gpu": result["has_gpu"],
+        "vram_gb": vram,
+        "vram_mb": (vram * 1024.).round() as u64,
+        "ram_total_gb": ram,
+        "ram_mb": (ram * 1024.).round() as u64,
+        "free_disk_gb": (disk * 10.).round() / 10.,
+        "mic_devices": result["mic_devices"],
+        "ocr_languages": result["ocr_languages"],
+        "ocr_ready": result["ocr_languages"].as_array().is_some_and(|languages| !languages.is_empty()),
+    }))
 }
 
 pub async fn browser(p: &Value, headless: bool) -> AppResult<Value> {
