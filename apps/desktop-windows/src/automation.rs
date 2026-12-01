@@ -1,8 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    ffi::OsString,
     fs,
     io::Read,
-    net::{Ipv4Addr, SocketAddr, TcpStream},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{LazyLock, Mutex},
@@ -662,7 +663,12 @@ const AGY_SETTINGS: [&str; 2] = [
 
 fn configured_model(root: &Path, ide: &Ide) -> Option<String> {
     let settings: &[&str] = match ide.id {
-        "claude_code" => &[".claude/settings.json"],
+        "claude_code" => {
+            if let Some(model) = ClaudeSettings::load(root).default_model() {
+                return Some(model.to_owned());
+            }
+            &[]
+        }
         "antigravity" => &[".gemini/antigravity/settings.json"],
         "agy_cli" => &AGY_SETTINGS,
         _ => &[],
@@ -681,23 +687,160 @@ fn configured_model(root: &Path, ide: &Ide) -> Option<String> {
         })
 }
 
-fn claude_endpoint(settings: &Value) -> Option<(&str, bool)> {
-    let url = settings["env"]["ANTHROPIC_BASE_URL"].as_str()?;
-    let parsed = reqwest::Url::parse(url).ok()?;
-    if !matches!(parsed.host_str()?, "localhost" | "127.0.0.1") {
-        return None;
+/// The fields of `~/.claude/settings.json` that TetherPane uses. Serde skips every other
+/// key, so credentials such as `env.ANTHROPIC_AUTH_TOKEN` are never stored.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeSettings {
+    model: Option<String>,
+    env: ClaudeEnv,
+    #[serde(rename = "modelSettings")]
+    model_settings: BTreeMap<String, ClaudeModelSettings>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeEnv {
+    #[serde(rename = "ANTHROPIC_BASE_URL")]
+    base_url: Option<String>,
+    #[serde(rename = "ANTHROPIC_MODEL")]
+    model: Option<String>,
+    #[serde(rename = "ANTHROPIC_DEFAULT_SONNET_MODEL")]
+    sonnet: Option<String>,
+    #[serde(rename = "ANTHROPIC_DEFAULT_OPUS_MODEL")]
+    opus: Option<String>,
+    #[serde(rename = "ANTHROPIC_DEFAULT_HAIKU_MODEL")]
+    haiku: Option<String>,
+    #[serde(rename = "ANTHROPIC_DEFAULT_FABLE_MODEL")]
+    fable: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudeModelSettings {
+    #[serde(rename = "effortLevel")]
+    effort_level: Option<String>,
+}
+
+impl ClaudeSettings {
+    fn load(root: &Path) -> Self {
+        read_ide_config(&root.join(".claude/settings.json"))
+            .map(zeroize::Zeroizing::new)
+            .and_then(|contents| serde_json::from_str(&contents).ok())
+            .unwrap_or_default()
     }
-    let port = parsed.port_or_known_default()?;
-    let ipv4 = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let reachable = if parsed.host_str() == Some("localhost") {
-        let ipv6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
-        [ipv4, ipv6]
+
+    /// Claude Code gives `ANTHROPIC_MODEL` priority over the settings `model` field.
+    fn default_model(&self) -> Option<&str> {
+        [&self.env.model, &self.model]
             .into_iter()
-            .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok())
+            .flatten()
+            .find_map(|model| clean_model(model))
+    }
+
+    fn effort(&self, model: &str) -> Option<&str> {
+        let level = self
+            .model_settings
+            .get(model)?
+            .effort_level
+            .as_deref()?
+            .trim();
+        ((1..=16).contains(&level.len())
+            && level
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || b"-_".contains(&ch)))
+        .then_some(level)
+    }
+
+    /// Model IDs and labels: the configured model, `modelSettings` entries, then CLI
+    /// aliases with their `ANTHROPIC_DEFAULT_*_MODEL` targets.
+    fn models(&self) -> Vec<(String, String)> {
+        let env = &self.env;
+        // The CLI always accepts sonnet, opus, and haiku. Fable is listed when mapped.
+        let aliases = [
+            ("sonnet", &env.sonnet, true),
+            ("opus", &env.opus, true),
+            ("haiku", &env.haiku, true),
+            ("fable", &env.fable, false),
+        ]
+        .map(|(alias, model, builtin)| (alias, model.as_deref().and_then(clean_model), builtin));
+        let explicit = [&env.model, &self.model]
+            .into_iter()
+            .flatten()
+            .filter_map(|model| clean_model(model));
+        let configured = self
+            .model_settings
+            .keys()
+            .filter_map(|model| clean_model(model));
+        let mapped = aliases.iter().flat_map(|&(alias, model, builtin)| {
+            (builtin || model.is_some())
+                .then_some(alias)
+                .into_iter()
+                .chain(model)
+        });
+        let mut ids: Vec<&str> = Vec::new();
+        for id in explicit.chain(configured).chain(mapped) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids.into_iter()
+            .map(|id| {
+                let label = match aliases.iter().find(|(alias, ..)| *alias == id) {
+                    Some((alias, Some(model), _)) if model != alias => format!("{model} ({alias})"),
+                    _ => id.to_owned(),
+                };
+                let label = match self.effort(id) {
+                    Some(level) => format!("{label} ({level} effort)"),
+                    None => label,
+                };
+                (id.to_owned(), label)
+            })
+            .collect()
+    }
+
+    fn endpoint(&self) -> Option<ClaudeEndpoint> {
+        claude_endpoint(self.env.base_url.as_deref()?)
+    }
+}
+
+/// The API endpoint from `ANTHROPIC_BASE_URL`, without credentials, query, or fragment.
+pub(crate) struct ClaudeEndpoint {
+    pub(crate) url: String,
+    pub(crate) reachable: bool,
+}
+
+/// Probes the endpoint only when it is a loopback proxy. Remote endpoints count as
+/// reachable because Claude Code reports its own network errors.
+pub(crate) fn claude_endpoint(base_url: &str) -> Option<ClaudeEndpoint> {
+    let mut url = reqwest::Url::parse(base_url.trim()).ok()?;
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    let port = url.port_or_known_default()?;
+    let host = url.host_str()?;
+    let loopback: Vec<IpAddr> = if host.eq_ignore_ascii_case("localhost") {
+        vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]
     } else {
-        TcpStream::connect_timeout(&ipv4, Duration::from_millis(200)).is_ok()
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .ok()
+            .filter(IpAddr::is_loopback)
+            .into_iter()
+            .collect()
     };
-    Some((url, reachable))
+    // Windows retries refused connections before it fails them, so bound each probe.
+    let reachable = loopback.is_empty()
+        || loopback.into_iter().any(|ip| {
+            TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(100))
+                .is_ok()
+        });
+    Some(ClaudeEndpoint {
+        url: redact_credentials_for_speech(url.as_str()),
+        reachable,
+    })
 }
 
 fn has_tetherpane_entry(ide: &Ide, contents: &str) -> bool {
@@ -724,12 +867,9 @@ fn ide_status(root: &Path, ide: &Ide, processes: &BTreeSet<String>, headless: bo
     let installed = running || resolve_ide_binary(root, ide, headless).is_some();
     let linked = installed
         && read_ide_config(&path).is_some_and(|contents| has_tetherpane_entry(ide, &contents));
-    let settings = if ide.id == "claude_code" {
-        read_json(root.join(".claude/settings.json"))
-    } else {
-        Value::Null
-    };
-    let endpoint = claude_endpoint(&settings);
+    let endpoint = (ide.id == "claude_code")
+        .then(|| ClaudeSettings::load(root).endpoint())
+        .flatten();
     let status = if running {
         "Live"
     } else if linked {
@@ -742,8 +882,8 @@ fn ide_status(root: &Path, ide: &Ide, processes: &BTreeSet<String>, headless: bo
     json!({"id": ide.id, "name": ide.name, "kind": ide.kind, "detected": installed,
         "installed": installed, "linked": linked, "running": running, "status_badge": status,
         "config": path, "configured_model": configured_model(root, ide),
-        "endpoint_reachable": endpoint.map(|(_, reachable)| reachable),
-        "endpoint_url": endpoint.map(|(url, _)| url)})
+        "endpoint_reachable": endpoint.as_ref().map(|endpoint| endpoint.reachable),
+        "endpoint_url": endpoint.map(|endpoint| endpoint.url)})
 }
 
 pub fn scan_ides(root: &Path, exe: &Path, headless: bool) -> AppResult<Value> {
@@ -809,15 +949,26 @@ fn is_fixture_binary(root: &Path, bin: &Path) -> bool {
     std::path::absolute(root.join("bin")).is_ok_and(|directory| bin.starts_with(directory))
 }
 
-fn agent_command(bin: &Path, root: &Path) -> tokio::process::Command {
+/// Windows `CREATE_NO_WINDOW`: CLI agents run without a console window.
+#[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Markers a parent Claude Code or Orca terminal sets. A nested CLI that inherits them
+/// refuses to start or reports into the parent session.
+pub(crate) const PARENT_SESSION_ENV: [&str; 2] = ["CLAUDECODE", "ORCA_TERMINAL_HANDLE"];
+
+pub(crate) fn agent_command(bin: &Path, root: &Path) -> tokio::process::Command {
     // Rust dispatches .cmd/.bat through cmd.exe on Windows and launches .exe directly.
     let mut command = tokio::process::Command::new(bin);
     command
         .current_dir(root)
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    for name in PARENT_SESSION_ENV {
+        command.env_remove(name);
+    }
     #[cfg(windows)]
-    command.creation_flags(0x08000000);
+    command.creation_flags(CREATE_NO_WINDOW);
     command
 }
 
@@ -848,8 +999,9 @@ fn agy_models(root: &Path, bin: &Path, headless: bool) -> ListedModels {
             .build()
             .ok()?;
         let output = runtime.block_on(async {
+            // `agy models` fetches the list over the network and can take several seconds.
             tokio::time::timeout(
-                Duration::from_secs(4),
+                Duration::from_secs(15),
                 agent_command(&bin, &root).arg("models").output(),
             )
             .await
@@ -904,15 +1056,12 @@ fn cli_models(root: &Path, ide: &Ide, bin: &Path, headless: bool) -> Vec<Value> 
     } else {
         ide.id
     };
-    let claude = if ide.id == "claude_code" {
-        read_json(root.join(".claude/settings.json"))
-    } else {
-        Value::Null
-    };
-    let reachable = claude_endpoint(&claude).is_none_or(|(_, reachable)| reachable);
-    let default = configured
-        .as_deref()
-        .or_else(|| clean_model(claude["env"]["ANTHROPIC_MODEL"].as_str()?));
+    let claude = (ide.id == "claude_code").then(|| ClaudeSettings::load(root));
+    let reachable = claude
+        .as_ref()
+        .and_then(ClaudeSettings::endpoint)
+        .is_none_or(|endpoint| endpoint.reachable);
+    let default = configured.as_deref();
     let mut add = |id: &str, label: &str| {
         push_model(
             &mut models,
@@ -950,37 +1099,8 @@ fn cli_models(root: &Path, ide: &Ide, bin: &Path, headless: bool) -> Vec<Value> 
             }
         }
         "claude_code" => {
-            let env = &claude["env"];
-            for (alias, key) in [
-                ("sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"),
-                ("opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"),
-                ("haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
-            ] {
-                let model = env[key].as_str().and_then(clean_model);
-                if let Some(model) = model {
-                    let label = if alias == model {
-                        alias.to_owned()
-                    } else {
-                        format!("{model} ({alias})")
-                    };
-                    add(alias, &label);
-                    add(model, model);
-                } else {
-                    add(alias, alias);
-                }
-            }
-            for key in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL"] {
-                if let Some(model) = env[key].as_str().and_then(clean_model) {
-                    add(model, model);
-                }
-            }
-            for model in claude["modelSettings"]
-                .as_object()
-                .into_iter()
-                .flat_map(|settings| settings.keys())
-                .filter_map(|model| clean_model(model))
-            {
-                add(model, model);
+            for (id, label) in claude.iter().flat_map(ClaudeSettings::models) {
+                add(&id, &label);
             }
         }
         _ => {}
@@ -1155,9 +1275,10 @@ impl AgentContext<'_> {
     }
 
     fn claude_proxy(&self) -> Option<String> {
-        let settings = read_json(self.home_root.join(".claude/settings.json"));
-        let (url, reachable) = claude_endpoint(&settings)?;
-        (!reachable).then(|| url.to_owned())
+        ClaudeSettings::load(self.home_root)
+            .endpoint()
+            .filter(|endpoint| !endpoint.reachable)
+            .map(|endpoint| endpoint.url)
     }
 
     fn runnable(&self, agent: &str) -> bool {
@@ -1251,10 +1372,17 @@ pub async fn execute_agent_turn(
         let bin = ctx
             .binary(agent)
             .ok_or_else(|| format!("{agent} executable is not installed"))?;
-        let workdir = project
-            .filter(|path| path.is_dir())
-            .unwrap_or(ctx.home_root);
-        return run_cli(agent, selected_model, &bin, workdir, prompt).await;
+        let project = project.filter(|path| path.is_dir());
+        let workdir = project.unwrap_or(ctx.home_root);
+        return run_cli(
+            agent,
+            selected_model,
+            &bin,
+            workdir,
+            project.is_some(),
+            prompt,
+        )
+        .await;
     }
     if ctx.headless {
         return Err(NO_AGENT.into());
@@ -1346,8 +1474,13 @@ async fn run_cli(
     model: &str,
     bin: &Path,
     workdir: &Path,
+    add_dir: bool,
     prompt: &str,
 ) -> AppResult<AgentTurnResult> {
+    // A model ID that looks like an option would change the CLI command.
+    if model.starts_with('-') {
+        return Err(format!("Invalid model ID for {agent}").into());
+    }
     let workdir = workdir.canonicalize()?;
     // Windows tools may reject UNC-style extended path prefixes.
     #[cfg(windows)]
@@ -1355,7 +1488,7 @@ async fn run_cli(
     let temp = tempfile::tempdir()?;
     let codex_output = temp.path().join("last-message.txt");
     let mut command = agent_command(bin, &workdir);
-    let model_flag;
+    let model_arg = (!automatic(model)).then_some(model);
     match agent {
         "codex" => {
             command
@@ -1373,7 +1506,10 @@ async fn run_cli(
                 .arg(&workdir)
                 .arg("-o")
                 .arg(&codex_output);
-            model_flag = "-m";
+            if let Some(model) = model_arg {
+                command.arg("-m").arg(model);
+            }
+            command.arg("--");
         }
         "agy_cli" => {
             command
@@ -1388,22 +1524,15 @@ async fn run_cli(
                     "--add-dir",
                 ])
                 .arg(&workdir);
-            model_flag = "--model";
+            if let Some(model) = model_arg {
+                command.arg("--model").arg(model);
+            }
+            command.arg("-p");
         }
         _ => {
-            command.args([
-                "--output-format",
-                "json",
-                "--permission-mode",
-                "acceptEdits",
-            ]);
-            model_flag = "--model";
+            command.args(claude_args(model_arg, add_dir.then_some(&*workdir)));
         }
     }
-    if !automatic(model) {
-        command.arg(model_flag).arg(model);
-    }
-    command.arg(if agent == "codex" { "--" } else { "-p" });
     #[cfg(windows)]
     let batch_prompt;
     #[cfg(windows)]
@@ -1417,79 +1546,84 @@ async fn run_cli(
     let output = tokio::time::timeout(Duration::from_secs(180), command.arg(prompt).output())
         .await
         .map_err(|_| format!("{agent} timed out after 180 seconds"))??;
-    if !output.status.success() {
+    let exit_error = || -> AppResult<AgentTurnResult> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail: String = redact_credentials_for_speech(stderr.trim())
             .chars()
             .take(500)
             .collect();
-        return Err(format!("{agent} exited with {} {detail}", output.status)
+        Err(format!("{agent} exited with {} {detail}", output.status)
             .trim_end()
             .to_owned()
-            .into());
-    }
+            .into())
+    };
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let actual_model;
-    let (reply, tokens) = if agent == "codex" {
-        let mut last = String::new();
-        let mut tokens = None;
-        for event in stdout
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        {
-            match event["type"].as_str() {
-                Some("item.completed") if event["item"]["type"] == "agent_message" => {
-                    last = event["item"]["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
+    let (reply, actual_model, tokens) = match agent {
+        // Claude Code exits nonzero for API errors and still prints the result message.
+        "claude_code" => match claude_result(&stdout) {
+            Some(result) => claude_turn(&result, model)?,
+            None if !output.status.success() => return exit_error(),
+            None => return Err(format!("{agent} returned no result message").into()),
+        },
+        _ if !output.status.success() => return exit_error(),
+        "codex" => {
+            let mut last = String::new();
+            let mut tokens = None;
+            for event in stdout
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            {
+                match event["type"].as_str() {
+                    Some("item.completed") if event["item"]["type"] == "agent_message" => {
+                        last = event["item"]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                    }
+                    Some("agent_message") => {
+                        last = event["text"].as_str().unwrap_or_default().to_owned();
+                    }
+                    Some("turn.completed") => tokens = usage_tokens(&event["usage"]),
+                    _ => {}
                 }
-                Some("agent_message") => {
-                    last = event["text"].as_str().unwrap_or_default().to_owned();
-                }
-                Some("turn.completed") => tokens = usage_tokens(&event["usage"]),
-                _ => {}
             }
-        }
-        actual_model = model.to_owned();
-        (
-            fs::read_to_string(&codex_output)
-                .ok()
-                .filter(|reply| !reply.trim().is_empty())
-                .unwrap_or(last),
-            tokens,
-        )
-    } else {
-        let data: Value = serde_json::from_str(&stdout)?;
-        if data["is_error"] == true {
-            let error = data["result"].as_str().unwrap_or("no error details");
-            return Err(format!(
-                "{agent} returned an error: {}",
-                redact_credentials_for_speech(error)
+            (
+                fs::read_to_string(&codex_output)
+                    .ok()
+                    .filter(|reply| !reply.trim().is_empty())
+                    .unwrap_or(last),
+                model.to_owned(),
+                tokens,
             )
-            .into());
         }
-        let field = if agent == "agy_cli" {
-            "response"
-        } else {
-            "result"
-        };
-        actual_model = data["model"]
-            .as_str()
-            .or_else(|| {
-                data["modelUsage"]
-                    .as_object()
-                    .filter(|models| models.len() == 1)?
-                    .keys()
-                    .next()
-                    .map(String::as_str)
-            })
-            .unwrap_or(model)
-            .to_owned();
-        (
-            data[field].as_str().unwrap_or_default().to_owned(),
-            usage_tokens(&data["usage"]),
-        )
+        _ => {
+            let data: Value = serde_json::from_str(&stdout)?;
+            if data["is_error"] == true {
+                let error = data["result"].as_str().unwrap_or("no error details");
+                return Err(format!(
+                    "{agent} returned an error: {}",
+                    redact_credentials_for_speech(error)
+                )
+                .into());
+            }
+            let actual_model = data["model"]
+                .as_str()
+                .or_else(|| {
+                    data["modelUsage"]
+                        .as_object()
+                        .filter(|models| models.len() == 1)?
+                        .keys()
+                        .next()
+                        .map(String::as_str)
+                })
+                .unwrap_or(model)
+                .to_owned();
+            (
+                data["response"].as_str().unwrap_or_default().to_owned(),
+                actual_model,
+                usage_tokens(&data["usage"]),
+            )
+        }
     };
     let reply = reply.trim();
     if reply.is_empty() {
@@ -1507,6 +1641,132 @@ async fn run_cli(
         provider,
         tokens,
     ))
+}
+
+/// Arguments for one non-interactive Claude Code turn, before the prompt. `--safe-mode`
+/// skips hooks, plugins, and MCP servers but keeps the auth, env, and model settings
+/// from `~/.claude/settings.json`. `--add-dir` accepts several values, so `--` ends
+/// the options and keeps the prompt from being read as a directory.
+pub(crate) fn claude_args(model: Option<&str>, add_dir: Option<&Path>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "-p",
+        "--output-format",
+        "json",
+        "--no-session-persistence",
+        "--safe-mode",
+        "--permission-mode",
+        "acceptEdits",
+    ]
+    .map(OsString::from)
+    .into();
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
+    if let Some(dir) = add_dir {
+        args.extend(["--add-dir".into(), dir.into()]);
+    }
+    args.push("--".into());
+    args
+}
+
+/// Finds the `"type": "result"` message in `claude -p --output-format json` output.
+/// Claude Code prints one object, or an array of all messages with `--verbose`.
+pub(crate) fn claude_result(stdout: &str) -> Option<Value> {
+    fn find(value: Value) -> Option<Value> {
+        match value {
+            Value::Array(items) => items.into_iter().rev().find_map(find),
+            value if value["type"] == "result" => Some(value),
+            _ => None,
+        }
+    }
+    std::iter::once(stdout)
+        .chain(stdout.lines().rev())
+        .filter_map(|text| serde_json::from_str(text.trim()).ok())
+        .find_map(find)
+}
+
+/// The reply text, model, and token count of a Claude Code result message.
+pub(crate) fn claude_turn(
+    result: &Value,
+    requested_model: &str,
+) -> AppResult<(String, String, Option<u64>)> {
+    let text = result["result"].as_str().unwrap_or_default().trim();
+    let failed = result["is_error"] == true
+        || result["subtype"]
+            .as_str()
+            .is_some_and(|subtype| subtype.starts_with("error"));
+    if failed {
+        let errors = result["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("; ");
+        let detail = [
+            text,
+            errors.trim(),
+            result["subtype"].as_str().unwrap_or(""),
+        ]
+        .into_iter()
+        .find(|detail| !detail.is_empty())
+        .unwrap_or("no error details");
+        let detail: String = redact_credentials_for_speech(detail)
+            .chars()
+            .take(500)
+            .collect();
+        return Err(format!("claude_code returned an error: {detail}").into());
+    }
+    // modelUsage also lists helper models, so prefer the requested one, then the busiest.
+    let usage = result["modelUsage"].as_object();
+    let model = usage
+        .filter(|models| models.contains_key(requested_model))
+        .map(|_| requested_model)
+        .or_else(|| {
+            usage?
+                .iter()
+                .max_by_key(|(_, usage)| usage["outputTokens"].as_u64().unwrap_or_default())
+                .map(|(model, _)| model.as_str())
+        })
+        .unwrap_or(requested_model);
+    Ok((text.to_owned(), model.to_owned(), claude_tokens(result)))
+}
+
+/// Uncached input, cache writes, cache reads, and output tokens. Falls back to the
+/// per-model `modelUsage` totals when `usage` is missing or empty.
+fn claude_tokens(result: &Value) -> Option<u64> {
+    fn total(usage: &Value, keys: [&str; 4]) -> Option<u64> {
+        keys.into_iter()
+            .filter_map(|key| usage[key].as_u64())
+            .reduce(u64::saturating_add)
+            .filter(|&tokens| tokens > 0)
+    }
+    total(
+        &result["usage"],
+        [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        ],
+    )
+    .or_else(|| {
+        result["modelUsage"]
+            .as_object()?
+            .values()
+            .filter_map(|usage| {
+                total(
+                    usage,
+                    [
+                        "inputTokens",
+                        "cacheCreationInputTokens",
+                        "cacheReadInputTokens",
+                        "outputTokens",
+                    ],
+                )
+            })
+            .reduce(u64::saturating_add)
+    })
 }
 
 #[cfg(windows)]
