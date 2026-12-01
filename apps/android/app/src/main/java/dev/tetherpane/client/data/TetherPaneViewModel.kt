@@ -3,6 +3,7 @@ package dev.tetherpane.client.data
 import android.app.Application
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -36,6 +37,7 @@ import dev.tetherpane.client.core.VoiceCatalogItemDto
 import dev.tetherpane.client.core.VoiceChatBridgeClient
 import dev.tetherpane.client.core.VoiceSpeakRequest
 import dev.tetherpane.client.core.WireProtocol
+import dev.tetherpane.client.v2.MobileBridgePeer
 import dev.tetherpane.client.v2.MobileV2Hub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -184,8 +187,11 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     /** Real PC data for the v2 tabs (telemetry, catalog, templates, Git radar, arena/ACP). */
     val v2Hub = MobileV2Hub(
         scope = viewModelScope,
-        baseUrl = { resolveLocalBridgeBaseUrl() },
-        ticket = { resolveLocalPeerTicket() },
+        peer = ::resolveMobileBridgePeer,
+        snapshotsDirectory = {
+            val base = application.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: application.filesDir
+            File(base, "Snapshots")
+        },
     )
 
     init {
@@ -244,6 +250,18 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         activeTarget?.peerTicket
             ?: _pairedHosts.value.firstOrNull()?.peerTicket
             ?: ""
+
+    private fun resolveMobileBridgePeer(): MobileBridgePeer? {
+        val target = activeTarget
+        val url = target?.lanBaseHttpUrl
+        val ticket = target?.peerTicket
+        if (!url.isNullOrBlank() && !ticket.isNullOrBlank()) return MobileBridgePeer(url, ticket)
+
+        val record = _pairedHosts.value.firstOrNull { target == null || it.hostId == target.hostId }
+            ?: return null
+        if (record.lanBaseHttpUrl.isBlank() || record.peerTicket.isBlank()) return null
+        return MobileBridgePeer(record.lanBaseHttpUrl, record.peerTicket)
+    }
 
     fun completeOnboarding() {
         _onboardingCompleted.value = true
@@ -1036,6 +1054,10 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             transportClient.revokeLocalDevice(record.lanBaseHttpUrl, record.peerTicket, deviceId)
             _pairedHosts.update { list -> list.filterNot { it.hostId == record.hostId } }
+            if (activeTarget?.hostId == record.hostId) {
+                activeTarget = null
+                disconnectStream()
+            }
         }
     }
 

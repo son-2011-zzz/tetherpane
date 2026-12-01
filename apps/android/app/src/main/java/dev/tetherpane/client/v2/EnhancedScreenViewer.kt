@@ -209,7 +209,7 @@ fun EnhancedScreenViewer(
                 },
         ) {
             val surfaceFrame = frameBitmap == null && liveSurface != null && remoteWidth > 0 && remoteHeight > 0
-            if (surfaceFrame && liveSurface != null) {
+            if (surfaceFrame) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

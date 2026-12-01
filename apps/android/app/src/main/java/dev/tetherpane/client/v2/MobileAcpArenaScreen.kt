@@ -186,17 +186,19 @@ private fun ArenaPanel(
     // Drop selections whose model disappeared from the live catalog.
     val contestants = liveModels.filter { it.key() in selected }
     val judge = liveModels.firstOrNull { it.key() == judgeKey }
+    val limit = MobileBridgeV2Client.MAX_ARENA_CONTESTANTS
 
     GlassPanel {
-        SectionTitle(tr.s("Thí sinh", "Contestants"), tr.s("${contestants.size} đã chọn", "${contestants.size} selected"))
+        SectionTitle(tr.s("Thí sinh", "Contestants"), tr.s("${contestants.size}/$limit đã chọn", "${contestants.size}/$limit selected"))
         if (liveModels.isEmpty()) {
             EmptyState(tr, onRefresh)
         } else {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 liveModels.forEach { m ->
                     val key = m.key()
-                    ModelChip(m, key in selected, Cyan) {
-                        selected = if (key in selected) selected - key else selected + key
+                    ModelChip(m, key in selected, Cyan, enabled = key in selected || contestants.size < limit) {
+                        val available = contestants.map { it.key() }.toSet()
+                        selected = if (key in available) available - key else available + key
                     }
                 }
             }
@@ -319,9 +321,6 @@ private fun AcpPanel(
     val agentModels = liveModels.filter { it.agent == agent }
     val model = agentModels.firstOrNull { it.id == modelPick } ?: agentModels.firstOrNull()
     val ready = !running && agent != null && model != null
-    fun fire(templateId: String?, fallbackPrompt: String) {
-        if (agent != null && model != null) onRunAcp(prompt.trim().ifBlank { fallbackPrompt }, templateId, agent, model.id)
-    }
 
     GlassPanel {
         SectionTitle(tr.s("Agent & model trên PC", "PC agent & model"), model?.label ?: "—")
@@ -347,10 +346,12 @@ private fun AcpPanel(
             enabled = ready && prompt.isNotBlank(),
             running = running,
             accent = Emerald,
-        ) { fire(null, "") }
+        ) {
+            if (agent != null && model != null) onRunAcp(prompt.trim(), null, agent, model.id)
+        }
     }
     GlassPanel {
-        SectionTitle(tr.s("Smart Blueprint", "Smart Blueprints"), tr.s("Chạm để chạy", "Tap to run"))
+        SectionTitle(tr.s("Smart Blueprint", "Smart Blueprints"), tr.s("Dùng model của blueprint", "Uses blueprint models"))
         if (templates.isEmpty()) {
             Text(tr.s("PC chưa gửi blueprint nào.", "The PC has not sent any blueprints yet."), color = TextLo, fontSize = 13.sp)
         }
@@ -362,15 +363,15 @@ private fun AcpPanel(
                         .fillMaxWidth()
                         .clip(shape)
                         .background(Obsidian)
-                        .border(1.dp, if (ready) Emerald.copy(alpha = 0.45f) else GlassBorder, shape)
-                        .clickable(enabled = ready) { fire(t.id, t.description.ifBlank { t.title }) }
+                        .border(1.dp, if (!running) Emerald.copy(alpha = 0.45f) else GlassBorder, shape)
+                        .clickable(enabled = !running) { onRunAcp(prompt.trim(), t.id, "", "") }
                         .padding(12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.AccountTree, contentDescription = null, tint = Emerald, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(t.title, color = TextHi, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Icon(Icons.Filled.PlayArrow, contentDescription = tr.s("Chạy", "Run"), tint = if (ready) Emerald else TextLo)
+                        Icon(Icons.Filled.PlayArrow, contentDescription = tr.s("Chạy", "Run"), tint = if (!running) Emerald else TextLo)
                     }
                     if (t.description.isNotBlank()) {
                         Text(t.description, color = TextLo, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -475,15 +476,16 @@ private fun EmptyState(tr: Tr, onRefresh: () -> Unit) {
 }
 
 @Composable
-private fun ModelChip(model: RealModelItem, selected: Boolean, accent: Color, onClick: () -> Unit) {
+private fun ModelChip(model: RealModelItem, selected: Boolean, accent: Color, enabled: Boolean = true, onClick: () -> Unit) {
     val sub = listOf(model.agent, model.provider).filter { it.isNotBlank() }.distinct().joinToString(" · ")
-    PickChip(model.label, sub.ifBlank { null }, selected, accent, onClick)
+    PickChip(model.label, sub.ifBlank { null }, selected, accent, enabled = enabled, onClick = onClick)
 }
 
 @Composable
-private fun PickChip(label: String, sub: String?, selected: Boolean, accent: Color, onClick: () -> Unit) {
+private fun PickChip(label: String, sub: String?, selected: Boolean, accent: Color, enabled: Boolean = true, onClick: () -> Unit) {
     FilterChip(
         selected = selected,
+        enabled = enabled,
         onClick = onClick,
         label = {
             Column(Modifier.padding(vertical = 4.dp)) {

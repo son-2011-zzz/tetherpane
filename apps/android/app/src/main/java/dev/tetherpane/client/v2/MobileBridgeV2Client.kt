@@ -5,6 +5,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -142,20 +143,24 @@ data class ArenaRunResult(
     val results: List<ArenaContestantResult>,
 )
 
+internal data class CapturedSnapshot(val mimeType: String, val bytes: ByteArray)
+
 /** HTTP error returned by the PC bridge, with the status code preserved for the UI. */
 class BridgeV2HttpException(val code: Int, message: String) : IOException(message)
 
 /**
  * Coroutine HTTP client for the `/api/mobile/v2` routes served by the paired PC on
  * port 19420. Authenticates the same way as [dev.tetherpane.client.core.RemoteTransportClient]
- * on the LAN path (`X-Peer-Ticket`), and also sends `Authorization: Bearer` so hosts
- * that accept either header work. Every call runs on [Dispatchers.IO].
+ * on the LAN path (`X-Peer-Ticket`). Every call runs on [Dispatchers.IO].
  */
 object MobileBridgeV2Client {
     private const val V2 = "/api/mobile/v2"
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val LONG_READ_TIMEOUT_MS = 15 * 60_000
+
+    // The live arena handler has a lower limit than the HTTP router.
+    internal const val MAX_ARENA_CONTESTANTS = 4
 
     /** Mirrors `QUICK_ACTIONS` in the host's `mobile.rs`; anything else is rejected with HTTP 400. */
     val QUICK_ACTIONS: Set<String> = setOf(
@@ -205,11 +210,12 @@ object MobileBridgeV2Client {
         agent: String,
         model: String,
     ): Result<String> = io {
-        val body = JSONObject()
-            .put("prompt", prompt)
-            .put("agent", agent)
-            .put("model", model)
-        if (!templateId.isNullOrBlank()) body.put("template_id", templateId)
+        val body = JSONObject().put("prompt", prompt)
+        if (templateId.isNullOrBlank()) {
+            body.put("agent", agent).put("model", model)
+        } else {
+            body.put("template_id", templateId)
+        }
         summarizeAcpRun(JSONObject(request(baseUrl, token, "POST", "$V2/acp/run", body, LONG_READ_TIMEOUT_MS)))
     }
 
@@ -220,7 +226,9 @@ object MobileBridgeV2Client {
         contestants: List<ArenaContestantSpec>,
         judge: ArenaContestantSpec?,
     ): Result<ArenaRunResult> = io {
-        require(contestants.isNotEmpty()) { "Arena needs at least one contestant" }
+        require(contestants.size in 1..MAX_ARENA_CONTESTANTS) {
+            "Arena needs 1 to $MAX_ARENA_CONTESTANTS contestants"
+        }
         val list = JSONArray()
         contestants.forEach { list.put(specJson(it)) }
         val body = JSONObject().put("prompt", prompt).put("contestants", list)
@@ -228,9 +236,21 @@ object MobileBridgeV2Client {
         parseArenaResponse(JSONObject(request(baseUrl, token, "POST", "$V2/arena/run", body, LONG_READ_TIMEOUT_MS)))
     }
 
-    suspend fun triggerQuickAction(baseUrl: String, token: String, action: String): Result<String> = io {
+    suspend fun triggerQuickAction(
+        baseUrl: String,
+        token: String,
+        action: String,
+        payload: JSONObject? = null,
+    ): Result<String> = io {
         require(action in QUICK_ACTIONS) { "Unsupported quick action `$action`" }
-        parseQuickActionResponse(request(baseUrl, token, "POST", "$V2/quick-action", JSONObject().put("action", action)))
+        val body = JSONObject().put("action", action)
+        if (payload != null) body.put("payload", payload)
+        parseQuickActionResponse(request(baseUrl, token, "POST", "$V2/quick-action", body))
+    }
+
+    internal suspend fun captureSnapshot(baseUrl: String, token: String): Result<CapturedSnapshot> = io {
+        val body = JSONObject().put("action", "capture_snapshot")
+        parseSnapshotResponse(JSONObject(request(baseUrl, token, "POST", "$V2/quick-action", body)))
     }
 
     // -----------------------------------------------------------------------
@@ -260,10 +280,10 @@ object MobileBridgeV2Client {
             conn.connectTimeout = CONNECT_TIMEOUT_MS
             conn.readTimeout = readTimeoutMs
             conn.useCaches = false
+            conn.instanceFollowRedirects = false
             conn.setRequestProperty("Accept", "application/json")
             if (token.isNotBlank()) {
                 conn.setRequestProperty(WireProtocol.HEADER_PEER_TICKET, token)
-                conn.setRequestProperty("Authorization", "Bearer $token")
             }
             if (body != null) {
                 val bytes = body.toString().toByteArray(Charsets.UTF_8)
@@ -333,8 +353,17 @@ object MobileBridgeV2Client {
     internal fun summarizeAcpRun(root: JSONObject): String {
         val result = root.opt("result")
         return when (result) {
-            is JSONObject -> str(result, "summary") ?: str(result, "output") ?: str(result, "message")
-                ?: str(result, "status") ?: result.toString()
+            is JSONObject -> {
+                val status = str(result, "status")
+                val detail = str(result, "summary") ?: str(result, "output") ?: str(result, "message")
+                val outputs = result.optJSONObject("node_outputs")
+                val metadata = result.optJSONObject("node_meta")
+                val steps = strings(result.optJSONArray("executed_nodes")).mapNotNull { id ->
+                    metadata?.optJSONObject(id)?.let { str(it, "error") }
+                        ?: outputs?.let { str(it, id) }
+                }
+                listOfNotNull(status, detail).plus(steps).joinToString("\n\n").ifBlank { result.toString() }
+            }
             is String -> result.ifBlank { "OK" }
             null, JSONObject.NULL -> "OK"
             else -> result.toString()
@@ -347,13 +376,22 @@ object MobileBridgeV2Client {
         val result = root.opt("result")
         val detail = when (result) {
             is JSONObject -> str(result, "message") ?: str(result, "status")
-                ?: result.takeIf { it.length() > 0 }?.toString()
             is String -> result.takeIf { it.isNotBlank() }
             null, JSONObject.NULL -> null
             else -> result.toString()
         }
         val action = str(root, "action")
         return detail ?: str(root, "message") ?: action?.let { "$it: OK" } ?: "OK"
+    }
+
+    internal fun parseSnapshotResponse(root: JSONObject): CapturedSnapshot {
+        val result = root.optJSONObject("result") ?: throw IOException("PC bridge returned no snapshot")
+        val mimeType = str(result, "mime_type")
+        if (mimeType != "image/png" && mimeType != "image/jpeg") {
+            throw IOException("PC bridge returned an unsupported snapshot format")
+        }
+        val encoded = str(result, "screenshot_b64") ?: throw IOException("PC bridge returned an empty snapshot")
+        return CapturedSnapshot(mimeType, Base64.getDecoder().decode(encoded))
     }
 
     private fun specJson(spec: ArenaContestantSpec): JSONObject =

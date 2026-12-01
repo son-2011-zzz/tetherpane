@@ -4,6 +4,7 @@ import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.view.Surface
 import android.view.TextureView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,6 +126,7 @@ fun TetherPaneMainShell(
     val connection by viewModel.connectionState.collectAsState()
     val rttMs by viewModel.lastRttMs.collectAsState()
     val liveFps by viewModel.liveFps.collectAsState()
+    val appContext = LocalContext.current.applicationContext
     val locales = LocalConfiguration.current.locales
     val language = if (locales.size() == 0) "vi" else locales[0].language.ifBlank { "vi" }
     var viewerFullscreen by rememberSaveable { mutableStateOf(false) }
@@ -232,7 +235,11 @@ fun TetherPaneMainShell(
                                 onRightClickRemote = { x, y -> viewModel.sendViewerClick(x, y, "right") },
                                 onScrollRemote = { dx, dy -> viewModel.sendViewerScroll(dx, dy) },
                                 onSendText = { viewModel.sendUtf8TextInput(it) },
-                                onSaveSnapshot = { hub.quickAction("capture_snapshot") },
+                                onSaveSnapshot = {
+                                    hub.quickAction("capture_snapshot") { message ->
+                                        Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+                                    }
+                                },
                                 onToggleFullscreen = { viewerFullscreen = !viewerFullscreen },
                                 liveSurface = {
                                     LiveDecoderTexture(viewModel.videoDecoder, negotiated.w, negotiated.h)

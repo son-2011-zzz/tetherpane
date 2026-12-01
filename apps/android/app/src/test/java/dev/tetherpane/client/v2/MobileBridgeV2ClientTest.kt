@@ -5,6 +5,7 @@ import dev.tetherpane.client.core.InputFrame
 import dev.tetherpane.client.core.KeyModifiersDto
 import dev.tetherpane.client.core.WireProtocol
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -201,6 +202,28 @@ class MobileBridgeV2ClientTest {
         )
         assertTrue("refresh_models" in MobileBridgeV2Client.QUICK_ACTIONS)
         assertFalse("shutdown" in MobileBridgeV2Client.QUICK_ACTIONS)
+    }
+
+    @Test
+    fun summarizesWorkflowNodeOutputsInExecutionOrder() {
+        val root = JSONObject(
+            """{"ok":true,"result":{"status":"failed","executed_nodes":["draft","review"],
+                "node_outputs":{"review":"partial output","draft":"draft output"},
+                "node_meta":{"review":{"error":"Model unavailable"}}}}""",
+        )
+        assertEquals("failed\n\ndraft output\n\nModel unavailable", MobileBridgeV2Client.summarizeAcpRun(root))
+    }
+
+    @Test
+    fun parsesCapturedSnapshotBytesFromQuickActionResult() {
+        val root = JSONObject(
+            """{"ok":true,"action":"capture_snapshot","result":
+                {"mime_type":"image/png","screenshot_b64":"iVBORw==","width":320,"height":180}}""",
+        )
+        val snapshot = MobileBridgeV2Client.parseSnapshotResponse(root)
+        assertEquals("image/png", snapshot.mimeType)
+        assertArrayEquals(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47), snapshot.bytes)
+        assertEquals("capture_snapshot: OK", MobileBridgeV2Client.parseQuickActionResponse(root.toString()))
     }
 
     @Test

@@ -1,11 +1,16 @@
 package dev.tetherpane.client.v2
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 
 /** Catalog, templates and run state for [MobileAcpArenaScreen]. */
 data class ArenaHubState(
@@ -21,6 +26,8 @@ data class ArenaHubState(
 
 private const val CpuHistoryLimit = 40
 private const val DiffPromptCap = 12_000
+
+internal data class MobileBridgePeer(val baseUrl: String, val ticket: String)
 
 internal fun TelemetrySnapshot.toUiState(previous: MobileTelemetryUiState, pingMs: Long?): MobileTelemetryUiState =
     previous.copy(
@@ -83,13 +90,13 @@ internal fun buildDiffReviewPrompt(diff: String, radar: RadarUiState, language: 
 
 /**
  * Loads real PC data from `/api/mobile/v2/` for the v2 tabs. Every value shown comes from the host;
- * failures surface as error text and nothing is invented. [baseUrl] / [ticket] are re-read on each
- * call so a new pairing takes effect without rebuilding the hub.
+ * failures surface as error text. [peer] is read on each call so the address and ticket always
+ * belong to the same host.
  */
-class MobileV2Hub(
+class MobileV2Hub internal constructor(
     private val scope: CoroutineScope,
-    private val baseUrl: () -> String,
-    private val ticket: () -> String,
+    private val peer: () -> MobileBridgePeer?,
+    private val snapshotsDirectory: () -> File,
 ) {
     private val _telemetry = MutableStateFlow(MobileTelemetryUiState())
     val telemetry: StateFlow<MobileTelemetryUiState> = _telemetry.asStateFlow()
@@ -103,25 +110,38 @@ class MobileV2Hub(
     /** Set by Git radar's "load into ACP" action; the key changes on every hand-off. */
     private val _acpPreload = MutableStateFlow<Pair<Int, String>?>(null)
     val acpPreload: StateFlow<Pair<Int, String>?> = _acpPreload.asStateFlow()
+    private var displayedPeer: MobileBridgePeer? = null
+    private var telemetryRefresh: Job? = null
 
-    fun isPaired(): Boolean = ticket().isNotBlank()
+    fun isPaired(): Boolean = peer() != null
 
     fun refreshAll(workdir: String? = null) {
+        val target = peer()
+        if (displayedPeer != target) {
+            displayedPeer = target
+            telemetryRefresh?.cancel()
+            _telemetry.value = MobileTelemetryUiState()
+            _radar.value = RadarUiState()
+            _arena.value = ArenaHubState()
+            _acpPreload.value = null
+        }
         refreshTelemetry()
         refreshCatalog()
         refreshRadar(workdir)
     }
 
     fun refreshTelemetry() {
-        if (!isPaired()) {
-            _telemetry.update { it.copy(isConnected = false) }
+        val target = peer()
+        if (target == null) {
+            _telemetry.value = MobileTelemetryUiState()
             return
         }
-        scope.launch {
-            val url = baseUrl()
-            val token = ticket()
-            val ping = MobileBridgeV2Client.fetchPingMs(url, token).getOrNull()
-            MobileBridgeV2Client.fetchTelemetry(url, token)
+        if (telemetryRefresh?.isActive == true) return
+        telemetryRefresh = scope.launch {
+            val ping = MobileBridgeV2Client.fetchPingMs(target.baseUrl, target.ticket).getOrNull()
+            val result = MobileBridgeV2Client.fetchTelemetry(target.baseUrl, target.ticket)
+            if (peer() != target) return@launch
+            result
                 .onSuccess { snap -> _telemetry.update { snap.toUiState(it, ping) } }
                 .onFailure { err ->
                     _telemetry.update {
@@ -132,12 +152,15 @@ class MobileV2Hub(
     }
 
     fun refreshCatalog() {
-        if (!isPaired()) return
+        val target = peer()
+        if (target == null) {
+            _arena.value = ArenaHubState()
+            return
+        }
         scope.launch {
-            val url = baseUrl()
-            val token = ticket()
-            val catalog = MobileBridgeV2Client.fetchCatalog(url, token)
-            val templates = MobileBridgeV2Client.fetchAcpTemplates(url, token)
+            val catalog = MobileBridgeV2Client.fetchCatalog(target.baseUrl, target.ticket)
+            val templates = MobileBridgeV2Client.fetchAcpTemplates(target.baseUrl, target.ticket)
+            if (peer() != target) return@launch
             _arena.update { state ->
                 val (targets, models) = catalog.getOrNull() ?: (state.targets to state.models)
                 state.copy(
@@ -151,32 +174,68 @@ class MobileV2Hub(
     }
 
     fun refreshRadar(workdir: String? = null) {
-        if (!isPaired()) {
+        val target = peer()
+        if (target == null) {
             _radar.value = RadarUiState()
             return
         }
         _radar.update { it.copy(isLoading = true, error = null) }
         scope.launch {
-            MobileBridgeV2Client.fetchGitRadar(baseUrl(), ticket(), workdir)
+            val result = MobileBridgeV2Client.fetchGitRadar(target.baseUrl, target.ticket, workdir)
+            if (peer() != target) return@launch
+            result
                 .onSuccess { _radar.value = it.toUiState() }
                 .onFailure { err -> _radar.update { it.copy(isLoading = false, error = err.message) } }
         }
     }
 
-    fun quickAction(action: String) {
+    fun quickAction(action: String, onResult: ((String) -> Unit)? = null) {
+        val target = peer()
         scope.launch {
-            MobileBridgeV2Client.triggerQuickAction(baseUrl(), ticket(), action)
-                .onSuccess { msg -> _telemetry.update { it.copy(lastActionStatus = msg, lastError = null) } }
-                .onFailure { err -> _telemetry.update { it.copy(lastActionStatus = null, lastError = err.message) } }
+            val result = when {
+                target == null -> Result.failure(IOException("Pair a PC on the local network first"))
+                action == "capture_snapshot" -> captureSnapshot(target)
+                else -> MobileBridgeV2Client.triggerQuickAction(target.baseUrl, target.ticket, action)
+            }
+            if (peer() != target) return@launch
+            result.onSuccess { msg ->
+                _telemetry.update { it.copy(lastActionStatus = msg, lastError = null) }
+                onResult?.invoke(msg)
+            }.onFailure { err ->
+                val msg = err.message ?: "PC bridge action failed"
+                _telemetry.update { it.copy(lastActionStatus = null, lastError = msg) }
+                onResult?.invoke(msg)
+            }
             if (action == "refresh_models") refreshCatalog()
+        }
+    }
+
+    private suspend fun captureSnapshot(target: MobileBridgePeer): Result<String> {
+        val result = MobileBridgeV2Client.captureSnapshot(target.baseUrl, target.ticket)
+        return withContext(Dispatchers.IO) {
+            result.mapCatching { snapshot ->
+                val directory = snapshotsDirectory()
+                if (!directory.mkdirs() && !directory.isDirectory) throw IOException("Cannot open snapshot folder")
+                val extension = if (snapshot.mimeType == "image/png") ".png" else ".jpg"
+                val file = File.createTempFile("tetherpane-", extension, directory)
+                try {
+                    file.writeBytes(snapshot.bytes)
+                } catch (error: IOException) {
+                    file.delete()
+                    throw error
+                }
+                "Snapshot saved to ${file.absolutePath}"
+            }
         }
     }
 
     fun runArena(prompt: String, contestants: List<ArenaContestantSpec>, judge: ArenaContestantSpec?) {
         if (_arena.value.arenaRunning) return
+        val target = peer() ?: return
         _arena.update { it.copy(arenaRunning = true, lastError = null) }
         scope.launch {
-            val result = MobileBridgeV2Client.runArena(baseUrl(), ticket(), prompt, contestants, judge)
+            val result = MobileBridgeV2Client.runArena(target.baseUrl, target.ticket, prompt, contestants, judge)
+            if (peer() != target) return@launch
             _arena.update {
                 it.copy(
                     arenaRunning = false,
@@ -189,9 +248,11 @@ class MobileV2Hub(
 
     fun runAcp(prompt: String, templateId: String?, agent: String, model: String) {
         if (_arena.value.acpRunning) return
+        val target = peer() ?: return
         _arena.update { it.copy(acpRunning = true, lastError = null) }
         scope.launch {
-            val result = MobileBridgeV2Client.runRemoteAcp(baseUrl(), ticket(), prompt, templateId, agent, model)
+            val result = MobileBridgeV2Client.runRemoteAcp(target.baseUrl, target.ticket, prompt, templateId, agent, model)
+            if (peer() != target) return@launch
             _arena.update {
                 it.copy(
                     acpRunning = false,
