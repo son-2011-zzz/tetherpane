@@ -2227,6 +2227,29 @@ impl Workflow {
         project: Option<&Path>,
         ctx: &AgentContext<'_>,
     ) -> AppResult<()> {
+        let started = Instant::now();
+        let result = self.run_steps(approved, prompt, project, ctx).await;
+        let finished = match (&result, self.current.status.as_str()) {
+            (Ok(()), "completed") => self.current.paused_node_id.is_none(),
+            (Err(_), "failed") => true,
+            _ => false,
+        };
+        if finished {
+            if let Some(dir) = history_dir(ctx) {
+                // History is a convenience; a write failure must not fail the run itself.
+                let _ = record_workflow_history(&dir, self.history_entry(started.elapsed()));
+            }
+        }
+        result
+    }
+
+    async fn run_steps(
+        &mut self,
+        approved: Option<&str>,
+        prompt: Option<&str>,
+        project: Option<&Path>,
+        ctx: &AgentContext<'_>,
+    ) -> AppResult<()> {
         let mut order = self.begin(approved, prompt, project)?.into_iter();
         while let Some(step) = self.next_step(&mut order, approved) {
             let project = self
@@ -2272,6 +2295,7 @@ impl Workflow {
         order: &mut impl Iterator<Item = usize>,
         approved: Option<&str>,
     ) -> Option<Step> {
+        let project_name = self.project_name();
         for index in order {
             let node = &self.nodes[index];
             if self.current.node_outputs.contains_key(&node.id) {
@@ -2294,14 +2318,17 @@ impl Workflow {
                 })
                 .collect();
             let setting = |key| node.config[key].as_str().unwrap_or_default().trim();
+            let resolve = |template: &str| self.resolve_template(template, &project_name);
+            let configured_prompt = resolve(setting("prompt"));
+            let configured_text = resolve(setting("text"));
             let root_prompt = (self.current.executed_nodes.is_empty())
                 .then_some(self.current.run_prompt.as_deref())
                 .flatten();
-            let fixture_prompt = root_prompt.unwrap_or_else(|| setting("prompt"));
+            let fixture_prompt = root_prompt.unwrap_or(&configured_prompt);
             let fixture_output = if fixture_prompt.is_empty() {
                 node.config["text"]
                     .as_str()
-                    .map(str::to_owned)
+                    .map(resolve)
                     .unwrap_or_else(|| inputs.join("\n"))
             } else {
                 std::iter::once(fixture_prompt)
@@ -2310,8 +2337,8 @@ impl Workflow {
                     .join("\n")
             };
             let instruction = [
-                setting("prompt"),
-                setting("text"),
+                configured_prompt.as_str(),
+                configured_text.as_str(),
                 node.label.as_str(),
                 node.id.as_str(),
             ]
@@ -2344,6 +2371,71 @@ impl Workflow {
         self.current.status == "failed"
     }
 
+    fn project_name(&self) -> String {
+        let project = self
+            .current
+            .run_project
+            .as_deref()
+            .and_then(Path::to_str)
+            .or_else(|| self.extra.get("project").and_then(Value::as_str))
+            .map(str::trim)
+            .unwrap_or_default()
+            .trim_end_matches(std::path::is_separator);
+        Path::new(project)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(project)
+            .to_owned()
+    }
+
+    /// Resolves `{{...}}` placeholders against outputs recorded so far in this run.
+    fn resolve_template(&self, template: &str, project_name: &str) -> String {
+        if !template.contains("{{") {
+            return template.to_owned();
+        }
+        let outputs: BTreeMap<String, String> = self
+            .current
+            .node_outputs
+            .iter()
+            .filter_map(|(id, output)| Some((id.clone(), output.as_str()?.to_owned())))
+            .collect();
+        let prev = self
+            .current
+            .executed_nodes
+            .last()
+            .and_then(|id| outputs.get(id))
+            .map(String::as_str);
+        resolve_step_prompt(template, prev, &outputs, project_name)
+    }
+
+    fn history_entry(&self, wall: Duration) -> Value {
+        let steps: Vec<_> = self
+            .order()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|index| &self.nodes[index])
+            .filter_map(|node| {
+                let meta = self.current.node_meta.get(&node.id)?;
+                let error = meta["error"].as_str();
+                Some(json!({
+                    "id": node.id, "label": node.label,
+                    "status": if error.is_some() { "failed" } else { "completed" },
+                    "agent": meta["agent"].as_str().unwrap_or_default(),
+                    "model": meta["model"].as_str().unwrap_or_default(),
+                    "tokens": meta["tokens"].as_u64().unwrap_or_default(),
+                    "duration_ms": meta["duration_ms"].as_u64().unwrap_or_default(),
+                    "error": error,
+                }))
+            })
+            .collect();
+        json!({
+            "id": id(), "workflow_id": self.id, "name": self.name,
+            "status": self.current.status, "total_tokens": self.current.total_tokens,
+            "wall_ms": wall.as_millis() as u64, "finished_at_ms": crate::assistant::timestamp(),
+            "steps_count": steps.len(), "steps": steps,
+        })
+    }
+
     fn record(&mut self, step: Step, result: AgentTurnResult, duration_ms: u64) {
         self.current.total_tokens = self.current.total_tokens.saturating_add(result.tokens);
         self.current.node_meta.insert(
@@ -2366,5 +2458,519 @@ impl Workflow {
             .take()
             .ok_or("No workflow run is available to roll back")?;
         Ok(())
+    }
+}
+
+/// Replaces `{{prev}}`, `{{step:<id>}}`, `{{project}}`, and `{{os}}` in a workflow step prompt.
+/// Unknown placeholders are kept verbatim, and substituted values are never re-scanned.
+pub fn resolve_step_prompt(
+    template: &str,
+    prev_output: Option<&str>,
+    step_outputs: &BTreeMap<String, String>,
+    project_name: &str,
+) -> String {
+    if !template.contains("{{") {
+        return template.to_owned();
+    }
+    let mut resolved = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        resolved.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            resolved.push_str(&rest[start..]);
+            return resolved;
+        };
+        let key = after[..end].trim();
+        let value = match key {
+            "prev" => Some(prev_output.unwrap_or_default()),
+            "project" => Some(project_name),
+            "os" => Some(std::env::consts::OS),
+            _ => key
+                .strip_prefix("step:")
+                .map(|id| step_outputs.get(id.trim()).map_or("", String::as_str)),
+        };
+        resolved.push_str(value.unwrap_or(&rest[start..start + end + 4]));
+        rest = &after[end + 2..];
+    }
+    resolved.push_str(rest);
+    resolved
+}
+
+const HISTORY_FILE: &str = "workflow_history.json";
+const HISTORY_LIMIT: usize = 20;
+
+fn history_dir(ctx: &AgentContext<'_>) -> Option<PathBuf> {
+    if ctx.headless {
+        // Headless sessions keep IDE fixtures in `<data_dir>/ide-config`.
+        return (ctx.home_root.file_name()? == "ide-config")
+            .then(|| ctx.home_root.parent().map(Path::to_owned))
+            .flatten();
+    }
+    crate::assistant::data_root().ok()
+}
+
+fn record_workflow_history(data_dir: &Path, entry: Value) -> AppResult<()> {
+    let mut runs = vec![entry];
+    if let Value::Array(existing) = workflow_history(data_dir, HISTORY_LIMIT)["runs"].take() {
+        runs.extend(existing);
+    }
+    runs.truncate(HISTORY_LIMIT);
+    fs::create_dir_all(data_dir)?;
+    atomic_write(
+        &data_dir.join(HISTORY_FILE),
+        &serde_json::to_vec_pretty(&json!({ "runs": runs }))?,
+    )
+}
+
+/// Returns up to `limit` of the most recent workflow runs, newest first.
+pub fn workflow_history(data_dir: &Path, limit: usize) -> Value {
+    let mut history = read_json(data_dir.join(HISTORY_FILE));
+    let mut runs = match history["runs"].take() {
+        Value::Array(runs) => runs,
+        _ => Vec::new(),
+    };
+    runs.retain(Value::is_object);
+    runs.truncate(limit.min(HISTORY_LIMIT));
+    json!({ "runs": runs })
+}
+
+const TEMPLATE_AGENTS: [&str; 3] = ["claude_code", "codex", "agy_cli"];
+
+/// Builds workflow blueprints bound to an AI CLI and model discovered on this PC.
+#[cfg_attr(not(test), allow(dead_code))] // IPC wiring lives outside this module.
+pub fn workflow_templates(root: &Path) -> Value {
+    let cache_root = crate::assistant::data_root().unwrap_or_else(|_| root.to_owned());
+    let catalog = discover_model_catalog(
+        root,
+        false,
+        &[],
+        &BrainConfig::default(),
+        &cache_root,
+        false,
+    );
+    templates_from_catalog(&catalog)
+}
+
+/// Picks the first preferred CLI with a discovered model; prefers its default, reachable model.
+fn template_binding(catalog: &Value) -> (String, String, String) {
+    for agent in TEMPLATE_AGENTS {
+        let models = catalog["groups"][agent].as_array();
+        let models = models.map(Vec::as_slice).unwrap_or_default();
+        let usable = |model: &&Value| model["id"].as_str().is_some_and(|id| !id.trim().is_empty());
+        let reachable = |model: &&Value| model["reachable"] != false;
+        let chosen = models
+            .iter()
+            .filter(usable)
+            .find(|model| model["is_default"] == true && reachable(model))
+            .or_else(|| models.iter().filter(usable).find(reachable))
+            .or_else(|| models.iter().find(usable));
+        if let Some(model) = chosen {
+            return (
+                agent.to_owned(),
+                model["id"].as_str().unwrap_or_default().to_owned(),
+                model["provider"].as_str().unwrap_or_default().to_owned(),
+            );
+        }
+    }
+    Default::default()
+}
+
+fn templates_from_catalog(catalog: &Value) -> Value {
+    let (agent, model, provider) = template_binding(catalog);
+    let blueprints: [(&str, &str, &str, &str, [(&str, &str); 3]); 4] = [
+        (
+            "deep-code-review",
+            "Deep Code Review",
+            "review",
+            "Multi-step architecture and security review that ends in an actionable patch plan.",
+            [
+                ("Architecture & Security Scan", "Scan the {{project}} codebase (running on {{os}}). Map its architecture, entry points, and trust boundaries, then list every security-relevant finding with file paths and line references."),
+                ("Risk Critique", "Critique the scan below. Rank each risk by severity and exploitability, drop false positives, and name any area the scan did not cover.\n\nScan:\n{{prev}}"),
+                ("Actionable Patch Plan", "Turn the ranked risks below into an ordered patch plan. For each fix give the files to change, the smallest safe change, and the test that proves it.\n\nRanked risks:\n{{prev}}"),
+            ],
+        ),
+        (
+            "parallel-arena-spec",
+            "Spec, Edge Cases & Test Matrix",
+            "planning",
+            "Drafts a feature spec, audits it for edge cases, and derives a test matrix.",
+            [
+                ("Spec Draft", "Write a concise technical spec for the requested change in {{project}}: goals, non-goals, interfaces, data flow, and acceptance criteria."),
+                ("Edge-Case Audit", "Audit the spec below for edge cases, failure modes, concurrency hazards, and unclear requirements. Propose a concrete resolution for each.\n\nSpec:\n{{prev}}"),
+                ("Test Matrix", "Build a test matrix from the audited spec below as a Markdown table: scenario, input, expected result, test level (unit, integration, end-to-end).\n\nAudit:\n{{prev}}"),
+            ],
+        ),
+        (
+            "git-diff-qa",
+            "Git Diff QA",
+            "quality",
+            "Reviews the workspace diff, plans regression tests, and checks release readiness.",
+            [
+                ("Review Workspace Diff", "Inspect the uncommitted changes in {{project}} (git status and git diff). Summarize each change and flag bugs, risky edits, and missing tests."),
+                ("Regression Test Plan", "From the diff review below, write a regression test plan that covers every changed behavior and the most likely breakages.\n\nDiff review:\n{{prev}}"),
+                ("Release Readiness Check", "Decide whether these changes are ready to ship. Answer READY or NOT READY, then list blocking issues and remaining risks.\n\nDiff review:\n{{step:step_1}}\n\nTest plan:\n{{prev}}"),
+            ],
+        ),
+        (
+            "rapid-fix-verify",
+            "Rapid Fix & Verify",
+            "debugging",
+            "Finds the root cause of a bug, applies a minimal fix, and verifies it against regressions.",
+            [
+                ("Root Cause", "Find the root cause of the reported problem in {{project}}. Reproduce it, trace it to the exact code path, and explain why it fails."),
+                ("Minimal Fix", "Implement the smallest change that fixes the root cause below without unrelated edits. Show the diff.\n\nRoot cause:\n{{prev}}"),
+                ("Regression Verification", "Verify the fix below: run or describe the tests that prove the bug is gone and that nearby behavior still works. Report anything still failing.\n\nRoot cause:\n{{step:step_1}}\n\nFix:\n{{prev}}"),
+            ],
+        ),
+    ];
+    let templates: Vec<_> = blueprints
+        .into_iter()
+        .map(|(id, title, category, description, steps)| {
+            let nodes: Vec<_> = steps
+                .iter()
+                .enumerate()
+                .map(|(index, (label, prompt))| {
+                    let mut config = json!({
+                        "agent": agent, "model": model, "prompt": prompt,
+                        "x": 80 + index * 280, "y": 160,
+                    });
+                    if !provider.is_empty() {
+                        config["provider"] = json!(provider);
+                    }
+                    json!({"id": format!("step_{}", index + 1), "kind": "agent",
+                        "label": label, "config": config})
+                })
+                .collect();
+            let edges: Vec<_> = (1..steps.len())
+                .map(|index| json!({"source": format!("step_{index}"), "target": format!("step_{}", index + 1)}))
+                .collect();
+            json!({
+                "id": id, "title": title, "category": category, "description": description,
+                "estimated_steps": steps.len(),
+                "graph": {"name": title, "project": "", "auto_approve": true,
+                    "nodes": nodes, "edges": edges},
+            })
+        })
+        .collect();
+    json!({ "templates": templates })
+}
+
+fn markdown_cell(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        "—".to_owned()
+    } else {
+        value.replace('|', "\\|").replace(['\r', '\n'], " ")
+    }
+}
+
+fn markdown_block(body: &str) -> String {
+    let longest = body
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}text\n{}\n{fence}\n", body.trim_end())
+}
+
+fn format_duration(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.1} s", ms as f64 / 1_000.0)
+    }
+}
+
+/// Formats a workflow graph and its latest run results as Markdown.
+#[cfg_attr(not(test), allow(dead_code))] // IPC wiring lives outside this module.
+pub fn export_workflow_markdown(graph: &Value) -> String {
+    let name = graph["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let mut out = format!("# {}\n\n", name.unwrap_or("Untitled workflow"));
+    let status = graph["status"].as_str().filter(|status| !status.is_empty());
+    out += &format!("- **Status:** {}\n", status.unwrap_or("idle"));
+    out += &format!(
+        "- **Total tokens:** {}\n",
+        graph["total_tokens"].as_u64().unwrap_or_default()
+    );
+    let nodes = graph["nodes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    out += &format!("- **Steps:** {}\n", nodes.len());
+    for (index, node) in nodes.iter().enumerate() {
+        let id = node["id"].as_str().unwrap_or_default();
+        let label = node["label"]
+            .as_str()
+            .map(str::trim)
+            .filter(|label| !label.is_empty());
+        let meta = &graph["node_meta"][id];
+        let config = &node["config"];
+        let field = |key: &str| {
+            meta[key]
+                .as_str()
+                .or_else(|| config[key].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        out += &format!("\n## {}. {}", index + 1, markdown_cell(label.unwrap_or(id)));
+        if label.is_some() {
+            out += &format!(" (`{}`)", id.replace('`', "'"));
+        }
+        out += "\n\n| Agent | Model | Duration | Tokens |\n| --- | --- | --- | --- |\n";
+        let duration = meta["duration_ms"].as_u64().map(format_duration);
+        let tokens = meta["tokens"].as_u64().map(|tokens| tokens.to_string());
+        out += &format!(
+            "| {} | {} | {} | {} |\n\n",
+            markdown_cell(&field("agent")),
+            markdown_cell(&field("model")),
+            duration.as_deref().unwrap_or("—"),
+            tokens.as_deref().unwrap_or("—"),
+        );
+        if let Some(error) = meta["error"].as_str() {
+            out += &format!("**Error:**\n\n{}", markdown_block(error));
+        } else if let Some(output) = graph["node_outputs"][id].as_str() {
+            out += &format!("**Output:**\n\n{}", markdown_block(output));
+        } else {
+            out += "_Not run._\n";
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAKE_MODELS: [&str; 4] = ["qwen3-vl-2b", "gui-owl-4b", "gpt-5.4", "claude-opus-4-6"];
+
+    #[test]
+    fn resolve_step_prompt_substitutes_placeholders() {
+        let outputs = BTreeMap::from([("step_1".to_owned(), "scan result".to_owned())]);
+        let resolved = resolve_step_prompt(
+            "A {{prev}} B {{step:step_1}} C {{project}} D {{os}} E {{step:missing}} F {{ unknown }}",
+            Some("previous"),
+            &outputs,
+            "demo",
+        );
+        assert_eq!(
+            resolved,
+            format!(
+                "A previous B scan result C demo D {} E  F {{{{ unknown }}}}",
+                std::env::consts::OS
+            )
+        );
+        assert_eq!(
+            resolve_step_prompt("{{prev}}|", None, &outputs, "demo"),
+            "|"
+        );
+        let literal = "Plain prompt with { braces } and an open {{ tag";
+        assert_eq!(
+            resolve_step_prompt(literal, Some("x"), &outputs, "demo"),
+            literal
+        );
+        // Substituted text is not expanded again.
+        assert_eq!(
+            resolve_step_prompt("{{prev}}", Some("{{project}}"), &outputs, "demo"),
+            "{{project}}"
+        );
+    }
+
+    #[test]
+    fn workflow_steps_resolve_prior_outputs() {
+        let mut graph = Workflow::create(&json!({
+            "name": "chain", "project": "C:/work/demo-app",
+            "nodes": [
+                {"id": "step_1", "kind": "agent", "config": {"prompt": "literal first"}},
+                {"id": "step_2", "kind": "agent", "config": {"prompt": "after {{prev}} in {{project}} / {{step:step_1}}"}},
+            ],
+            "edges": [{"source": "step_1", "target": "step_2"}],
+        }))
+        .unwrap();
+        let mut order = graph.begin(None, None, None).unwrap().into_iter();
+        let first = graph.next_step(&mut order, None).unwrap();
+        assert!(first
+            .prompt
+            .starts_with("Step instruction:\nliteral first\n"));
+        graph
+            .current
+            .node_outputs
+            .insert("step_1".into(), json!("one"));
+        graph.current.executed_nodes.push("step_1".into());
+        let second = graph.next_step(&mut order, None).unwrap();
+        assert!(second
+            .prompt
+            .starts_with("Step instruction:\nafter one in demo-app / one\n"));
+        assert_eq!(second.fixture_output, "after one in demo-app / one\none");
+    }
+
+    #[test]
+    fn workflow_templates_bind_only_discovered_models() {
+        let home = tempfile::tempdir().unwrap();
+        let catalogs = [
+            (workflow_templates(home.path()), None),
+            (
+                templates_from_catalog(&json!({"groups": {}})),
+                Some(("", "")),
+            ),
+            (
+                templates_from_catalog(&json!({"groups": {
+                    "ollama": [{"id": "local-model", "agent": ""}],
+                    "codex": [
+                        {"id": "codex-unreachable", "provider": "codex", "is_default": true, "reachable": false},
+                        {"id": "codex-live", "provider": "codex", "is_default": false, "reachable": true},
+                    ],
+                }})),
+                Some(("codex", "codex-live")),
+            ),
+        ];
+        for (templates, expected) in catalogs {
+            let templates = templates["templates"].as_array().unwrap().clone();
+            let ids: Vec<_> = templates
+                .iter()
+                .map(|t| t["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                ids,
+                [
+                    "deep-code-review",
+                    "parallel-arena-spec",
+                    "git-diff-qa",
+                    "rapid-fix-verify"
+                ]
+            );
+            let text = serde_json::to_string(&templates).unwrap();
+            for fake in FAKE_MODELS {
+                assert!(!text.contains(fake), "template used fake model {fake}");
+            }
+            for template in &templates {
+                assert_eq!(template["estimated_steps"], 3);
+                assert_eq!(template["graph"]["auto_approve"], true);
+                assert!(text.contains("{{prev}}"));
+                Workflow::create(&template["graph"]).unwrap();
+                for node in template["graph"]["nodes"].as_array().unwrap() {
+                    let (agent, model) = (&node["config"]["agent"], &node["config"]["model"]);
+                    match expected {
+                        Some((want_agent, want_model)) => {
+                            assert_eq!(agent, want_agent);
+                            assert_eq!(model, want_model);
+                        }
+                        None => assert_eq!(agent == "", model == ""),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn workflow_history_round_trip_caps_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(workflow_history(dir.path(), 5), json!({"runs": []}));
+        for index in 0..25 {
+            record_workflow_history(
+                dir.path(),
+                json!({"id": format!("run-{index}"), "status": "completed"}),
+            )
+            .unwrap();
+        }
+        let all = workflow_history(dir.path(), 100);
+        let runs = all["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 20);
+        assert_eq!(runs[0]["id"], "run-24");
+        assert_eq!(runs[19]["id"], "run-5");
+        assert_eq!(
+            workflow_history(dir.path(), 3)["runs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        fs::write(dir.path().join(HISTORY_FILE), "not json").unwrap();
+        assert_eq!(workflow_history(dir.path(), 5), json!({"runs": []}));
+    }
+
+    #[test]
+    fn workflow_run_summary_and_markdown_export() {
+        let mut graph = Workflow::create(&json!({
+            "name": "Review | QA",
+            "nodes": [
+                {"id": "step_1", "kind": "agent", "label": "Scan", "config": {"agent": "codex", "model": "m1"}},
+                {"id": "step_2", "kind": "agent", "label": "Critique", "config": {"agent": "codex", "model": "m1"}},
+                {"id": "step_3", "kind": "agent", "label": "Plan"},
+            ],
+            "edges": [{"source": "step_1", "target": "step_2"}, {"source": "step_2", "target": "step_3"}],
+        }))
+        .unwrap();
+        graph.current.status = "failed".into();
+        graph.current.total_tokens = 42;
+        graph.current.executed_nodes.push("step_1".into());
+        graph
+            .current
+            .node_outputs
+            .insert("step_1".into(), json!("found ```code``` issue"));
+        graph.current.node_meta.insert(
+            "step_1".into(),
+            json!({"agent": "codex", "model": "m1", "tokens": 42, "duration_ms": 1500}),
+        );
+        graph
+            .current
+            .node_meta
+            .insert("step_2".into(), json!({"duration_ms": 20, "error": "boom"}));
+
+        let entry = graph.history_entry(Duration::from_millis(1600));
+        assert_eq!(entry["workflow_id"], json!(graph.id));
+        assert_eq!(entry["name"], "Review | QA");
+        assert_eq!(entry["status"], "failed");
+        assert_eq!(entry["total_tokens"], 42);
+        assert_eq!(entry["wall_ms"], 1600);
+        assert!(entry["finished_at_ms"].as_u64().unwrap() > 0);
+        assert_eq!(entry["steps_count"], 2);
+        assert_eq!(entry["steps"][0]["status"], "completed");
+        assert_eq!(entry["steps"][1]["error"], "boom");
+
+        let dir = tempfile::tempdir().unwrap();
+        record_workflow_history(dir.path(), entry.clone()).unwrap();
+        assert_eq!(workflow_history(dir.path(), 20)["runs"][0], entry);
+
+        let markdown = export_workflow_markdown(&serde_json::to_value(&graph).unwrap());
+        assert!(
+            markdown.starts_with("# Review | QA\n\n- **Status:** failed\n- **Total tokens:** 42\n")
+        );
+        assert!(markdown.contains("## 1. Scan (`step_1`)"));
+        assert!(markdown.contains("| codex | m1 | 1.5 s | 42 |"));
+        assert!(markdown.contains("````text\nfound ```code``` issue\n````\n"));
+        assert!(markdown.contains("## 2. Critique (`step_2`)"));
+        assert!(markdown.contains("| codex | m1 | 20 ms | — |"));
+        assert!(markdown.contains("**Error:**\n\n```text\nboom\n```\n"));
+        assert!(markdown.contains("## 3. Plan (`step_3`)"));
+        assert!(markdown.contains("| — | — | — | — |\n\n_Not run._\n"));
+        assert_eq!(
+            export_workflow_markdown(&json!({})),
+            "# Untitled workflow\n\n- **Status:** idle\n- **Total tokens:** 0\n- **Steps:** 0\n"
+        );
+    }
+
+    #[test]
+    fn headless_history_stays_in_data_dir() {
+        fn dir_for(home_root: &Path) -> Option<PathBuf> {
+            let (keys, client, catalog) = (BTreeMap::new(), reqwest::Client::new(), json!({}));
+            history_dir(&AgentContext {
+                home_root,
+                headless: true,
+                catalog: &catalog,
+                client: &client,
+                keys: &keys,
+            })
+        }
+        let data = tempfile::tempdir().unwrap();
+        assert_eq!(
+            dir_for(&data.path().join("ide-config")),
+            Some(data.path().to_owned())
+        );
+        assert_eq!(dir_for(data.path()), None);
     }
 }
