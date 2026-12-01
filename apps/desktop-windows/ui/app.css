@@ -84,8 +84,7 @@ summary {cursor:pointer;color:var(--muted)}
 .rail footer {margin-top:auto;display:grid;gap:10px}
 .rail footer small {padding-left:.45rem}
 main {position:absolute;inset:var(--bar-height) 0 0 var(--rail);overflow:auto;scrollbar-color:var(--line) transparent}
-body[data-page=acp] main {left:0;overflow:hidden}
-body[data-page=acp] .rail {display:none}
+body[data-page=acp] main {overflow:hidden}
 .stack {display:grid;gap:15px;width:min(100%,852px);margin:auto;padding:26px 28px 34px}
 .page-title p {margin-top:2px}
 .card,.panel {min-width:0;border:1px solid var(--line);background:var(--card);border-radius:17px;padding:19px 21px}
@@ -155,9 +154,8 @@ dialog header {margin-bottom:.65rem}
 #prompt-value {width:100%;margin:.65rem 0 .9rem}
 #confirm-message {margin:.6rem 0 .9rem}
 .acp-page,#graph {height:100%;position:relative;overflow:hidden}
-.acp-page {--toolbar-bottom:114px;--inspector-width:clamp(310px, 29%, 365px)}
+.acp-page {--toolbar-bottom:72px}
 #graph {background:radial-gradient(var(--dot) .9px,transparent 1px) 0 0 / 17px 17px;touch-action:none;cursor:grab}
-.inspecting #graph {width:calc(100% - var(--inspector-width) - 24px)}
 #graph:active {cursor:grabbing}
 #world {position:absolute;transform-origin:0 0}
 #edges {position:absolute;overflow:visible;pointer-events:none}
@@ -165,24 +163,46 @@ dialog header {margin-bottom:.65rem}
 #edges .approved {stroke:#52c89b}
 #edges .loop {stroke:#e8a951;stroke-dasharray:7 5}
 .graph-toolbar,.graph-dock,.zoom,.graph-log {position:absolute;background:var(--bar);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:13px}
-.graph-toolbar {inset:12px 12px auto;z-index:2;padding:7px 8px;display:grid;gap:4px}
-.graph-toolbar h1 {font-size:1rem;margin:0 .45rem}
+.graph-toolbar {inset:12px 12px auto;z-index:4;padding:7px 9px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap}
+.graph-toolbar .toolbar-left,.graph-toolbar .toolbar-right {display:flex;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0}
+.graph-toolbar .toolbar-left {flex:0 1 auto}
+.graph-toolbar .toolbar-right {flex:0 1 auto;justify-content:flex-end}
 .graph-toolbar button,.graph-toolbar select,.graph-toolbar label {font-size:.82rem}
-.graph-toolbar #workflows {max-width:min(240px,100%)}
+.graph-toolbar .toolbar-left>button,.graph-toolbar .toolbar-right>button,.graph-toolbar .relative>button {white-space:nowrap;padding:.4rem .64rem}
+.graph-toolbar #workflows {max-width:min(210px,28vw);min-width:90px;padding:.4rem .58rem;text-overflow:ellipsis}
+.graph-toolbar #project {max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.graph-toolbar #token-count {white-space:nowrap;flex:none}
 .graph-toolbar #node-picker {right:auto;left:0;width:245px;max-height:45vh;overflow:auto}
-.graph-dock {display:flex;padding:.45rem;gap:.45rem;left:50%;bottom:14px;transform:translateX(-50%);width:min(500px,calc(100% - 26px))}
-.graph-dock input {flex:1}
-.inspecting .graph-dock {left:max(142px,calc((100% - var(--inspector-width) - 24px) / 2 - 250px));transform:none;width:min(500px,calc(100% - var(--inspector-width) - 178px))}
-.zoom {left:12px;bottom:14px;padding:4px;font-size:.82rem}
-.graph-log {right:13px;top:var(--toolbar-bottom);max-width:min(330px,88vw);max-height:50vh;overflow:auto;z-index:1}
-.inspecting .graph-log {right:calc(var(--inspector-width) + 24px)}
-.graph-inspector {position:absolute;inset:var(--toolbar-bottom) 12px 14px auto;width:var(--inspector-width);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;box-shadow:var(--shadow);z-index:1}
-.graph-inspector header {flex-wrap:nowrap}
-.graph-inspector h2 {overflow-wrap:anywhere}
-#inspector-close {flex:none;padding:.12rem .55rem;font-size:1.15rem}
-#inspector-fields {border:0;margin:0;padding:0;min-width:0}
-#inspector-fields select {min-width:0}
-.inspector-key {margin:.55rem 0;font-size:.85rem}
+.acp-menu {right:0;left:auto;min-width:215px;max-height:min(70vh,calc(100vh - 132px));overflow:auto}
+.acp-menu button {width:100%;padding:.42rem .6rem;white-space:nowrap}
+.acp-menu button:hover:not(:disabled) {background:var(--panel);border-color:var(--line)}
+.acp-menu .menu-sep {border:0;border-top:1px solid var(--line);margin:4px 0}
+.acp-menu label.check {margin:0;padding:.32rem .55rem;font-size:.82rem;white-space:nowrap}
+.node-popover {top:0;left:0;right:auto;z-index:8;width:min(300px,calc(100% - 24px));max-width:none;min-width:0;max-height:calc(100% - 24px);overflow:auto;overscroll-behavior:contain;padding:10px 11px;gap:6px}
+.node-popover .popover-head {flex-wrap:nowrap;gap:8px}
+.node-popover #popover-title {font-size:.9rem;overflow-wrap:anywhere}
+.node-popover #popover-close {flex:none;background:transparent;border-color:transparent;padding:.1rem .48rem;font-size:1.1rem;line-height:1;text-align:center}
+.node-popover #popover-close:hover {border-color:var(--line)}
+#popover-fields {border:0;margin:0;padding:0;min-width:0;display:grid;gap:6px}
+#popover-fields label {margin:0;gap:.2rem;font-size:.8rem;color:var(--muted)}
+#popover-fields :is(input:not([type=checkbox]),select,textarea) {padding:.34rem .54rem;font-size:.83rem;color:var(--text)}
+#popover-fields .check {color:var(--text);font-size:.8rem}
+.node-popover #popover-fields button {background:var(--panel);border-color:var(--line);text-align:center;padding:.38rem .6rem;font-size:.82rem}
+.node-popover #popover-fields button:hover:not(:disabled) {border-color:var(--quiet)}
+.node-popover #popover-fields button.primary {background:var(--accent);color:var(--ink);border-color:transparent}
+.node-popover #popover-fields button.primary:hover:not(:disabled) {background:var(--accent-hover)}
+#inspector-apply-all {width:100%}
+.inspector-key {margin:0;font-size:.78rem;justify-content:space-between;flex-wrap:nowrap;gap:6px}
+.node-popover #popover-fields #inspector-key-btn {flex:none;padding:.24rem .5rem;font-size:.76rem;white-space:nowrap}
+#node-more-options {border-top:1px solid var(--line);padding-top:6px;display:grid;gap:7px}
+#node-more-options summary {font-size:.8rem;font-weight:600;user-select:none}
+#node-more-options[open] summary {margin-bottom:2px}
+.graph-dock {display:flex;align-items:center;padding:.45rem;gap:.45rem;left:50%;bottom:14px;transform:translateX(-50%);width:min(620px,calc(100% - 26px));z-index:3}
+.graph-dock input {flex:1 1 auto;min-width:96px}
+#dock-model {flex:0 1 175px;max-width:190px;min-width:96px;font-size:.84rem;text-overflow:ellipsis}
+.graph-dock button {flex:none;white-space:nowrap}
+.zoom {left:12px;bottom:14px;padding:4px;font-size:.82rem;z-index:2}
+.graph-log {right:13px;top:var(--toolbar-bottom);max-width:min(330px,88vw);max-height:50vh;overflow:auto;z-index:2}
 .graph-node {position:absolute;width:222px;min-height:160px;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--node-color,var(--accent));border-radius:12px;padding:10px;box-shadow:var(--shadow);cursor:pointer}
 .graph-node.selected {border-color:var(--node-color);box-shadow:0 0 0 2px var(--node-color),var(--shadow);z-index:1}
 .graph-node header {cursor:grab;flex-wrap:nowrap;margin-bottom:7px}
@@ -194,24 +214,25 @@ dialog header {margin-bottom:.65rem}
 .port.approved {color:var(--mint)}
 .port.loop {color:var(--accent)}
 .sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:1140px) {.zoom{bottom:76px}}
 @media(max-width:1030px) {.top-center [data-go=acp] .nav-title{display:none}}
-@media(max-width:925px) {.zoom{bottom:76px}.remote-layout{grid-template-columns:1fr}:root{--rail:201px}.stack{padding-inline:15px}}
 @media(max-width:925px) {
-  .acp-page {--inspector-height:clamp(150px, 39%, 320px)}
-  .graph-toolbar button,.graph-toolbar select,.graph-toolbar input[type=number] {padding:.26rem .49rem}
-  .graph-toolbar label {margin:.22rem 0}
-  .inspecting #graph {width:100%;height:calc(100% - var(--inspector-height) - 74px)}
-  .graph-inspector {inset:auto 12px 66px;width:auto;height:var(--inspector-height);max-height:calc(100% - var(--toolbar-bottom) - 66px);padding:10px 13px}
-  .inspecting .graph-dock {left:auto;right:12px;transform:none;width:min(500px,calc(100% - 154px))}
-  .inspecting .zoom {bottom:14px}
-  .inspecting .graph-log {right:13px;max-height:calc(100% - var(--toolbar-bottom) - var(--inspector-height) - 78px)}
-  #inspector-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 .8rem}
-  #inspector-fields label {margin:.28rem 0}
-  #inspector-fields :is(input:not([type=checkbox]),select,textarea) {padding:.36rem .55rem}
-  #inspector-apply-all {justify-self:start;align-self:start;margin:.35rem 0}
-  #inspector-fields > .check,#inspector-fields > label:has(textarea),#inspector-fields > .row:last-child {grid-column:1 / -1}
+  .remote-layout{grid-template-columns:1fr}:root{--rail:201px}.stack{padding-inline:15px}
+  .graph-toolbar {padding:6px 7px;gap:5px}
+  .graph-toolbar .toolbar-left,.graph-toolbar .toolbar-right {gap:4px}
+  .graph-toolbar .toolbar-left>button,.graph-toolbar .toolbar-right>button,.graph-toolbar .relative>button,.graph-toolbar #workflows {padding:.32rem .5rem;font-size:.79rem}
+  .graph-toolbar #workflows {max-width:148px}
+  .graph-toolbar #project {max-width:128px}
+  .graph-toolbar #token-count {font-size:.73rem;padding:.14rem .46rem}
 }
-@media(max-width:690px) {:root{--rail:55px}.rail{padding:9px 4px}.rail button{padding:9px;justify-content:center}.rail nav button span,.rail footer{display:none}.topbar{padding-inline:8px;gap:4px}.card{padding:13px}.hardware{grid-template-columns:1fr 1fr}.chat-page{padding:5px}}
+@media(max-width:690px) {
+  :root{--rail:55px}.rail{padding:9px 4px}.rail button{padding:9px;justify-content:center}.rail nav button span,.rail footer{display:none}.topbar{padding-inline:8px;gap:4px}.card{padding:13px}.hardware{grid-template-columns:1fr 1fr}.chat-page{padding:5px}
+  .graph-toolbar #workflows {max-width:124px;min-width:74px}
+  .graph-toolbar #project {max-width:106px}
+  .graph-dock {padding:.38rem;gap:.35rem}
+  .graph-dock input,.graph-dock button,#dock-model {padding:.42rem .52rem;font-size:.8rem}
+  #dock-model {max-width:136px;min-width:84px}
+}
 @media(max-width:650px) {.top-left,.top-actions{gap:3px}.top-center{padding:2px;gap:1px}.top-center button{padding:.26rem .34rem}.top-center .nav-title{display:none}.nav-glyph{display:inline}.drawer-toggle,#theme-toggle{width:28px;height:28px}#language-menu{padding:.28rem .38rem}.brand{font-size:1rem}#pc-indicator{max-width:102px;white-space:normal;justify-content:center;text-align:center}#pc-indicator::before{flex:none}}
 @media(prefers-reduced-motion:reduce) {.orb{animation:none}}
 
