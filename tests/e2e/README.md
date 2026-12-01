@@ -57,6 +57,6 @@ node tests/e2e/capture_v2_showcase.js --exe target\debug\TetherPane.exe --out-di
 | `v2_showcase_light_quartz_vi.png` | Connect in Quartz Daylight with the installed IDEs and the HUD pill |
 | `v2_showcase_mobile_390x844_vi.png` | Arena on a 390x844 touch viewport in Obsidian Aurora with the HUD pill and zero horizontal overflow |
 
-Live CLI execution is the default and can be selected explicitly with `--live-cli`. It needs two reachable CLI models. Both contestants must reply with exactly `42` and report positive duration, token count, and speed. The script saves the screenshot and reports a `warning` when the judge omits a winner or the grid omits the winner badge.
+Live CLI execution is the default and can be selected explicitly with `--live-cli`. It needs two reachable CLI models. Both contestants must reply with exactly `42` and report positive duration, token count, and speed. The script checks the winning card and its Vietnamese badge before capture. It reports a warning if the judge omits a winner and the backend selects the fastest successful contestant.
 
 Pass `--quick` or `--skip-live-cli` to capture the idle Arena as `v2_showcase_arena_smoke_vi.png` along with the other five screenshots.

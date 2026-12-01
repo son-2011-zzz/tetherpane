@@ -105,11 +105,16 @@ async function captureArena(page, outDir, liveCli) {
   for (const output of await page.locator('#tp-arena-grid article.tp-lab-racer pre.tp-lab-out').allTextContents()) {
     assert.equal(output.trim(), '42', 'Arena cards must render the live reply');
   }
-  const winnerBadgeVisible = await page.locator('#tp-arena-grid .tp-lab-badge.win').isVisible();
+  const winningCard = page.locator('#tp-arena-grid article.is-winner');
+  const badge = winningCard.locator('.tp-lab-badge.win');
+  assert.equal(await winningCard.count(), 1, 'Exactly one contestant must win the run');
+  assert((await winningCard.locator('strong').innerText()).includes(result.winner_model), 'Winner must match the backend');
+  assert((await badge.innerText()).includes('Chiến thắng'), 'Winner badge must be localized');
+  const winnerBadgeVisible = await badge.isVisible();
+  assert(winnerBadgeVisible, 'Winner badge must be visible');
   let warning;
   if (!result.judge?.winner_model) warning = 'The judge did not pick a winner';
-  else if (!winnerBadgeVisible) warning = 'The Arena grid did not render the judge’s winner badge';
-  await page.locator('#tp-arena-grid').scrollIntoViewIfNeeded();
+  await badge.scrollIntoViewIfNeeded();
   return shoot(page, outDir, SHOTS.arena, {
     contestants: result.results.map(item => `${item.agent}/${item.model}`),
     winner: result.winner_model ?? null,

@@ -576,7 +576,7 @@ output|Output|Đầu ra|Sortie|Ausgabe|出力|출력|输出
       return {
         id:str(item?.id),agent:str(item?.agent,item?.ide,fallback.agent),provider:str(item?.provider,fallback.provider),
         model:str(item?.model,item?.model_id,fallback.id),output:textOf(item?.output,item?.text,item?.content,item?.response),
-        error,ok:item?.ok !== false && !error,wall,duration,tokens,
+        error,ok:item?.ok !== false && !error,rank:item?.rank,wall,duration,tokens,
         tps:num(item?.tokens_per_sec,item?.tps) ?? (tokens !== null && basis > 0 ? tokens / (basis / 1000) : null)
       };
     });
@@ -589,7 +589,13 @@ output|Output|Đầu ra|Sortie|Ausgabe|出力|출력|输出
       });
     }
     const rawJudge = res?.judge && typeof res.judge === "object" ? res.judge : res?.verdict ? {verdict:res.verdict} : null;
-    const winner = resolveIndex(rawJudge?.winner ?? rawJudge?.winner_index ?? res?.winner ?? res?.winner_index,results);
+    const winnerModel = rawJudge?.winner_model ?? res?.winner_model;
+    const winnerId = res?.verdict?.winner_id ?? rawJudge?.winner_id;
+    let winner = results.findIndex(item => item.ok && (
+      (winnerModel && item.model === winnerModel) || (winnerId && item.id === winnerId)
+    ));
+    if (winner < 0) winner = resolveIndex(rawJudge?.winner ?? rawJudge?.winner_index ?? res?.winner ?? res?.winner_index,results);
+    if (winner < 0) winner = results.findIndex(item => item.ok && item.rank === 1);
     const scores = Array.isArray(rawJudge?.scores) ? rawJudge.scores.map(item => [str(item?.model,item?.name,item?.id),num(item?.score)])
       : Object.entries(rawJudge?.scores && typeof rawJudge.scores === "object" ? rawJudge.scores : {}).map(([name,score]) => [name,num(score)]);
     return {

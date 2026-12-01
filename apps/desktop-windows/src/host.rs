@@ -419,11 +419,7 @@ async fn mobile_acp_run(assistant: &Assistant, p: &Value) -> AppResult<Value> {
 async fn mobile_quick_action(local: &LocalHost, assistant: &Assistant, p: &Value) -> AppResult<Value> {
     let payload = &p["payload"];
     match p["action"].as_str().unwrap_or_default() {
-        "focus_window" => {
-            let mut params = json!({"op": "focus_window"});
-            params["hwnd"] = payload["hwnd"].clone();
-            crate::desktop::action(&params, assistant.headless)
-        }
+        "focus_window" => mobile_focus_window(payload, assistant.headless),
         "stop_speaking" => assistant.dispatch("voice.stop", &json!({})).await,
         "capture_snapshot" => {
             let mut params = json!({"op": "capture_screen"});
@@ -447,6 +443,46 @@ async fn mobile_quick_action(local: &LocalHost, assistant: &Assistant, p: &Value
         }
         other => Err(format!("Unsupported quick action {other}").into()),
     }
+}
+
+fn mobile_focus_window(payload: &Value, headless: bool) -> AppResult<Value> {
+    let mut handle = None;
+    for field in ["hwnd", "window_handle"] {
+        let value = match &payload[field] {
+            Value::Null => continue,
+            Value::String(s) if s.trim().is_empty() => continue,
+            Value::String(s) => s.trim().parse::<u64>()?,
+            v => v.as_u64().ok_or("Expected an unsigned window handle")?,
+        };
+        if value != 0 {
+            handle = Some(value);
+            break;
+        }
+    }
+    if handle.is_none() && !headless {
+        let list = crate::desktop::action(&json!({"op": "list_windows"}), false)?;
+        handle = list["windows"].as_array().and_then(|windows| {
+            windows.iter().find(|w| w["title"] == "TetherPane")
+                .or_else(|| windows.first())
+                .and_then(|w| w["hwnd"].as_u64())
+        });
+    }
+    let Some(hwnd) = handle else {
+        return Ok(json!({"focused": false, "reason": "No visible window"}));
+    };
+    let mut result = crate::desktop::action(&json!({"op": "focus_window", "hwnd": hwnd}), headless)?;
+    result["hwnd"] = json!(hwnd);
+    result["focused"] = result["performed"].clone();
+    Ok(result)
+}
+
+#[test]
+fn mobile_focus_window_with_omitted_handle_is_a_headless_noop() -> AppResult<()> {
+    let request = mobile::validate_quick_action(&json!({"action": "focus_window"}))?;
+    let result = mobile_focus_window(&request["payload"], true)?;
+    assert_eq!(result["focused"], false);
+    assert_eq!(result["reason"], "No visible window");
+    Ok(())
 }
 
 pub async fn attach_configured_relay(local: &LocalHost) {
