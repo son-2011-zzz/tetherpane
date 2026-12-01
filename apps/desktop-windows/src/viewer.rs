@@ -45,6 +45,172 @@ struct Frame {
     seq: u32,
     jpeg: String,
     flags: u8,
+    meta: ViewerFrameMeta,
+}
+
+/// Per-frame metadata surfaced to the viewer UI and mobile clients so they can
+/// show the exact resolution, frame rate, encoder quality, and frame latency.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewerFrameMeta {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub captured_at_ms: u64,
+    pub bytes: usize,
+    pub jpeg_quality: u8,
+}
+
+impl ViewerFrameMeta {
+    /// Builds metadata for an MJPEG payload. Dimensions and quality come from the
+    /// JPEG header when present, otherwise from the negotiated stream size and 0.
+    pub fn from_jpeg(jpeg: &[u8], fallback: (u32, u32), fps: f32, captured_at_ms: u64) -> Self {
+        let header = parse_jpeg_header(jpeg);
+        let (width, height) = header.dimensions.unwrap_or(fallback);
+        Self {
+            width,
+            height,
+            fps: if fps.is_finite() { fps.max(0.0) } else { 0.0 },
+            captured_at_ms,
+            bytes: jpeg.len(),
+            jpeg_quality: header.quality.unwrap_or(0),
+        }
+    }
+
+    /// Milliseconds between capture and `now_ms`; zero when clocks are skewed.
+    pub fn latency_ms(&self, now_ms: u64) -> u64 {
+        now_ms.saturating_sub(self.captured_at_ms)
+    }
+
+    pub fn to_json(&self, now_ms: u64) -> Value {
+        json!({
+            "width": self.width, "height": self.height,
+            "fps": (f64::from(self.fps) * 10.0).round() / 10.0,
+            "captured_at_ms": self.captured_at_ms, "latency_ms": self.latency_ms(now_ms),
+            "bytes": self.bytes, "jpeg_quality": self.jpeg_quality,
+        })
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct JpegHeader {
+    dimensions: Option<(u32, u32)>,
+    quality: Option<u8>,
+}
+
+/// Annex K luminance quantization table (order is irrelevant for the sum below).
+const STD_LUMA_QUANT: [u16; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
+    14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113,
+    92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+];
+
+/// Reads SOF dimensions and estimates the IJG quality factor from the first
+/// luminance quantization table. Stops at start-of-scan and never panics.
+fn parse_jpeg_header(jpeg: &[u8]) -> JpegHeader {
+    let mut header = JpegHeader::default();
+    if jpeg.get(..2) != Some(&[0xFF, 0xD8][..]) {
+        return header;
+    }
+    let mut at = 2;
+    while at + 4 <= jpeg.len() && jpeg[at] == 0xFF {
+        let marker = jpeg[at + 1];
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        let Some(body) = length
+            .checked_sub(2)
+            .and_then(|size| jpeg.get(at + 4..at + 4 + size))
+        else {
+            break;
+        };
+        match marker {
+            0xDB if header.quality.is_none() => header.quality = estimate_quality(body),
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) && body.len() >= 5 => {
+                let height = u32::from(u16::from_be_bytes([body[1], body[2]]));
+                let width = u32::from(u16::from_be_bytes([body[3], body[4]]));
+                if width > 0 && height > 0 {
+                    header.dimensions = Some((width, height));
+                }
+            }
+            0xDA => break,
+            _ => {}
+        }
+        at += 2 + length;
+    }
+    header
+}
+
+/// Estimates quality from the first table of a DQT segment, which IJG-style
+/// encoders (including the host's) always emit as the luminance table 0.
+fn estimate_quality(dqt: &[u8]) -> Option<u8> {
+    let (&info, table) = dqt.split_first()?;
+    if info & 0x0F != 0 {
+        return None;
+    }
+    let sum: u32 = if info >> 4 == 0 {
+        table.get(..64)?.iter().map(|&v| u32::from(v)).sum()
+    } else {
+        table
+            .get(..128)?
+            .chunks_exact(2)
+            .map(|pair| u32::from(u16::from_be_bytes([pair[0], pair[1]])))
+            .sum()
+    };
+    let reference: u32 = STD_LUMA_QUANT.iter().map(|&v| u32::from(v)).sum();
+    let scale = f64::from(sum) * 100.0 / f64::from(reference);
+    let quality = if scale <= 100.0 {
+        (200.0 - scale) / 2.0
+    } else {
+        5000.0 / scale
+    };
+    Some(quality.round().clamp(1.0, 100.0) as u8)
+}
+
+/// Largest wheel delta a single mobile gesture may inject (100 notches).
+pub const MAX_SCROLL_DELTA: i32 = 120 * 100;
+
+/// Maps a normalized touch/trackpad point onto a `width`x`height` surface.
+/// Inputs are clamped to `0.0..=1.0` (NaN maps to 0) and the result always
+/// lies inside `0..width` / `0..height`; empty surfaces map to the origin.
+#[cfg_attr(not(test), allow(dead_code))] // Wired into mobile touch input in Wave 21.
+pub fn map_normalized_point(norm_x: f64, norm_y: f64, width: i32, height: i32) -> (i32, i32) {
+    fn axis(norm: f64, size: i32) -> i32 {
+        if size <= 0 {
+            return 0;
+        }
+        let norm = if norm.is_nan() {
+            0.0
+        } else {
+            norm.clamp(0.0, 1.0)
+        };
+        let last = i64::from(size) - 1;
+        // `last` <= i32::MAX - 1, so the clamped result always fits in i32.
+        ((norm * last as f64).round() as i64).clamp(0, last) as i32
+    }
+    (axis(norm_x, width), axis(norm_y, height))
+}
+
+/// Converts a two-finger pan/pinch delta into wheel deltas. Non-finite deltas
+/// yield 0, negative or non-finite sensitivity is treated as 0, and results
+/// are clamped to `±MAX_SCROLL_DELTA`.
+#[cfg_attr(not(test), allow(dead_code))] // Wired into mobile touch input in Wave 21.
+pub fn map_pinch_scroll(delta_x: f64, delta_y: f64, sensitivity: f64) -> (i32, i32) {
+    let sensitivity = if sensitivity.is_finite() {
+        sensitivity.max(0.0)
+    } else {
+        0.0
+    };
+    let limit = f64::from(MAX_SCROLL_DELTA);
+    let axis = |delta: f64| {
+        if delta.is_finite() {
+            (delta * sensitivity).round().clamp(-limit, limit) as i32
+        } else {
+            0
+        }
+    };
+    (axis(delta_x), axis(delta_y))
 }
 
 pub async fn scan(target: Option<SocketAddr>) -> AppResult<Value> {
@@ -257,6 +423,7 @@ impl Viewer {
             return Err("Unsupported video codec".into());
         }
         let cipher = key.derive_session_cipher(&public_key, session_id.as_bytes())?;
+        let negotiated_size = (negotiated.w, negotiated.h);
         let (requests, mut incoming) = mpsc::channel(128);
         let (frames, screen) = watch::channel(None);
         let mut telemetry = json!({"connected": true, "session_id": session_id, "negotiated": negotiated, "displays": displays,
@@ -270,6 +437,7 @@ impl Viewer {
                 let mut last_measurement = Instant::now();
                 let mut last_packet = Instant::now();
                 let mut pending_ping = None;
+                let mut current_fps = 0f32;
                 loop {
                     tokio::select! {
                         msg = incoming.recv() => {
@@ -288,7 +456,9 @@ impl Viewer {
                             let ts_ms = timestamp();
                             pending_ping = Some((ts_ms, Instant::now()));
                             time::timeout(Duration::from_secs(2), sink.send(Message::Text(ControlMessage::Ping { ts_ms }.to_json()?))).await??;
-                            telemetry["fps"] = json!((f64::from(count) / last_measurement.elapsed().as_secs_f64().max(0.1)).round() as u32);
+                            let measured = f64::from(count) / last_measurement.elapsed().as_secs_f64().max(0.1);
+                            current_fps = measured as f32;
+                            telemetry["fps"] = json!(measured.round() as u32);
                             count = 0;
                             last_measurement = Instant::now();
                             status_tx.send_replace(telemetry.clone());
@@ -303,7 +473,9 @@ impl Viewer {
                                     let inner = cipher.unwrap_frame(&outer)?;
                                     if matches!(inner.frame_type, FrameType::VideoKey | FrameType::VideoDelta) {
                                         count += 1;
-                                        frames.send_replace(Some(Frame { seq: inner.seq, jpeg: STANDARD.encode(inner.payload), flags: inner.flags }));
+                                        let captured_at_ms = if inner.ts_ms == 0 { timestamp() } else { inner.ts_ms };
+                                        let meta = ViewerFrameMeta::from_jpeg(&inner.payload, negotiated_size, current_fps, captured_at_ms);
+                                        frames.send_replace(Some(Frame { seq: inner.seq, jpeg: STANDARD.encode(inner.payload), flags: inner.flags, meta }));
                                     }
                                 }
                                 Message::Text(data) => match ControlMessage::from_json(&data) {
@@ -344,7 +516,8 @@ impl Viewer {
     pub fn poll(&self, previous: Option<u64>) -> Value {
         let screen = self.screen.borrow();
         let frame = screen.as_ref().filter(|f| Some(u64::from(f.seq)) != previous)
-            .map(|f| json!({"seq": f.seq, "jpeg": f.jpeg, "chroma_444": f.flags & tetherpane_protocol::frame_flags::CHROMA_444 != 0}));
+            .map(|f| json!({"seq": f.seq, "jpeg": f.jpeg, "chroma_444": f.flags & tetherpane_protocol::frame_flags::CHROMA_444 != 0,
+                "meta": f.meta.to_json(timestamp())}));
         json!({"status": *self.status.borrow(), "frame": frame})
     }
 
@@ -393,5 +566,91 @@ impl Viewer {
 impl Drop for Viewer {
     fn drop(&mut self) {
         self.worker.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jpeg_with(width: u16, height: u16, quality: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        let rgb = vec![128u8; usize::from(width) * usize::from(height) * 3];
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+            .encode(
+                &rgb,
+                u32::from(width),
+                u32::from(height),
+                image::ExtendedColorType::Rgb8,
+            )
+            .expect("encode test jpeg");
+        out
+    }
+
+    #[test]
+    fn normalized_point_scales_and_clamps() {
+        assert_eq!(map_normalized_point(0.0, 0.0, 1920, 1080), (0, 0));
+        assert_eq!(map_normalized_point(1.0, 1.0, 1920, 1080), (1919, 1079));
+        assert_eq!(map_normalized_point(0.5, 0.5, 1921, 1081), (960, 540));
+        assert_eq!(map_normalized_point(-3.0, 7.5, 800, 600), (0, 599));
+        assert_eq!(
+            map_normalized_point(f64::NAN, f64::INFINITY, 800, 600),
+            (0, 599)
+        );
+        assert_eq!(
+            map_normalized_point(f64::NEG_INFINITY, 0.25, 800, 601),
+            (0, 150)
+        );
+        assert_eq!(map_normalized_point(0.7, 0.7, 0, -5), (0, 0));
+        assert_eq!(map_normalized_point(0.7, 0.3, 1, 1), (0, 0));
+        assert_eq!(
+            map_normalized_point(1.0, 1.0, i32::MAX, i32::MAX),
+            (i32::MAX - 1, i32::MAX - 1)
+        );
+    }
+
+    #[test]
+    fn pinch_scroll_applies_sensitivity_and_bounds() {
+        assert_eq!(map_pinch_scroll(10.0, -20.0, 1.0), (10, -20));
+        assert_eq!(map_pinch_scroll(10.0, -20.0, 2.5), (25, -50));
+        assert_eq!(map_pinch_scroll(0.4, -0.6, 1.0), (0, -1));
+        assert_eq!(
+            map_pinch_scroll(1e12, -1e12, 1.0),
+            (MAX_SCROLL_DELTA, -MAX_SCROLL_DELTA)
+        );
+        assert_eq!(map_pinch_scroll(f64::NAN, f64::INFINITY, 1.0), (0, 0));
+        assert_eq!(map_pinch_scroll(50.0, 50.0, -1.0), (0, 0));
+        assert_eq!(map_pinch_scroll(50.0, 50.0, f64::NAN), (0, 0));
+    }
+
+    #[test]
+    fn frame_meta_reads_jpeg_header_and_reports_latency() {
+        for quality in [35u8, 75, 92] {
+            let jpeg = jpeg_with(64, 48, quality);
+            let meta = ViewerFrameMeta::from_jpeg(&jpeg, (1, 1), 59.94, 1_000);
+            assert_eq!((meta.width, meta.height), (64, 48));
+            assert_eq!(meta.bytes, jpeg.len());
+            assert!(
+                meta.jpeg_quality.abs_diff(quality) <= 2,
+                "estimated {} for {quality}",
+                meta.jpeg_quality
+            );
+            let value = meta.to_json(1_045);
+            assert_eq!(value["latency_ms"], 45);
+            assert_eq!(value["fps"], 59.9);
+            assert_eq!(value["width"], 64);
+            assert_eq!(value["jpeg_quality"], meta.jpeg_quality);
+        }
+        let fallback = ViewerFrameMeta::from_jpeg(b"not a jpeg", (1280, 720), f32::NAN, 500);
+        assert_eq!((fallback.width, fallback.height), (1280, 720));
+        assert_eq!(
+            (fallback.jpeg_quality, fallback.fps, fallback.bytes),
+            (0, 0.0, 10)
+        );
+        assert_eq!(fallback.latency_ms(100), 0);
+        let truncated = jpeg_with(16, 16, 80);
+        for end in 0..truncated.len().min(700) {
+            let _ = parse_jpeg_header(&truncated[..end]);
+        }
     }
 }
