@@ -19,10 +19,6 @@ use crate::{
 
 type Reply = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
-pub fn router(host: Arc<HostState>, assistant: Arc<Assistant>) -> Router {
-    router_with_v2(host, assistant, MobileV2Handlers::default())
-}
-
 /// The legacy `/local/v1/*` routes plus the v2 bridge with the given hooks.
 pub fn router_with_v2(
     host: Arc<HostState>,
@@ -330,7 +326,6 @@ pub type MobileV2Future = Pin<Box<dyn Future<Output = AppResult<Value>> + Send>>
 pub type MobileV2Hook = Arc<dyn Fn(Value) -> MobileV2Future + Send + Sync>;
 
 /// Wraps an async closure as a [`MobileV2Hook`].
-#[cfg_attr(not(test), allow(dead_code))] // Used by the Wave 21 wiring in main.rs/ui_server.rs.
 pub fn mobile_v2_hook<F, Fut>(hook: F) -> MobileV2Hook
 where
     F: Fn(Value) -> Fut + Send + Sync + 'static,
@@ -385,11 +380,10 @@ pub const QUICK_ACTIONS: &[&str] = &[
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 256;
 const MAX_WORKDIR_BYTES: usize = 4096;
-const MAX_ARENA_CONTESTANTS: usize = 8;
 
 type V2Reply = (StatusCode, Json<Value>);
 
-/// Authenticated v2 routes; merged into [`router`].
+/// Authenticated v2 routes merged into [`router_with_v2`].
 pub fn v2_router(host: Arc<HostState>, handlers: MobileV2Handlers) -> Router {
     Router::new()
         .route("/api/mobile/v2/ping", get(v2_ping))
@@ -522,9 +516,10 @@ pub fn validate_arena_run(p: &Value) -> Result<Value, String> {
         .get("contestants")
         .and_then(Value::as_array)
         .ok_or("`contestants` must be an array")?;
-    if contestants.is_empty() || contestants.len() > MAX_ARENA_CONTESTANTS {
+    let max_contestants = crate::arena::MAX_CONTESTANTS;
+    if contestants.is_empty() || contestants.len() > max_contestants {
         return Err(format!(
-            "`contestants` must list 1 to {MAX_ARENA_CONTESTANTS} entries"
+            "`contestants` must list 1 to {max_contestants} entries"
         ));
     }
     let valid = |entry: &Value| match entry {
@@ -920,7 +915,7 @@ mod tests {
             json!({"prompt": "go", "contestants": []}),
             json!({"prompt": "go", "contestants": [""]}),
             json!({"prompt": "go", "contestants": [1]}),
-            json!({"prompt": "go", "contestants": vec!["a"; 9]}),
+            json!({"prompt": "go", "contestants": vec!["a"; crate::arena::MAX_CONTESTANTS + 1]}),
             json!({"prompt": "go", "contestants": ["a"], "judge": 5}),
             json!({"prompt": "go", "contestants": ["a"], "workdir": "x\u{0007}"}),
             json!(["not", "an", "object"]),

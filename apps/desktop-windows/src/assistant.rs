@@ -255,7 +255,7 @@ impl Assistant {
             "media_cap_bytes": s.tier.media_cap(), "conversations_count": s.chats.len(),
             "verified_playbooks_count": s.playbooks.len(), "staged_playbooks_count": s.staged.len(),
             "workflows_count": s.workflows.len(), "brain": s.brain,
-            "mcp_tool_count": crate::mcp::TOOLS.len(),
+            "mcp_tool_count": crate::mcp::tools()["tools"].as_array().map_or(0, Vec::len),
             "model_catalog": catalog, "configured_providers": catalog["configured_providers"]
         })))
     }
@@ -564,6 +564,61 @@ impl Assistant {
                 graph.rollback()?;
                 Ok(json!(graph))
             }),
+            "workflow.templates" => {
+                let catalog = self.model_catalog(false).await?;
+                Ok(automation::templates_from_catalog(&catalog))
+            }
+            "workflow.history" => Ok(automation::workflow_history(&self.root, history_limit(p, 15))),
+            "workflow.export_markdown" => {
+                let graph = match p.get("graph").filter(|graph| graph.is_object()) {
+                    Some(graph) => graph.clone(),
+                    None => self.with_state(false, |s| {
+                        Ok(serde_json::to_value(s.workflows.get(text(p, "id")?).ok_or("Workflow not found")?)?)
+                    })?,
+                };
+                Ok(json!({"markdown": automation::export_workflow_markdown(&graph)}))
+            }
+            "system.telemetry" => tokio::task::spawn_blocking(crate::telemetry::collect_system_telemetry).await?,
+            "git.radar" => {
+                let workdir = p["workdir"].as_str().map(str::trim).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+                let diff_chars = (p["include_diff"] == true)
+                    .then(|| p["max_chars"].as_u64().unwrap_or(24_000).clamp(1_000, 200_000) as usize);
+                tokio::task::spawn_blocking(move || -> AppResult<Value> {
+                    let mut radar = crate::git_radar::scan_git_radar(workdir.as_deref())?;
+                    if let Some(max_chars) = diff_chars {
+                        radar["diff_context"] = crate::git_radar::build_diff_prompt_context(workdir.as_deref(), max_chars)?;
+                    }
+                    Ok(radar)
+                }).await?
+            }
+            "arena.run" => {
+                let mut req = p.clone();
+                let needs_catalog = req["judge"].is_string()
+                    || req["contestants"].as_array().is_some_and(|list| list.iter().any(Value::is_string));
+                if needs_catalog {
+                    let models = catalog_models(&self.model_catalog(false).await?);
+                    resolve_arena_entrants(&mut req, &models)?;
+                }
+                let data = self.root.clone();
+                if self.headless {
+                    return tokio::task::spawn_blocking(move || {
+                        crate::arena::run_arena_with_runner(&data, &req, |agent, model, prompt, _| {
+                            Ok((format!("[{agent} · {model}] {}", prompt.trim()), prompt.split_whitespace().count() as u64 + 4))
+                        })
+                    }).await?;
+                }
+                let root = self.ide_root()?;
+                let keys = self.provider_keys();
+                tokio::task::spawn_blocking(move || crate::arena::run_arena(&data, &root, &req, &keys)).await?
+            }
+            "arena.list" | "arena.history" => {
+                let (data, limit) = (self.root.clone(), history_limit(p, 10));
+                tokio::task::spawn_blocking(move || crate::arena::list_arena_history(&data, limit)).await?
+            }
+            "arena.clear" => {
+                let data = self.root.clone();
+                tokio::task::spawn_blocking(move || crate::arena::clear_arena_history(&data)).await?
+            }
             "brain.configure" => {
                 let cfg: automation::BrainConfig = serde_json::from_value(p.clone())?;
                 cfg.validate()?;
@@ -843,6 +898,87 @@ fn check_digest(value: &str) -> AppResult<String> {
         return Err("Expected a hexadecimal SHA-256 digest".into());
     }
     Ok(value.to_ascii_lowercase())
+}
+
+fn history_limit(p: &Value, default: u64) -> usize {
+    p["limit"].as_u64().unwrap_or(default).clamp(1, 50) as usize
+}
+
+/// Flattens `model.catalog` groups into `{agent, provider, model, is_default}` entries
+/// that are reachable and name a concrete model.
+pub fn catalog_models(catalog: &Value) -> Vec<Value> {
+    let Some(groups) = catalog["groups"].as_object() else {
+        return Vec::new();
+    };
+    let mut models: Vec<Value> = groups
+        .iter()
+        .flat_map(|(group, models)| {
+            models
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |model| (group, model))
+        })
+        .filter_map(|(group, model)| {
+            let id = model["id"].as_str().map(str::trim).filter(|id| {
+                !id.is_empty()
+                    && !matches!(
+                        id.to_ascii_lowercase().as_str(),
+                        "auto" | "_custom" | "_mixed" | "undefined" | "null"
+                    )
+            })?;
+            if model["reachable"] == false || model["installed"] == false || model["available"] == false {
+                return None;
+            }
+            let agent = model["agent"].as_str().filter(|agent| !agent.is_empty()).unwrap_or(group);
+            if matches!(agent, "auto" | "local") {
+                return None;
+            }
+            let provider = model["provider"].as_str().unwrap_or(agent);
+            Some(json!({"agent": agent, "provider": provider, "model": id,
+                "label": model["label"], "is_default": model["is_default"] == true}))
+        })
+        .collect();
+    // Stable sort keeps catalog order within each tier.
+    models.sort_by_key(|model| model["is_default"] != true);
+    models
+}
+
+/// Resolves arena entrants given by name: `judge: "auto"` picks the first reachable
+/// real model (or no judge when none exists), `"none"` disables the judge, and any
+/// other string matches a catalog model ID or `agent:model` pair.
+fn resolve_arena_entrants(req: &mut Value, models: &[Value]) -> AppResult<()> {
+    let find = |name: &str| -> AppResult<Value> {
+        let name = name.trim();
+        models
+            .iter()
+            .find(|model| {
+                model["model"] == name
+                    || name.split_once(':').is_some_and(|(agent, id)| {
+                        model["agent"] == agent.trim() && model["model"] == id.trim()
+                    })
+            })
+            .map(|model| json!({"agent": model["agent"], "provider": model["provider"], "model": model["model"]}))
+            .ok_or_else(|| format!("Model {name} is not available on this PC").into())
+    };
+    if let Some(judge) = req["judge"].as_str().map(str::to_owned) {
+        req["judge"] = match judge.trim() {
+            "" | "none" => Value::Null,
+            "auto" => models
+                .first()
+                .map(|model| json!({"agent": model["agent"], "provider": model["provider"], "model": model["model"]}))
+                .unwrap_or(Value::Null),
+            name => find(name)?,
+        };
+    }
+    if let Some(list) = req["contestants"].as_array_mut() {
+        for entry in list.iter_mut() {
+            if let Some(name) = entry.as_str().map(str::to_owned) {
+                *entry = find(&name)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> AppResult<()> {

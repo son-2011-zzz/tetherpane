@@ -16,14 +16,14 @@ use serde_json::{json, Value};
 
 use crate::{
     assistant::{atomic_write, id, timestamp},
-    automation::{execute_agent_turn, provider_env_key, AgentContext, CLOUD_PROVIDERS},
+    automation::{execute_agent_turn, AgentContext},
     voice::redact_credentials_for_speech,
     AppResult,
 };
 
 const HISTORY_FILE: &str = "arena_history.json";
 const HISTORY_LIMIT: usize = 25;
-const MAX_CONTESTANTS: usize = 4;
+pub(crate) const MAX_CONTESTANTS: usize = 4;
 const DEFAULT_TIMEOUT_SECS: u64 = 90;
 const MAX_TIMEOUT_SECS: u64 = 600;
 /// Per-answer cap inside the judge prompt. The prompt travels as one command-line
@@ -121,11 +121,16 @@ fn parse_request(req: &Value) -> AppResult<Request> {
 
 /// Runs the arena against the installed CLIs. `root` is the IDE home root that
 /// `automation` resolves CLI binaries and settings from.
-pub fn run_arena(data_dir: &Path, root: &Path, req: &Value) -> AppResult<Value> {
+pub fn run_arena(
+    data_dir: &Path,
+    root: &Path,
+    req: &Value,
+    keys: &BTreeMap<&'static str, zeroize::Zeroizing<String>>,
+) -> AppResult<Value> {
     let request = parse_request(req)?;
     let timeout = request.timeout;
     arena(data_dir, request, |agent, model, prompt, workdir| {
-        run_cli_turn(root, timeout, agent, model, prompt, workdir)
+        run_cli_turn(root, keys, timeout, agent, model, prompt, workdir)
     })
 }
 
@@ -146,16 +151,13 @@ where
 /// threads. Dropping the timed-out future kills the child process.
 fn run_cli_turn(
     root: &Path,
+    keys: &BTreeMap<&'static str, zeroize::Zeroizing<String>>,
     timeout: Duration,
     agent: &str,
     model: &str,
     prompt: &str,
     workdir: Option<&Path>,
 ) -> AppResult<(String, u64)> {
-    let keys: BTreeMap<&'static str, zeroize::Zeroizing<String>> = CLOUD_PROVIDERS
-        .into_iter()
-        .filter_map(|provider| Some((provider, provider_env_key(provider)?)))
-        .collect();
     let catalog = json!({"groups": {}});
     let client = reqwest::Client::builder().timeout(timeout).build()?;
     let ctx = AgentContext {
@@ -163,7 +165,7 @@ fn run_cli_turn(
         headless: false,
         catalog: &catalog,
         client: &client,
-        keys: &keys,
+        keys,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -494,7 +496,10 @@ pub fn clear_arena_history(data_dir: &Path) -> AppResult<Value> {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Condvar,
+        },
         thread::sleep,
     };
 
@@ -504,29 +509,10 @@ mod tests {
         json!({"agent": agent, "model": model})
     }
 
-    /// Answers after a model-specific delay and records peak concurrency.
-    fn sleepy_runner<'a>(
-        active: &'a AtomicUsize,
-        peak: &'a AtomicUsize,
-    ) -> impl Fn(&str, &str, &str, Option<&Path>) -> AppResult<(String, u64)> + Sync + 'a {
-        move |_, model, _, _| {
-            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-            peak.fetch_max(now, Ordering::SeqCst);
-            let millis = match model {
-                "slow" => 300,
-                "medium" => 200,
-                _ => 100,
-            };
-            sleep(Duration::from_millis(millis));
-            active.fetch_sub(1, Ordering::SeqCst);
-            Ok((format!("  answer from {model}  "), 50))
-        }
-    }
-
     #[test]
     fn arena_runs_contestants_in_parallel_and_ranks_fastest() {
         let dir = tempfile::tempdir().unwrap();
-        let (active, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (started, ready) = (Mutex::new(0), Condvar::new());
         let req = json!({
             "prompt": "Say hi",
             "contestants": [
@@ -535,27 +521,43 @@ mod tests {
                 contestant("agy_cli", "fast"),
             ],
         });
-        let run = run_arena_with_runner(dir.path(), &req, sleepy_runner(&active, &peak)).unwrap();
-        let wall = run["wall_ms"].as_u64().unwrap();
-        // Sequential execution would take 300 + 200 + 100 ms.
-        assert!((300..550).contains(&wall), "wall_ms {wall}");
-        assert_eq!(peak.load(Ordering::SeqCst), 3);
+        let run = run_arena_with_runner(dir.path(), &req, |_, model, _, _| {
+            let mut count = started.lock().unwrap();
+            *count += 1;
+            ready.notify_all();
+            // Each runner must overlap the others before any of them can finish.
+            let (_count, wait) = ready
+                .wait_timeout_while(count, Duration::from_secs(10), |count| *count < 3)
+                .unwrap();
+            if wait.timed_out() {
+                return Err("Contestants did not run concurrently".into());
+            }
+            Ok((format!("  answer from {model}  "), 50))
+        })
+        .unwrap();
         assert!(run["id"].as_str().unwrap().starts_with("arena-"));
-        assert_eq!(run["fastest_agent"], "agy_cli");
-        assert_eq!(run["fastest_model"], "fast");
-        assert_eq!(run["winner_model"], "fast");
         assert_eq!(run["judge"], Value::Null);
         let results = run["results"].as_array().unwrap();
+        let wall = run["wall_ms"].as_u64().unwrap();
+        for result in results {
+            assert_eq!(result["ok"], true, "{result}");
+            assert!(result["duration_ms"].as_u64().unwrap() <= wall);
+        }
+        let fastest = results
+            .iter()
+            .min_by_key(|result| result["duration_ms"].as_u64().unwrap())
+            .unwrap();
+        assert_eq!(run["fastest_agent"], fastest["agent"]);
+        assert_eq!(run["fastest_model"], fastest["model"]);
+        assert_eq!(run["winner_model"], fastest["model"]);
         let models: Vec<_> = results
             .iter()
             .map(|r| r["model"].as_str().unwrap())
             .collect();
         assert_eq!(models, ["slow", "medium", "fast"]);
         let slow = &results[0];
-        assert_eq!(slow["ok"], true);
         assert_eq!(slow["output"], "answer from slow");
         assert_eq!(slow["error"], Value::Null);
-        assert!(slow["duration_ms"].as_u64().unwrap() >= 300);
         let expected = tokens_per_sec(50, slow["duration_ms"].as_u64().unwrap());
         assert_eq!(slow["tokens_per_sec"].as_f64().unwrap(), expected);
     }

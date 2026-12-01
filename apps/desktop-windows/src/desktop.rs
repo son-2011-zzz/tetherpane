@@ -30,7 +30,8 @@ impl MockDesktop {
                     json!({"mime_type": "image/jpeg", "screenshot_b64": STANDARD.encode(jpeg), "mock": true}),
                 )
             }
-            "uia_click" | "click_at" | "type_text" | "press_keys" | "set_audio_ducking" => Ok(
+            "uia_click" | "click_at" | "type_text" | "press_keys" | "set_audio_ducking"
+            | "focus_window" => Ok(
                 json!({"performed": true, "focus_preserved": true, "cursor_preserved": true, "mock": true}),
             ),
             _ => Err("Unknown desktop action".into()),
@@ -171,8 +172,8 @@ mod native {
             Storage::Xps::PrintWindow,
             UI::WindowsAndMessaging::{
                 EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-                GetWindowTextW, IsWindow, IsWindowVisible, PostMessageW, SetCursorPos,
-                SetForegroundWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SetCursorPos,
+                SetForegroundWindow, ShowWindow, SW_RESTORE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
                 SM_YVIRTUALSCREEN, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
                 WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
             },
@@ -261,6 +262,15 @@ mod native {
         }
         if hwnd.is_null() {
             return Err("Select the target window first".into());
+        }
+        if op == "focus_window" {
+            let focused = unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd) != 0
+            };
+            return Ok(json!({"performed": focused, "mode": "SetForegroundWindow"}));
         }
         let _guard = DesktopGuard::save();
         match op {

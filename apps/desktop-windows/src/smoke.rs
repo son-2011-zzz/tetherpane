@@ -30,6 +30,7 @@ pub fn run(options: Options) -> AppResult<()> {
 }
 
 fn run_checks(options: Options) -> AppResult<()> {
+    crate::install_mcp_v2();
     let mut report = json!({"ok":false,"checks":{},"mcp_tools_count":0,"orphaned_processes":null});
     let result = (|| -> AppResult<()> {
         let temp = tempfile::tempdir()?;
@@ -907,7 +908,7 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
     require(
         ask(app, "mcp.list", json!({})).await?["tools"]
             .as_array()
-            .is_some_and(|v| v.len() == 13),
+            .is_some_and(|v| v.len() == 15),
         "MCP inspector failed",
     )?;
     exercise_tools(app).await?;
@@ -916,7 +917,7 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         ask(app, "share.devices", json!({})).await?["devices"] == json!([]),
         "Clear Local Data left paired devices",
     )?;
-    checks["account_and_automation"] = json!({"ide_targets":10,"mcp_calls":13,"cleared":true,
+    checks["account_and_automation"] = json!({"ide_targets":10,"mcp_calls":15,"cleared":true,
         "dashboard":true,"preferences":true,"hardware":true,"ocr":true});
     Ok(())
 }
@@ -964,6 +965,8 @@ async fn exercise_tools(app: &App) -> AppResult<()> {
             json!({"file_name":"message.txt","content_b64":"YWJj"}),
         ),
         ("bridge_setup_agent", json!({"mode":"detect"})),
+        ("bridge_get_telemetry", json!({})),
+        ("bridge_git_radar", json!({})),
     ];
     for (name, arguments) in calls {
         let response = ask(app, "mcp.call", json!({"name":name,"arguments":arguments})).await?;
@@ -1049,7 +1052,7 @@ fn probe_executable(temp: &Path) -> AppResult<Vec<String>> {
         names
             .iter()
             .map(String::as_str)
-            .eq(mcp::TOOLS.iter().map(|item| item.0)),
+            .eq(mcp::TOOLS.iter().chain(&mcp::V2_TOOLS).map(|item| item.0)),
         "Standalone MCP tool names did not match",
     )?;
     Ok(names)

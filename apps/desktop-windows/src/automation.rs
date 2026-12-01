@@ -2576,7 +2576,7 @@ fn template_binding(catalog: &Value) -> (String, String, String) {
     Default::default()
 }
 
-fn templates_from_catalog(catalog: &Value) -> Value {
+pub fn templates_from_catalog(catalog: &Value) -> Value {
     let (agent, model, provider) = template_binding(catalog);
     let blueprints: [(&str, &str, &str, &str, [(&str, &str); 3]); 4] = [
         (
@@ -2684,7 +2684,6 @@ fn format_duration(ms: u64) -> String {
 }
 
 /// Formats a workflow graph and its latest run results as Markdown.
-#[cfg_attr(not(test), allow(dead_code))] // IPC wiring lives outside this module.
 pub fn export_workflow_markdown(graph: &Value) -> String {
     let name = graph["name"]
         .as_str()

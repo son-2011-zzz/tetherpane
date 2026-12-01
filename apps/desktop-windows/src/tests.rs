@@ -23,6 +23,8 @@ fn embedded_assets_and_exact_origin() -> AppResult<()> {
         for (path, mime) in [
             ("app.css", "text/css"),
             ("app.js", "text/javascript"),
+            ("hud_palette.js", "text/javascript"),
+            ("arena_radar.js", "text/javascript"),
             ("mark.svg", "image/svg+xml"),
             ("manifest.json", "application/json"),
         ] {
@@ -42,7 +44,14 @@ fn embedded_assets_and_exact_origin() -> AppResult<()> {
     ] {
         assert_eq!(ipc::asset(&url.parse()?).0, 404);
     }
-    for marker in ["Tether", "app.css", "app.js"] {
+    for marker in [
+        "Tether",
+        "app.css",
+        "app.js",
+        "hud_palette.js",
+        "arena_radar.js",
+        r#"id="lab""#,
+    ] {
         assert!(ipc::HTML.contains(marker));
     }
     Ok(())
@@ -1067,6 +1076,8 @@ async fn ui_server_requires_session_auth_and_shuts_down() -> AppResult<()> {
         "/app.html",
         "/__ipc_bridge.js",
         "/app.js",
+        "/hud_palette.js",
+        "/arena_radar.js",
         "/app.css",
         "/mark.svg",
         "/manifest.json",
@@ -1109,7 +1120,14 @@ async fn ui_server_requires_session_auth_and_shuts_down() -> AppResult<()> {
         .text()
         .await?
         .contains("window.__tetherpaneReply"));
-    for path in ["/app.js", "/app.css", "/mark.svg", "/manifest.json"] {
+    for path in [
+        "/app.js",
+        "/hud_palette.js",
+        "/arena_radar.js",
+        "/app.css",
+        "/mark.svg",
+        "/manifest.json",
+    ] {
         let (_, mime, bytes) = ipc::asset(&format!("http://tetherpane.localhost{path}").parse()?);
         let response = client
             .get(format!("{origin}{path}"))
@@ -1135,7 +1153,8 @@ async fn ui_server_requires_session_auth_and_shuts_down() -> AppResult<()> {
             .status(),
         StatusCode::FORBIDDEN
     );
-    for method in ["assistant.status", "model.catalog"] {
+    // Keep the session test independent of installed CLIs and model discovery.
+    for method in ["prefs.get", "workflow.history"] {
         let result: Value = client
             .post(&ipc_url)
             .header(header::COOKIE, &cookie)
@@ -1147,8 +1166,8 @@ async fn ui_server_requires_session_auth_and_shuts_down() -> AppResult<()> {
             .json()
             .await?;
         assert_eq!(result["id"], method);
-        assert_eq!(result["reply"]["ok"], true);
-        assert!(result["reply"]["result"]["configured_providers"].is_array());
+        assert_eq!(result["reply"]["ok"], true, "{method}: {result}");
+        assert!(result["reply"]["result"].is_object());
     }
     let shutdown = info["shutdown_url"].as_str().unwrap();
     assert_eq!(
@@ -1704,6 +1723,8 @@ async fn mobile_http_bridge_requires_live_peer_tickets_and_shares_assistant_stat
         let pairing = viewer::redeem(&address, &code).await?;
         bridge.ticket = pairing["peer_ticket"].as_str().map(str::to_owned);
         exercise_mobile_bridge(&app, &bridge).await?;
+        let ticket = bridge.ticket.clone().unwrap();
+        exercise_mobile_v2(&address, &ticket).await?;
 
         app.dispatch("share.device.revoke", &json!({"id":pairing["device_id"]}))
             .await?;
@@ -1713,6 +1734,117 @@ async fn mobile_http_bridge_requires_live_peer_tickets_and_shares_assistant_stat
     .await;
     let stopped = app.stop().await;
     result.and(stopped)
+}
+
+async fn mobile_v2(
+    address: &str,
+    ticket: Option<&str>,
+    path: &str,
+    body: Option<Value>,
+) -> AppResult<(u16, Value)> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()?;
+    let url = format!("http://{address}/api/mobile/v2/{path}");
+    let mut request = match body {
+        Some(body) => client.post(url).json(&body),
+        None => client.get(url),
+    };
+    if let Some(ticket) = ticket {
+        request = request.header("X-Peer-Ticket", ticket);
+    }
+    let response = request.send().await?;
+    let status = response.status().as_u16();
+    Ok((status, response.json().await.unwrap_or(Value::Null)))
+}
+
+fn v2_ok((status, body): (u16, Value)) -> Value {
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    assert!(body["server_time_ms"].as_u64().is_some_and(|ms| ms > 0));
+    body
+}
+
+async fn exercise_mobile_v2(address: &str, ticket: &str) -> AppResult<()> {
+    assert_eq!(mobile_v2(address, None, "ping", None).await?.0, 401);
+    let auth = Some(ticket);
+    v2_ok(mobile_v2(address, auth, "ping", None).await?);
+    let catalog = v2_ok(mobile_v2(address, auth, "catalog", None).await?);
+    assert!(catalog["installed_ides"].is_array() && catalog["models"].is_array());
+    let telemetry = v2_ok(mobile_v2(address, auth, "telemetry", None).await?);
+    assert!(telemetry["telemetry"].is_object());
+    let radar = v2_ok(mobile_v2(address, auth, "git-radar", None).await?);
+    assert!(radar["radar"].is_object());
+    let templates = v2_ok(mobile_v2(address, auth, "acp/templates", None).await?);
+    assert_eq!(templates["templates"].as_array().map(Vec::len), Some(4));
+    assert!(templates["history"].is_array());
+
+    let arena = json!({"prompt": "Say hi", "judge": null,
+        "contestants": [{"agent": "codex", "model": "gpt-test"}]});
+    let arena = v2_ok(mobile_v2(address, auth, "arena/run", Some(arena)).await?);
+    assert_eq!(arena["arena"]["results"][0]["model"], "gpt-test", "{arena}");
+    for action in ["stop_speaking", "refresh_models", "capture_snapshot"] {
+        let body = json!({"action": action});
+        let reply = v2_ok(mobile_v2(address, auth, "quick-action", Some(body)).await?);
+        assert_eq!(reply["action"], action);
+    }
+    let bad = json!({"action": "format_disk"});
+    assert_eq!(mobile_v2(address, auth, "quick-action", Some(bad)).await?.0, 400);
+    assert_eq!(mobile_v2(address, auth, "acp/run", Some(json!({}))).await?.0, 400);
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_v2_ipc_routes_return_live_payloads() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let app = App::new(temp.path().to_owned(), true, true)?;
+    assert!(app.dispatch("system.telemetry", &json!({})).await?.is_object());
+    let radar = json!({"workdir": temp.path(), "include_diff": true});
+    let radar = app.dispatch("git.radar", &radar).await?;
+    assert!(radar["diff_context"].is_object(), "{radar}");
+    let templates = app.dispatch("workflow.templates", &json!({})).await?;
+    assert_eq!(templates["templates"].as_array().map(Vec::len), Some(4));
+    let graph = json!({"graph": templates["templates"][0]["graph"]});
+    let markdown = app.dispatch("workflow.export_markdown", &graph).await?;
+    assert!(markdown["markdown"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("# ")));
+    let history = app.dispatch("workflow.history", &json!({"limit": 5})).await?;
+    assert!(history["runs"].is_array());
+
+    let contestants = json!([{"agent": "codex", "model": "a"}, {"agent": "claude_code", "model": "b"}]);
+    for judge in [
+        Value::Null,
+        json!("auto"),
+        json!({"agent": "codex", "model": "a"}),
+    ] {
+        let req = json!({"prompt": "Compare", "contestants": contestants, "judge": judge});
+        let run = app.dispatch("arena.run", &req).await?;
+        assert_eq!(run["results"].as_array().map(Vec::len), Some(2), "{run}");
+    }
+    let history = app.dispatch("arena.list", &json!({"limit": 10})).await?;
+    assert_eq!(history["runs"].as_array().map(Vec::len), Some(3));
+    let latest = app.dispatch("arena.history", &json!({"limit": 1})).await?;
+    assert_eq!(latest["runs"].as_array().map(Vec::len), Some(1));
+    app.dispatch("arena.clear", &json!({})).await?;
+    assert_eq!(app.dispatch("arena.list", &json!({})).await?["runs"], json!([]));
+    let unknown = json!({"prompt": "x", "contestants": ["missing-model"]});
+    assert!(app.dispatch("arena.run", &unknown).await.is_err());
+    Ok(())
+}
+
+#[test]
+fn arena_auto_judge_resolves_to_first_reachable_model() {
+    let catalog = json!({"groups": {
+        "codex": [{"id": "dead", "reachable": false}, {"id": "auto"}, {"id": "live", "provider": "openai"}],
+        "claude_code": [{"id": "opus", "is_default": true}],
+    }});
+    let models = crate::assistant::catalog_models(&catalog);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0]["model"], "opus");
+    assert_eq!(models[1]["agent"], "codex");
+    assert!(crate::assistant::catalog_models(&json!({})).is_empty());
 }
 
 #[tokio::test]
@@ -1831,6 +1963,7 @@ async fn dag_rejects_cycles_and_enforces_each_gate() -> AppResult<()> {
 
 #[test]
 fn mcp_handles_newline_and_content_length_with_notifications() -> AppResult<()> {
+    crate::install_mcp_v2();
     let dir = tempfile::tempdir()?;
     let assistant = Assistant::open(dir.path().to_owned(), true)?;
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}});
@@ -1856,7 +1989,8 @@ fn mcp_handles_newline_and_content_length_with_notifications() -> AppResult<()> 
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 15);
+    assert!(names.contains("bridge_get_telemetry") && names.contains("bridge_git_radar"));
     assert!(names.iter().all(|name| name.starts_with("bridge_")));
     Ok(())
 }

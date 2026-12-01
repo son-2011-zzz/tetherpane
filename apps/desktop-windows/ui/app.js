@@ -181,14 +181,16 @@
   }
   document.querySelectorAll("[data-pref]").forEach(node => node.addEventListener("change",guarded(() => savePrefs({[node.dataset.pref]:node.checked}))));
   for (const [code,name] of Object.entries(languageNames)) {
-    $("languages").append(button(code.toUpperCase() + "  " + name, async () => {
-      language = code;
-      applyLanguage();
-      $("languages").hidden = true;
-      $("language-menu").setAttribute("aria-expanded","false");
-      if (catalog) { $("language").value = code; voiceOptions(); }
-      await savePrefs({ui_lang:code});
-    }));
+    $("languages").append(button(code.toUpperCase() + "  " + name, () => setLanguage(code)));
+  }
+  async function setLanguage(code) {
+    if (!Object.hasOwn(languageNames,code)) return;
+    language = code;
+    applyLanguage();
+    $("languages").hidden = true;
+    $("language-menu").setAttribute("aria-expanded","false");
+    if (catalog) { $("language").value = code; voiceOptions(); }
+    await savePrefs({ui_lang:code});
   }
   click("language-menu",() => {
     $("languages").hidden = !$("languages").hidden;
@@ -199,7 +201,7 @@
     page = target;
     document.body.dataset.page = page;
     document.querySelectorAll(".page").forEach(node => { node.hidden = node.id !== page; });
-    document.querySelectorAll("[data-page]").forEach(node => {
+    document.querySelectorAll("button[data-page]").forEach(node => {
       if (node.dataset.page === page) node.setAttribute("aria-current","page");
       else node.removeAttribute("aria-current");
     });
@@ -219,9 +221,13 @@
       await Promise.all([graphBusy ? undefined : loadGraphs(),loadIdes(),loadModels()]);
       fitGraph();
     }
+    if (page === "lab") {
+      const catalog = await loadModels();
+      if (page === "lab") await window.TetherArenaRadar?.onEnterPage(catalog);
+    }
     if (page === "connect") void pollViewer();
   }
-  document.querySelectorAll("[data-page],[data-go]").forEach(node => node.addEventListener("click",guarded(() => openPage(node.dataset.page || node.dataset.go))));
+  document.querySelectorAll("button[data-page],[data-go]").forEach(node => node.addEventListener("click",guarded(() => openPage(node.dataset.page || node.dataset.go))));
   click("brand", event => { event.preventDefault(); return openPage("connect"); });
   function openDialog(id) { if (!$(id).open) $(id).showModal(); }
   document.querySelectorAll("[data-dialog]").forEach(node => node.addEventListener("click",guarded(() =>
@@ -1336,8 +1342,8 @@
     if (Array.isArray(value)) return value;
     return Object.keys(value || {}).filter(key => value[key] === true);
   }
-  async function loadModels() {
-    const catalog = await optional("model.catalog",{},discoveryTimeout);
+  async function loadModels(catalog) {
+    catalog ??= await optional("model.catalog",{},discoveryTimeout);
     const state = catalog?.groups ? undefined : await optional("assistant.status",{},discoveryTimeout);
     const data = catalog?.groups ? catalog : state?.model_catalog;
     if (!data?.groups) throw new Error("Model catalog unavailable.");
@@ -1349,6 +1355,7 @@
     renderChatModel();
     renderDockModel();
     renderInspector();
+    return data;
   }
   function canonicalAgent(id) { return id === "antigravity" ? "agy_cli" : id === "claude" ? "claude_code" : id; }
   function belongsToAgent(item,agent) {
@@ -2405,6 +2412,9 @@ Step options|Tùy chọn bước|Options de l’étape|Schrittoptionen|ステッ
 Mixed models|Nhiều mô hình|Modèles mixtes|Gemischte Modelle|混在モデル|혼합 모델|混合模型
 Assign a task to this workflow…|Giao nhiệm vụ cho quy trình này…|Assigner une tâche à ce flux…|Diesem Workflow eine Aufgabe zuweisen…|このワークフローにタスクを割り当て…|이 워크플로에 작업 지정…|为此工作流分配任务…
 Default model|Mô hình mặc định|Modèle par défaut|Standardmodell|既定のモデル|기본 모델|默认模型
+AI Arena & Radar|Phòng Lab AI & Radar|Arène IA & Radar|KI-Arena & Radar|AI アリーナ & レーダー|AI 아레나 & 레이더|AI 竞技场与雷达
+Models refreshed.|Đã làm mới mô hình.|Modèles actualisés.|Modelle aktualisiert.|モデルを更新しました。|모델을 새로 고쳤습니다.|模型已刷新。
+Workflow loaded into ACP.|Đã nạp quy trình vào ACP.|Flux chargé dans ACP.|Workflow in ACP geladen.|ワークフローを ACP に読み込みました。|워크플로를 ACP에 불러왔습니다.|工作流已载入 ACP。
 `.trim().split("\n").map(line => {const [key,...values] = line.split("|"); return [key,values];}));
   const langOrder = ["vi","fr","de","ja","ko","zh"];
   function t(text,locale = language) { return translations.get(text)?.[langOrder.indexOf(locale)] || text; }
@@ -2423,6 +2433,8 @@ Default model|Mô hình mặc định|Modèle par défaut|Standardmodell|既定�
   }
   function applyLanguage() {
     document.documentElement.lang = language;
+    window.TetherHudPalette?.setLanguage?.(language);
+    window.TetherArenaRadar?.setLanguage?.(language);
     for (const [node,text,before,after] of localizedText) node.data = before + t(text) + after;
     for (const [node,name,text] of localizedAttributes) node.setAttribute(name,t(text));
     for (const [id,label] of localizedValues) $(id).textContent = t(label);
@@ -2447,8 +2459,67 @@ Default model|Mô hình mặc định|Modèle par défaut|Standardmodell|既定�
     else if (page === "acp" && !graphBusy) await loadGraphs();
     else if (page === "appearance") $("startup").checked = Boolean((await ipc("account.startup")).enabled);
   });
+  async function loadAcpGraph({name,project,nodes,edges,auto_approve} = {}) {
+    if (!Array.isArray(nodes) || !nodes.length) throw new Error("Workflow has no steps.");
+    const steps = nodes.map((node,index) => ({...node,id:String(node.id || graphId()),kind:node.kind || "agent",
+      config:{...nodePosition(node,index),...node.config}}));
+    const ids = new Set(steps.map(node => node.id));
+    const links = (Array.isArray(edges) ? edges : []).filter(edge => ids.has(edge?.source) && ids.has(edge?.target))
+      .map(edge => ({source:edge.source,target:edge.target}));
+    const draft = {draftId:graphId(),name:String(name || "").trim() || t("New workflow"),project:String(project || "").trim(),
+      nodes:steps,edges:links,auto_approve:auto_approve !== false,status:"idle",dirty:true};
+    graphCache.push(draft);
+    graph = draft;
+    selectedNodeId = undefined;
+    await openPage("acp");
+    updateGraphs(); fitGraph();
+    notify("Workflow loaded into ACP.");
+  }
+  async function openChatWithPrompt(text,autoSend = false) {
+    await openPage("chat");
+    const box = $("message");
+    box.value = String(text ?? "");
+    box.focus();
+    if (autoSend) await sendChat();
+  }
+  async function refreshModels() {
+    const catalog = await ipc("model.catalog",{refresh:true},discoveryTimeout);
+    await loadModels(catalog);
+    await window.TetherArenaRadar?.onEnterPage(catalog);
+    notify("Models refreshed.");
+  }
+  const longIpc = {"arena.run":900000,"model.catalog":discoveryTimeout,"git.radar":discoveryTimeout,"workflow.templates":discoveryTimeout};
+  const moduleBridge = {
+    ipc:(method,params = {},timeout) => ipc(method,params,timeout ?? longIpc[method] ?? 60000),
+    state:() => ({lang:language,page,theme:document.documentElement.dataset.theme,modelCatalog,workspacePath:graph?.project || workspacePath}),
+    navigate:target => openPage(target),
+    notify:message => notify(message),
+    toggleTheme:() => changeTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"),
+    setLanguage,
+    copyText:text => navigator.clipboard.writeText(String(text)),
+    openChatWithPrompt,
+    loadAcpGraph,
+    actions:{
+      runWorkflow:async () => {
+        await openPage("acp");
+        if (!val("workflow-task").trim() && !graph?.id) { $("workflow-task").focus(); return; }
+        $("workflow-form").requestSubmit();
+      },
+      addStep:async () => { await openPage("acp"); $("add-node").click(); },
+      resetWorkflow:async () => { await openPage("acp"); if (!$("workflow-rollback").disabled) $("workflow-rollback").click(); },
+      scanGitRadar:() => { window.TetherArenaRadar?.selectRadar(); return openPage("lab"); },
+      openArena:() => openPage("lab"),
+      refreshModels:guarded(refreshModels)
+    }
+  };
+  function mountModules() {
+    for (const [name,options] of [["TetherHudPalette",moduleBridge],["TetherArenaRadar",{...moduleBridge,container:$("lab")}]]) {
+      try { window[name]?.mount(options); } catch (error) { console.warn(name + " did not mount", error); }
+    }
+  }
   void guarded(async () => {
     await loadPrefs();
+    mountModules();
     await openPage("connect");
   })();
 })();

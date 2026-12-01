@@ -158,7 +158,6 @@ static NO_V2_HANDLERS: V2Handlers = V2Handlers {
 
 /// Registers the process-wide v2 handlers used by `tools`, `request` and `serve`.
 /// Call once during startup, before the MCP server or IPC bridge starts.
-#[allow(dead_code)] // Registered from main.rs when telemetry and git_radar are integrated.
 pub fn install_v2_handlers(handlers: V2Handlers) -> AppResult<()> {
     V2_HANDLERS
         .set(handlers)

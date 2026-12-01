@@ -208,7 +208,11 @@ impl Host {
         let app = local
             .router
             .clone()
-            .merge(mobile::router(local.state.clone(), assistant))
+            .merge(mobile::router_with_v2(
+                local.state.clone(),
+                assistant.clone(),
+                mobile_v2_handlers(local.clone(), assistant),
+            ))
             .layer(middleware::from_fn_with_state(
                 local.clone(),
                 transport_only,
@@ -289,6 +293,7 @@ async fn transport_only(
         && !path.starts_with("/local/v1/voice/")
         && !path.starts_with("/local/v1/media/")
         && !path.starts_with("/local/v1/conversations/")
+        && !path.starts_with("/api/mobile/v2/")
         && !matches!(
             path,
             "/local/v1/stream"
@@ -312,6 +317,136 @@ async fn transport_only(
         }
     }
     response
+}
+
+/// Live PC hooks behind the authenticated `/api/mobile/v2/*` routes.
+pub fn mobile_v2_handlers(local: Arc<LocalHost>, assistant: Arc<Assistant>) -> mobile::MobileV2Handlers {
+    fn hook<F, Fut>(assistant: &Arc<Assistant>, action: F) -> Option<mobile::MobileV2Hook>
+    where
+        F: Fn(Arc<Assistant>, Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = AppResult<Value>> + Send + 'static,
+    {
+        let assistant = assistant.clone();
+        Some(mobile::mobile_v2_hook(move |params| action(assistant.clone(), params)))
+    }
+    let quick_local = local;
+    mobile::MobileV2Handlers {
+        on_catalog: hook(&assistant, |assistant, _| async move {
+            let ides = assistant.dispatch("ide.scan", &Value::Null).await?;
+            let catalog = assistant.dispatch("model.catalog", &json!({})).await?;
+            Ok(json!({"installed_ides": ides["ides"],
+                "models": crate::assistant::catalog_models(&catalog)}))
+        }),
+        on_telemetry: hook(&assistant, |assistant, _| async move {
+            assistant.dispatch("system.telemetry", &json!({})).await
+        }),
+        on_git_radar: hook(&assistant, |assistant, params| async move {
+            assistant
+                .dispatch("git.radar", &json!({"workdir": params["workdir"]}))
+                .await
+        }),
+        on_templates: hook(&assistant, |assistant, _| async move {
+            let templates = assistant.dispatch("workflow.templates", &json!({})).await?;
+            let history = assistant
+                .dispatch("workflow.history", &json!({"limit": 15}))
+                .await?;
+            Ok(json!({"templates": templates["templates"], "history": history["runs"]}))
+        }),
+        on_acp_run: hook(&assistant, |assistant, params| async move {
+            mobile_acp_run(&assistant, &params).await
+        }),
+        on_arena_run: hook(&assistant, |assistant, mut params| async move {
+            if let Some(fields) = params.as_object_mut() {
+                fields.remove("device_id");
+            }
+            assistant.dispatch("arena.run", &params).await
+        }),
+        on_quick_action: hook(&assistant, move |assistant, params| {
+            let local = quick_local.clone();
+            async move { mobile_quick_action(&local, &assistant, &params).await }
+        }),
+    }
+}
+
+/// Runs a template, a supplied graph, or a one-step prompt as a saved ACP workflow.
+async fn mobile_acp_run(assistant: &Assistant, p: &Value) -> AppResult<Value> {
+    let mut graph = if let Some(template) = p["template_id"].as_str() {
+        let templates = assistant.dispatch("workflow.templates", &json!({})).await?;
+        templates["templates"]
+            .as_array()
+            .and_then(|list| list.iter().find(|item| item["id"] == template))
+            .map(|item| item["graph"].clone())
+            .ok_or_else(|| format!("Unknown ACP template {template}"))?
+    } else if p["graph"].is_object() {
+        p["graph"].clone()
+    } else {
+        let mut config = json!({});
+        for key in ["agent", "model"] {
+            if let Some(value) = p[key].as_str() {
+                config[key] = json!(value);
+            }
+        }
+        json!({"name": "Mobile task", "nodes": [{"id": "step_1", "kind": "agent",
+            "label": "Mobile task", "config": config}], "edges": []})
+    };
+    if graph["name"].as_str().is_none_or(|name| name.trim().is_empty()) {
+        graph["name"] = json!("Mobile task");
+    }
+    if graph["edges"].is_null() {
+        graph["edges"] = json!([]);
+    }
+    let auto_approve = p["auto_approve"] == true;
+    graph["auto_approve"] = json!(auto_approve);
+    let created = assistant.dispatch("workflow.create", &graph).await?;
+    let id = created["id"].as_str().ok_or("Workflow was not created")?.to_owned();
+    let mut result = assistant
+        .dispatch("workflow.run", &json!({"id": id, "prompt": p["prompt"]}))
+        .await?;
+    let nodes = graph["nodes"].as_array().map_or(0, Vec::len);
+    for _ in 0..nodes {
+        let Some(gate) = result["paused_node_id"].as_str().filter(|_| auto_approve) else {
+            break;
+        };
+        let gate = gate.to_owned();
+        result = assistant
+            .dispatch("workflow.approve_gate", &json!({"id": id, "node_id": gate}))
+            .await?;
+    }
+    Ok(result)
+}
+
+/// Executes one allowlisted quick action from `mobile::QUICK_ACTIONS`.
+async fn mobile_quick_action(local: &LocalHost, assistant: &Assistant, p: &Value) -> AppResult<Value> {
+    let payload = &p["payload"];
+    match p["action"].as_str().unwrap_or_default() {
+        "focus_window" => {
+            let mut params = json!({"op": "focus_window"});
+            params["hwnd"] = payload["hwnd"].clone();
+            crate::desktop::action(&params, assistant.headless)
+        }
+        "stop_speaking" => assistant.dispatch("voice.stop", &json!({})).await,
+        "capture_snapshot" => {
+            let mut params = json!({"op": "capture_screen"});
+            params["hwnd"] = payload["hwnd"].clone();
+            crate::desktop::action(&params, assistant.headless)
+        }
+        "refresh_models" => {
+            let catalog = assistant
+                .dispatch("model.catalog", &json!({"refresh": true}))
+                .await?;
+            Ok(json!({"models": crate::assistant::catalog_models(&catalog)}))
+        }
+        action @ ("lock_input" | "unlock_input") => {
+            local
+                .api(
+                    Method::POST,
+                    "/local/v1/privacy-curtain",
+                    &json!({"enabled": action == "lock_input"}),
+                )
+                .await
+        }
+        other => Err(format!("Unsupported quick action {other}").into()),
+    }
 }
 
 pub async fn attach_configured_relay(local: &LocalHost) {

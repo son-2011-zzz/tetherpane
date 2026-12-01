@@ -1028,12 +1028,12 @@ output|Output|Đầu ra|Sortie|Ausgabe|出力|출력|输出
     host.querySelectorAll("[data-i18n-ph]").forEach(node => { node.placeholder = t(node.dataset.i18nPh); });
     renderAll();
   }
-  function onEnterPage() {
+  function onEnterPage(catalog) {
     if (!host) return Promise.resolve();
     const code = st().lang;
     if (LANGS.includes(code) && code !== lang) setLanguage(code);
-    syncModels();
-    return loadActive(true);
+    syncModels(catalog);
+    if (st().page === "lab") return loadActive(true);
   }
   function mount(options = {}) {
     if (!options.container) throw new Error("TetherArenaRadar.mount requires a container element.");
@@ -1050,6 +1050,9 @@ output|Output|Đầu ra|Sortie|Ausgabe|出力|출력|输出
     if (st().page === "lab") void onEnterPage();
     return api;
   }
-  const api = Object.freeze({mount,onEnterPage,setLanguage,refreshRadar,refreshBlueprints,runArena});
+  const api = Object.freeze({
+    mount,onEnterPage,setLanguage,refreshRadar,refreshBlueprints,runArena,
+    selectRadar:() => selectTab("radar",false)
+  });
   window.TetherArenaRadar = api;
 })();

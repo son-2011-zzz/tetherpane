@@ -92,6 +92,7 @@ pub fn collect_system_telemetry() -> AppResult<Value> {
 /// Collects a snapshot using a caller-held CPU sample instead of the shared
 /// one. With `prev = None` a ~120 ms window is measured. Returns the snapshot
 /// and the new sample to pass to the next call.
+#[cfg_attr(not(test), allow(dead_code))] // Used by per-caller samplers and tests.
 pub fn collect_telemetry_with_sample(prev: Option<&CpuTimes>) -> AppResult<(Value, CpuTimes)> {
     let (prev, next) = match prev {
         Some(prev) => (*prev, read_cpu_times()?),
