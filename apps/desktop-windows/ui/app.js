@@ -203,6 +203,11 @@
     });
     document.querySelectorAll(".top-center button").forEach(node => node.setAttribute("aria-pressed",String(node.dataset.go === (page === "acp" ? "acp" : "connect"))));
     setDrawer(false);
+    if (page !== "acp") {
+      setAcpMenu(false);
+      $("node-picker").hidden = true;
+      if (!$("node-popover").hidden) closeInspector();
+    }
     $("acp-active").hidden = page !== "acp";
     if (page === "connect") await Promise.all([loadShare(), loadIdes(), loadAccount()]);
     if (page === "chat") await loadChats(selectedChat);
@@ -239,11 +244,25 @@
   }
   document.addEventListener("keydown",event => {
     if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
-    if (page === "acp" && !$("node-inspector").hidden) closeInspector();
+    if (page === "acp" && !$("node-popover").hidden) closeInspector();
     setDrawer(false);
+    setAcpMenu(false);
     $("node-picker").hidden = true;
     $("languages").hidden = true;
     $("language-menu").setAttribute("aria-expanded","false");
+  });
+  document.addEventListener("pointerdown",event => {
+    if (document.querySelector("dialog[open]")) return;
+    const target = event.target;
+    if (!$("acp-menu").hidden && !target.closest("#acp-menu,#acp-more")) setAcpMenu(false);
+    if (!$("node-picker").hidden && !target.closest("#node-picker,#add-node")) $("node-picker").hidden = true;
+    if (!$("languages").hidden && !target.closest("#languages,#language-menu")) {
+      $("languages").hidden = true;
+      $("language-menu").setAttribute("aria-expanded","false");
+    }
+    if (page === "acp" && !$("node-popover").hidden && !target.closest("#node-popover,.graph-node,.zoom")) {
+      closeInspector();
+    }
   });
   segmented("pair-mode",value => { press("pair-mode",value); $("pair-qr").hidden = value !== "qr"; $("pair-manual").hidden = value !== "manual"; });
   press("pair-mode","qr");
@@ -289,6 +308,7 @@
   }
   function renderWorkspace() {
     show("workspace", workspacePath ? t("Workspace") + " · " + workspacePath : "");
+    renderProjectButton();
   }
   function renderIdes() {
     function ideButton(ide) {
@@ -1235,9 +1255,14 @@
     ["image","Image Generation","▧","#d6a7d9"],["api","Third-Party API","⌁","#a6a2ee"]
   ];
   const defaultName = "Default workflow";
-  const nodeDefaults = ["text","coordinator","agent","redact","output"];
+  const nodeDefaults = [
+    ["coordinator","1. Plan"],
+    ["agent","2. Execute"],
+    ["output","3. Verify (QA)"]
+  ];
+  const defaultNodeLabels = new Set(nodeDefaults.map(([,label]) => label));
   const graphId = () => crypto.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
-  const positions = [[0,96],[276,96],[552,96],[828,96],[1104,96]];
+  const positions = [[0,96],[276,96],[552,96]];
   let graphCache = [];
   let graph;
   let graphBusy = false;
@@ -1259,6 +1284,30 @@
   let catalogProviders = [];
   let statusProviders = [];
 
+  function pathBaseName(path) {
+    const clean = String(path || "").trim().replace(/[\\/]+$/,"");
+    if (!clean) return "";
+    const parts = clean.split(/[\\/]/);
+    return parts[parts.length - 1] || clean;
+  }
+  function renderProjectButton() {
+    const btn = $("project");
+    const full = (graph?.project || workspacePath || "").trim();
+    const name = pathBaseName(full);
+    btn.textContent = name ? "📁 " + name : t("Project");
+    btn.title = full;
+  }
+  function setAcpMenu(open) {
+    const menu = $("acp-menu");
+    menu.hidden = !open;
+    $("acp-more").setAttribute("aria-expanded",String(open));
+    if (open) $("node-picker").hidden = true;
+  }
+  click("acp-more",() => setAcpMenu($("acp-menu").hidden));
+  $("acp-menu").addEventListener("click",event => {
+    if (event.target.closest("button")) setAcpMenu(false);
+  });
+
   function configuredKeys(value) {
     if (Array.isArray(value)) return value;
     return Object.keys(value || {}).filter(key => value[key] === true);
@@ -1272,6 +1321,7 @@
     modelCatalog = models.length ? models : fallbackModels;
     catalogProviders = configuredKeys(data?.configured_providers);
     statusProviders = configuredKeys(state?.configured_providers);
+    renderDockModel();
     renderInspector();
   }
   function inferProvider(model) {
@@ -1287,37 +1337,87 @@
     return ideTargets.find(ide => ide.id === id)?.name || id;
   }
   function selectedNode() { return graph?.nodes.find(node => node.id === selectedNodeId); }
-  function nodeTitle(node) { return node.label || t(nodeType(node)[1]); }
+  function nodeTitle(node) {
+    if (node.label) return defaultNodeLabels.has(node.label) ? t(node.label) : node.label;
+    return t(nodeType(node)[1]);
+  }
+  function buildModelOptions(select,priority = "",includeMixed = false) {
+    const groups = new Map();
+    const models = new Map(modelCatalog.map(item => [item.id,item]));
+    if (!models.has("auto")) models.set("auto",fallbackModels[0]);
+    if (!models.has("local")) models.set("local",fallbackModels[1]);
+    for (const {configured_model:id} of ideTargets) {
+      if (id && !models.has(id)) models.set(id,{id,label:id,provider:inferProvider(id) || "linked"});
+    }
+    for (const [id,item] of models) {
+      const provider = item.provider || inferProvider(id) || "custom";
+      if (!groups.has(provider)) {
+        const group = element("optgroup");
+        group.label = t(providers[provider] || provider);
+        groups.set(provider,group);
+      }
+      groups.get(provider).append(new Option(t(item.label || item.name || id),id));
+    }
+    const order = ["auto",priority,"local","openai","anthropic","gemini","linked","custom"];
+    const rank = provider => order.includes(provider) ? order.indexOf(provider) : order.length;
+    const ordered = [...groups].sort(([a],[b]) => rank(a) - rank(b));
+    const auto = groups.get("auto");
+    const items = [
+      ...(auto?.children || []),
+      ...ordered.filter(([key]) => key !== "auto").map(([,group]) => group),
+      new Option(t("Custom model ID…"),"_custom")
+    ];
+    if (includeMixed) {
+      const mixed = new Option(t("Mixed models"),"_mixed");
+      mixed.hidden = true;
+      items.push(mixed);
+    }
+    select.replaceChildren(...items);
+  }
   function renderModelPresets(node,rebuild = true) {
     const select = $("inspector-model-preset");
     if (rebuild) {
-      const groups = new Map();
-      const models = new Map(modelCatalog.map(item => [item.id,item]));
-      if (!models.has("auto")) models.set("auto",fallbackModels[0]);
-      if (!models.has("local")) models.set("local",fallbackModels[1]);
-      for (const {configured_model:id} of ideTargets) {
-        if (id && !models.has(id)) models.set(id,{id,label:id,provider:inferProvider(id) || "linked"});
-      }
-      for (const [id,item] of models) {
-        const provider = item.provider || inferProvider(id) || "custom";
-        if (!groups.has(provider)) {
-          const group = element("optgroup");
-          group.label = t(providers[provider] || provider);
-          groups.set(provider,group);
-        }
-        groups.get(provider).append(new Option(t(item.label || item.name || id),id));
-      }
       const priority = agentProviders[node.config?.agent] || (node.config?.agent === "local" ? "local" : "");
-      const order = ["auto",priority,"local","openai","anthropic","gemini","linked","custom"];
-      const rank = provider => order.includes(provider) ? order.indexOf(provider) : order.length;
-      const ordered = [...groups].sort(([a],[b]) => rank(a) - rank(b));
-      const auto = groups.get("auto");
-      select.replaceChildren(...(auto?.children || []),...ordered.filter(([key]) => key !== "auto").map(([,group]) => group),
-        new Option(t("Custom model ID…"),"_custom"));
+      buildModelOptions(select,priority,false);
     }
     const id = node.config?.model || "auto";
     select.value = [...select.options].some(option => option.value === id) ? id : "_custom";
   }
+  function renderDockModel() {
+    const select = $("dock-model");
+    buildModelOptions(select,"",true);
+    const mixed = [...select.options].find(opt => opt.value === "_mixed");
+    const models = [...new Set((graph?.nodes || []).map(node => (node.config?.model || "auto").trim() || "auto"))];
+    if (models.length > 1) {
+      if (mixed) mixed.hidden = false;
+      select.value = "_mixed";
+    } else {
+      const common = models[0] || "auto";
+      if (![...select.options].some(opt => opt.value === common)) {
+        const customOpt = new Option(common,common);
+        const customAnchor = [...select.options].find(opt => opt.value === "_custom");
+        select.insertBefore(customOpt,customAnchor || null);
+      }
+      select.value = common;
+    }
+    select.disabled = graphBusy;
+  }
+  change("dock-model",async () => {
+    if (!graph || graphBusy) return;
+    let model = val("dock-model");
+    if (model === "_mixed") return;
+    if (model === "_custom") {
+      const current = [...new Set(graph.nodes.map(node => node.config?.model || ""))];
+      const seed = current.length === 1 && !["auto","local"].includes(current[0]) ? current[0] : "";
+      const entered = await askText("Custom Model ID",seed);
+      if (!entered?.trim()) { renderDockModel(); return; }
+      model = entered.trim();
+    }
+    const provider = inferProvider(model);
+    for (const node of graph.nodes) node.config = {...node.config,model,provider};
+    graph.dirty = true;
+    renderGraph();
+  });
   function renderKeyStatus(node) {
     const provider = inferProvider(node.config?.model || "");
     const cloud = ["openai","anthropic","gemini"].includes(provider);
@@ -1326,14 +1426,60 @@
     const ready = catalogProviders.includes(provider) || statusProviders.includes(provider);
     show("inspector-key-status", providers[provider] + " · " + t(ready ? "API key configured" : "API key required"));
   }
+  function positionPopover() {
+    const popover = $("node-popover");
+    const node = selectedNode();
+    if (popover.hidden || !node || page !== "acp") return;
+    const card = [...$("nodes").children].find(item => item.dataset.nodeId === node.id);
+    if (!card) return;
+    const acpRect = $("acp").getBoundingClientRect();
+    if (!acpRect.width || !acpRect.height) return;
+    const cardRect = card.getBoundingClientRect();
+    popover.style.maxHeight = "";
+    const popWidth = popover.offsetWidth || Math.min(300,acpRect.width - 24);
+    const naturalHeight = Math.min(popover.scrollHeight || popover.offsetHeight || 220,acpRect.height - 24);
+    const cardCenterX = (cardRect.left - acpRect.left) + cardRect.width / 2;
+    const maxLeft = Math.max(12,acpRect.width - popWidth - 12);
+    const left = Math.max(12,Math.min(maxLeft,cardCenterX - popWidth / 2));
+    const toolbar = document.querySelector(".graph-toolbar");
+    const minTop = toolbar ? (toolbar.offsetTop + toolbar.offsetHeight + 8) : 12;
+    const belowTop = (cardRect.bottom - acpRect.top) + 8;
+    const availBelow = acpRect.height - 12 - belowTop;
+    const availAbove = (cardRect.top - acpRect.top - 8) - minTop;
+    const dockClearLimit = acpRect.height - 68;
+    let top;
+    let maxHeight;
+    if (belowTop + naturalHeight <= dockClearLimit) {
+      top = Math.max(12,belowTop);
+      maxHeight = acpRect.height - 12 - top;
+    } else if (availAbove >= naturalHeight) {
+      maxHeight = Math.max(120,availAbove);
+      top = Math.max(12,(cardRect.top - acpRect.top) - naturalHeight - 8);
+    } else if (belowTop + naturalHeight <= acpRect.height - 12) {
+      top = Math.max(12,belowTop);
+      maxHeight = acpRect.height - 12 - top;
+    } else if (availAbove > availBelow && availAbove >= 120) {
+      maxHeight = Math.max(120,availAbove);
+      const usedHeight = Math.min(naturalHeight,maxHeight);
+      top = Math.max(12,(cardRect.top - acpRect.top) - usedHeight - 8);
+    } else if (availBelow >= 120) {
+      top = Math.max(12,belowTop);
+      maxHeight = Math.max(120,availBelow);
+    } else {
+      maxHeight = Math.max(120,acpRect.height - 24);
+      top = Math.max(12,Math.min(acpRect.height - Math.min(naturalHeight,maxHeight) - 12,belowTop));
+    }
+    popover.style.left = Math.round(left) + "px";
+    popover.style.top = Math.round(top) + "px";
+    popover.style.maxHeight = Math.round(maxHeight) + "px";
+  }
   function renderInspector() {
     const node = selectedNode();
-    $("node-inspector").hidden = !node;
-    $("acp").classList.toggle("inspecting",Boolean(node));
+    $("node-popover").hidden = !node;
     if (!node) return;
-    show("inspector-title",nodeTitle(node));
-    $("inspector-fields").disabled = graphBusy;
-    $("inspector-label").value = node.label || "";
+    show("popover-title",nodeTitle(node));
+    $("popover-fields").disabled = graphBusy;
+    $("inspector-label").value = node.label ? (defaultNodeLabels.has(node.label) ? t(node.label) : node.label) : "";
     const agent = node.config?.agent || "";
     const choices = [{id:"",name:t("Default / Auto")},{id:"local",name:agentName("local")}];
     for (const ide of ideTargets) {
@@ -1345,45 +1491,62 @@
     if (!choices.some(item => item.id === agent)) choices.push({id:agent,name:agentName(agent)});
     choose("inspector-agent",choices,item => item.id,item => item.name,agent);
     renderModelPresets(node);
-    $("inspector-model-custom").value = node.config?.model || "";
+    const customInput = $("inspector-model-custom");
+    customInput.value = node.config?.model || "";
+    customInput.hidden = val("inspector-model-preset") !== "_custom";
     $("inspector-prompt").value = node.config?.prompt || "";
     $("inspector-gate").checked = Boolean(node.requires_gate);
     $("inspector-delete").disabled = graph.nodes.length <= 1;
     renderKeyStatus(node);
+    positionPopover();
   }
   let inspectorTrigger;
-  function openInspector(node,field,trigger) {
-    if (trigger) inspectorTrigger = {id:node.id,field};
-    const opening = $("node-inspector").hidden;
+  function openInspector(node,field,trigger,key = "card") {
+    if (trigger) inspectorTrigger = {id:node.id,field,key};
+    const changingNode = selectedNodeId !== node.id;
     selectedNodeId = node.id;
+    setAcpMenu(false);
+    $("node-picker").hidden = true;
+    if (changingNode) $("node-more-options").open = false;
     for (const card of $("nodes").children) card.classList.toggle("selected",card.dataset.nodeId === node.id);
     renderInspector();
-    if (opening && trigger) revealNode(trigger);
     if (field === "model") {
-      $(val("inspector-model-preset") === "_custom" ? "inspector-model-custom" : "inspector-model-preset").focus();
+      $(val("inspector-model-preset") === "_custom" ? "inspector-model-custom" : "inspector-model-preset").focus({preventScroll:true});
     } else if (field) {
-      $(field).focus();
+      $(field).focus({preventScroll:true});
     }
+  }
+  function toggleNodePopover(node,key,field,card) {
+    if (!$("node-popover").hidden && selectedNodeId === node.id && inspectorTrigger?.key === key) {
+      closeInspector();
+      return;
+    }
+    openInspector(node,field,card,key);
   }
   function closeInspector() {
-    selectedNodeId = undefined;
-    renderGraph();
-    if (inspectorTrigger) {
-      const card = [...$("nodes").children].find(item => item.dataset.nodeId === inspectorTrigger.id);
-      (card?.querySelector(inspectorTrigger.field === "model" ? ".node-model" : ".node-agent") || $("graph")).focus({preventScroll:true});
-    }
+    const prev = inspectorTrigger;
     inspectorTrigger = undefined;
+    selectedNodeId = undefined;
+    $("node-popover").hidden = true;
+    for (const card of $("nodes").children) card.classList.remove("selected");
+    if (page === "acp" && prev) {
+      const card = [...$("nodes").children].find(item => item.dataset.nodeId === prev.id);
+      (card?.querySelector(prev.field === "model" ? ".node-model" : ".node-agent") || $("graph")).focus({preventScroll:true});
+    }
   }
-  click("inspector-close",closeInspector);
+  click("popover-close",closeInspector);
+  $("node-more-options").addEventListener("toggle",positionPopover);
   function editNode(update) {
     const node = selectedNode();
     if (!node || graphBusy) return;
     update(node);
     graph.dirty = true;
-    show("inspector-title",nodeTitle(node));
+    show("popover-title",nodeTitle(node));
     const card = [...$("nodes").children].find(item => item.dataset.nodeId === node.id);
     if (card) updateNodeCard(card,node);
     renderKeyStatus(node);
+    renderDockModel();
+    positionPopover();
   }
   $("inspector-label").addEventListener("input",() => editNode(node => { node.label = val("inspector-label"); }));
   $("inspector-prompt").addEventListener("input",() => editNode(node => { node.config = {...node.config,prompt:val("inspector-prompt")}; }));
@@ -1391,26 +1554,39 @@
   change("inspector-agent",() => editNode(node => {
     node.config = {...node.config,agent:val("inspector-agent")};
     renderModelPresets(node);
+    $("inspector-model-custom").hidden = val("inspector-model-preset") !== "_custom";
   }));
-  function editModel(model) {
+  function editModel(model,fromCustom = false) {
     editNode(node => {
       node.config = {...node.config,model,provider:inferProvider(model)};
-      renderModelPresets(node,false);
+      if (!fromCustom) {
+        renderModelPresets(node,false);
+        $("inspector-model-custom").hidden = val("inspector-model-preset") !== "_custom";
+      }
     });
   }
   change("inspector-model-preset",() => {
     const model = val("inspector-model-preset");
-    if (model === "_custom") { $("inspector-model-custom").focus(); $("inspector-model-custom").select(); return; }
-    $("inspector-model-custom").value = model;
+    const customInput = $("inspector-model-custom");
+    if (model === "_custom") {
+      customInput.hidden = false;
+      positionPopover();
+      customInput.focus();
+      customInput.select();
+      return;
+    }
+    customInput.hidden = true;
+    customInput.value = model;
     editModel(model);
   });
-  $("inspector-model-custom").addEventListener("input",() => editModel(val("inspector-model-custom").trim()));
+  $("inspector-model-custom").addEventListener("input",() => editModel(val("inspector-model-custom").trim(),true));
   click("inspector-apply-all",() => {
     const node = selectedNode();
     if (!node || graphBusy) return;
     const {agent = "",model = "",provider = inferProvider(model)} = node.config || {};
     for (const step of graph.nodes) step.config = {...step.config,agent,model,provider};
     graph.dirty = true;
+    closeInspector();
     renderGraph();
     notify("Model settings applied to all steps.");
   });
@@ -1419,10 +1595,9 @@
     if (model) return openKeys({source:"byok",provider:inferProvider(model),model});
   });
   function newGraph(name = defaultName,seed = true) {
-    const nodes = seed ? nodeDefaults.map((kind,index) => ({id:graphId(),kind,config:{x:positions[index][0],y:positions[index][1]}})) : [];
+    const nodes = seed ? nodeDefaults.map(([kind,label],index) => ({id:graphId(),kind,label,config:{x:positions[index][0],y:positions[index][1]}})) : [];
     const edges = nodes.slice(1).map((node,i) => ({source:nodes[i].id,target:node.id}));
-    if (seed) edges.push({source:nodes[3].id,target:nodes[2].id,branch:"reject",visualOnly:true});
-    return {draftId:graphId(),name,nodes,edges,status:"idle",dirty:true};
+    return {draftId:graphId(),name,nodes,edges,auto_approve:true,status:"idle",dirty:true};
   }
   async function loadGraphs() {
     const backend = asList(await ipc("workflow.list"),"workflows");
@@ -1436,7 +1611,7 @@
   }
   function updateGraphs() {
     choose("workflows",graphCache,item => item.draftId || item.id,item => item.name === defaultName ? t(defaultName) : item.name,graph.draftId || graph.id);
-    $("auto-approve").checked = Boolean(graph.auto_approve);
+    $("auto-approve").checked = graph.auto_approve !== false;
     $("unlimited-loops").checked = graph.loop_limit === null;
     $("loop-limit").value = graph.loop_limit ?? 3;
     $("loop-limit").disabled = on("unlimited-loops");
@@ -1454,7 +1629,7 @@
     for (const [key,value] of [["agent",agentName(node.config?.agent)],["model",node.config?.model || t("Auto")]]) {
       const chip = card.querySelector(".node-" + key);
       const label = t(key === "agent" ? "Agent" : "Model") + " · " + value;
-      chip.textContent = label;
+      chip.textContent = key === "model" ? label + " ▾" : label;
       chip.title = label;
     }
     const result = graph.node_outputs?.[node.id];
@@ -1473,7 +1648,7 @@
   const nodeTokens = node => graph.node_meta?.[node.id]?.tokens ?? node.tokens ?? 0;
   function renderGraph() {
     if (!graph) return;
-    for (const id of ["workflows","workflow-new","workflow-rename","workflow-delete","add-node","workflow-rollback"]) $(id).disabled = graphBusy;
+    for (const id of ["workflows","workflow-new","workflow-rename","workflow-delete","add-node","workflow-rollback","dock-model"]) $(id).disabled = graphBusy;
     const nodes = graph.nodes.map((node,i) => {
       const [kind,,,color] = nodeType(node);
       const pos = nodePosition(node,i);
@@ -1492,14 +1667,14 @@
         event.preventDefault();
       });
       card.addEventListener("click",event => {
-        if (!event.target.closest("header,button")) openInspector(node,undefined,card);
+        if (!event.target.closest("header,button")) openInspector(node,undefined,card,"card");
       });
       const chips = element("div",undefined,"node-chips");
       for (const [key,field] of [["agent","inspector-agent"],["model","model"]]) {
-        const chip = button("",() => openInspector(node,field,card));
+        const chip = button("",() => toggleNodePopover(node,key,field,card));
         chip.type = "button";
         chip.className = "node-chip node-" + key;
-        chip.setAttribute("aria-controls","node-inspector");
+        chip.setAttribute("aria-controls","node-popover");
         chips.append(chip);
       }
       card.append(head,chips,element("p"));
@@ -1519,6 +1694,8 @@
     });
     $("nodes").replaceChildren(...nodes);
     show("token-count",t("Total") + " · " + (graph.total_tokens ?? graph.nodes.reduce((sum,node) => sum + Number(nodeTokens(node)),0)) + " " + t("tok"));
+    renderProjectButton();
+    renderDockModel();
     renderEdges(); renderLog(); renderInspector();
   }
   function renderEdges() {
@@ -1545,17 +1722,7 @@
   function renderView() {
     $("world").style.transform = "translate(" + view.x + "px," + view.y + "px) scale(" + view.scale + ")";
     show("zoom-value",Math.round(view.scale * 100) + "%");
-  }
-  function revealNode(card) {
-    const viewport = $("graph").getBoundingClientRect();
-    const bounds = card.getBoundingClientRect();
-    const top = document.querySelector(".graph-toolbar").getBoundingClientRect().bottom + 14;
-    const compact = matchMedia("(max-width: 925px)").matches;
-    const bottom = viewport.bottom - (compact ? 14 : 74);
-    if (compact && bounds.height > bottom - top) { fitGraph(); return; }
-    view.x += Math.max(viewport.left + 14 - bounds.left, Math.min(0,viewport.right - 14 - bounds.right));
-    view.y += Math.max(top - bounds.top, Math.min(0,bottom - bounds.bottom));
-    renderView();
+    positionPopover();
   }
   function fitGraph() {
     const toolbar = document.querySelector(".graph-toolbar");
@@ -1564,14 +1731,15 @@
     if (!viewport.width) return;
     if (!graph?.nodes.length) { view = {x:35,y:150,scale:1}; renderView(); return; }
     const coords = graph.nodes.map(nodePosition);
+    const hasLoop = graph.edges.some(edge => edge.branch === "reject" || edge.branch === "loop");
     const loX = Math.min(...coords.map(item => item.x));
-    const loY = Math.min(...coords.map(item => item.y)) - 72;
+    const loY = Math.min(...coords.map(item => item.y)) - (hasLoop ? 72 : 0);
     const width = Math.max(...coords.map(item => item.x)) - loX + 222;
-    const height = Math.max(...coords.map(item => item.y)) - loY + 207;
+    const height = Math.max(...coords.map(item => item.y)) - loY + 180;
     const reserved = toolbar.offsetHeight + 28;
-    const bottom = matchMedia("(max-width: 925px)").matches && selectedNode() ? 12 : 78;
-    const scale = Math.max(.15,Math.min(1.1,(viewport.width - 52) / width,(viewport.height - reserved - bottom) / height));
-    view = {x:(viewport.width - width * scale) / 2 - loX * scale,y:reserved + Math.max(5,(viewport.height - reserved - bottom - height * scale) / 2) - loY * scale,scale};
+    const bottom = 78;
+    const scale = Math.max(.15,Math.min(1,(viewport.width - 52) / width,(viewport.height - reserved - bottom) / height));
+    view = {x:(viewport.width - width * scale) / 2 - loX * scale,y:reserved + Math.max(5,(viewport.height - reserved - bottom - height * scale) * .42) - loY * scale,scale};
     renderView();
   }
   function zoomGraph(factor,x,y) {
@@ -1587,7 +1755,18 @@
     if (page !== "acp") return;
     $("acp").style.setProperty("--toolbar-bottom",graphToolbar.offsetTop + graphToolbar.offsetHeight + 12 + "px");
     positionNodePicker();
+    positionPopover();
   }).observe(graphToolbar);
+  new ResizeObserver(() => {
+    if (page !== "acp") return;
+    positionNodePicker();
+    positionPopover();
+  }).observe($("acp"));
+  window.addEventListener("resize",() => {
+    if (page !== "acp") return;
+    positionNodePicker();
+    positionPopover();
+  });
   $("graph").addEventListener("wheel",event => {
     if (event.target.closest(".graph-node p")) return;
     event.preventDefault();
@@ -1609,6 +1788,7 @@
       node.config = {...node.config,x,y}; graph.dirty = true;
       card.style.left = x + "px"; card.style.top = y + "px";
       renderEdges();
+      if (node.id === selectedNodeId) positionPopover();
     } else {
       view.x = origin.x + dx; view.y = origin.y + dy; renderView();
     }
@@ -1616,7 +1796,7 @@
   $("graph").addEventListener("pointerup",() => {
     const drag = graphDrag;
     graphDrag = undefined;
-    if (drag?.node && !drag.moved) openInspector(drag.node,undefined,drag.card);
+    if (drag?.node && !drag.moved) openInspector(drag.node,undefined,drag.card,"card");
   });
   for (const type of ["pointercancel","lostpointercapture"]) $("graph").addEventListener(type,() => { graphDrag = undefined; });
   function addStep(kind,source) {
@@ -1649,6 +1829,7 @@
     const node = selectedNode();
     if (!node || graphBusy) return;
     selectedNodeId = addStep("agent",node).id;
+    $("node-more-options").open = true;
     renderGraph(); fitGraph();
     $("inspector-label").focus();
   });
@@ -1659,9 +1840,11 @@
     graph.edges = graph.edges.filter(edge => edge.source !== node.id && edge.target !== node.id);
     graph.dirty = true;
     closeInspector();
+    renderGraph();
   });
   click("add-node",() => {
     renderNodePicker();
+    setAcpMenu(false);
     $("node-picker").hidden = !$("node-picker").hidden;
     positionNodePicker();
   });
@@ -1702,7 +1885,7 @@
     if (!active) return;
     if (!active.project && !workspacePath) await loadIdes();
     const path = await askText("Project path",active.project || workspacePath);
-    if (path !== null) { active.project = path.trim(); active.dirty = true; }
+    if (path !== null) { active.project = path.trim(); active.dirty = true; renderProjectButton(); }
   });
   function renderLog() {
     $("log-lines").replaceChildren(...graphLog.map(labels => element("p",labels.map(label => t(label)).join(" · "))));
@@ -1737,7 +1920,7 @@
     graphBusy = true; $("workflow-form").querySelector("button").disabled = true; renderGraph();
     try {
       if (!graph.id || graph.dirty || task || (graph.loop_limit === undefined ? 3 : graph.loop_limit) !== loop_limit ||
-          Boolean(graph.auto_approve) !== auto_approve) {
+          (graph.auto_approve !== false) !== auto_approve) {
         if (!graph.nodes.length) {
           graph.nodes.push({id:graphId(),kind:"text",config:{x:0,y:0}});
         }
@@ -2121,6 +2304,16 @@ Open this screen in TetherPane.|Hãy mở màn hình này trong TetherPane.|Ouvr
 This action timed out.|Thao tác đã hết thời gian chờ.|Le délai de cette action a expiré.|Zeitlimit für diese Aktion überschritten.|操作がタイムアウトしました。|작업 시간이 초과되었습니다.|操作超时。
 Attachment data is incomplete.|Dữ liệu tệp đính kèm chưa đầy đủ.|Les données de la pièce jointe sont incomplètes.|Die Anhangsdaten sind unvollständig.|添付ファイルのデータが不完全です。|첨부 파일 데이터가 불완전합니다.|附件数据不完整。
 Local data cleared.|Đã xóa dữ liệu cục bộ.|Données locales effacées.|Lokale Daten gelöscht.|ローカルデータを消去しました。|로컬 데이터를 지웠습니다.|已清除本地数据。
+1. Plan|1. Điều phối|1. Planifier|1. Planen|1. 計画|1. 계획|1. 规划
+2. Execute|2. Thực thi|2. Exécuter|2. Ausführen|2. 実行|2. 실행|2. 执行
+3. Verify (QA)|3. Kiểm tra (QA)|3. Vérifier (QA)|3. Prüfen (QS)|3. 検証 (QA)|3. 검증 (QA)|3. 验证 (QA)
+Add Step|Thêm bước|Ajouter une étape|Schritt hinzufügen|ステップを追加|단계 추가|添加步骤
+More|Thêm|Plus|Mehr|その他|더 보기|更多
+Apply to All Steps|Áp dụng cho mọi bước|Appliquer à toutes les étapes|Auf alle Schritte anwenden|すべてのステップに適用|모든 단계에 적용|应用到所有步骤
+Step options|Tùy chọn bước|Options de l’étape|Schrittoptionen|ステップ設定|단계 옵션|步骤选项
+Mixed models|Nhiều mô hình|Modèles mixtes|Gemischte Modelle|混在モデル|혼합 모델|混合模型
+Assign a task to this workflow…|Giao nhiệm vụ cho quy trình này…|Assigner une tâche à ce flux…|Diesem Workflow eine Aufgabe zuweisen…|このワークフローにタスクを割り当て…|이 워크플로에 작업 지정…|为此工作流分配任务…
+Default model|Mô hình mặc định|Modèle par défaut|Standardmodell|既定のモデル|기본 모델|默认模型
 `.trim().split("\n").map(line => {const [key,...values] = line.split("|"); return [key,values];}));
   const langOrder = ["vi","fr","de","ja","ko","zh"];
   function t(text,locale = language) { return translations.get(text)?.[langOrder.indexOf(locale)] || text; }
@@ -2148,7 +2341,9 @@ Local data cleared.|Đã xóa dữ liệu cục bộ.|Données locales effacées
     renderQr();
     renderSharingButtons(); renderDisplays(); renderInvite(); renderLinks(); renderDevices();
     renderPlaybooks(); renderLog(); renderScanResults();
-    renderIdes(); renderWorkspace(); renderSessions(); renderMessages(); renderHardware(); renderGraph(); renderNodePicker();
+    renderIdes(); renderWorkspace(); renderSessions(); renderMessages(); renderHardware();
+    if (graph) updateGraphs(); else { renderProjectButton(); renderDockModel(); }
+    renderNodePicker();
     if (!chats.length) choose("chats",[{id:"",title:t("New conversation")}],item => item.id,item => item.title);
   }
 
