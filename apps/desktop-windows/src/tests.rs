@@ -57,14 +57,14 @@ async fn model_catalog_reports_configured_providers_without_exposing_keys() -> A
         .dispatch(
             "brain.configure",
             &json!({
-                "source":"byok","provider":"openai","model":"gpt-5.4","api_key":key
+                "source":"byok","provider":"openai","model":"gpt-fixture","api_key":key
             }),
         )
         .await?;
     let catalog = assistant.dispatch("model.catalog", &Value::Null).await?;
     assert_eq!(
         catalog["groups"]["openai"],
-        json!([{"id":"gpt-5.4","label":"gpt-5.4","provider":"openai","agent":"",
+        json!([{"id":"gpt-fixture","label":"gpt-fixture","provider":"openai","agent":"",
             "is_default":true,"reachable":true}])
     );
     assert!(catalog["groups"].get("auto").is_none());
@@ -328,21 +328,426 @@ async fn reg_claude_offline_localhost_proxy_fails_fast() -> AppResult<()> {
     Ok(())
 }
 
+fn claude_target(scan: &Value) -> &Value {
+    scan["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|target| target["id"] == "claude_code")
+        .unwrap()
+}
+
+fn claude_entries(catalog: &Value) -> Vec<(&str, &str, bool)> {
+    catalog["groups"]["claude_code"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| {
+            (
+                model["id"].as_str().unwrap(),
+                model["label"].as_str().unwrap(),
+                model["is_default"] == true,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn reg_claude_model_settings_and_remote_endpoint_are_discovered_without_secrets(
+) -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let assistant = Assistant::open(temp.path().to_owned(), true)?;
+    let home = temp.path().join("ide-config");
+    fs::create_dir_all(home.join("bin"))?;
+    fs::write(home.join("bin/claude.exe"), [])?;
+    fs::create_dir(home.join(".claude"))?;
+    let settings = home.join(".claude/settings.json");
+    let secret = "fixture-auth-token-must-never-appear";
+    // The live host layout: a remote proxy, a token, and modelSettings without a model.
+    fs::write(
+        &settings,
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://api.xingchiapi.com",
+                "ANTHROPIC_AUTH_TOKEN": secret,
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+            },
+            "modelSettings": {"claude-opus-5-5": {"effortLevel": "xhigh"}},
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "orca-agent-hook.exe"}]}]}
+        })
+        .to_string(),
+    )?;
+    let catalog = assistant.dispatch("model.catalog", &Value::Null).await?;
+    assert_eq!(
+        catalog["groups"]["claude_code"][0],
+        json!({"id":"claude-opus-5-5","label":"claude-opus-5-5 (xhigh effort)",
+            "provider":"claude_code","agent":"claude_code","is_default":false,"reachable":true})
+    );
+    assert_eq!(
+        claude_entries(&catalog),
+        [
+            ("claude-opus-5-5", "claude-opus-5-5 (xhigh effort)", false),
+            ("sonnet", "sonnet", false),
+            ("opus", "opus", false),
+            ("haiku", "haiku", false),
+        ]
+    );
+    assert!(catalog["groups"]["claude_code"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|model| model["reachable"] == true));
+    let scan = assistant.dispatch("ide.scan", &Value::Null).await?;
+    let claude = claude_target(&scan);
+    assert_eq!(claude["installed"], true);
+    assert_eq!(claude["endpoint_reachable"], true);
+    assert_eq!(claude["endpoint_url"], "https://api.xingchiapi.com/");
+    assert!(claude["configured_model"].is_null());
+    let status = assistant.status()?;
+    for output in [&catalog, &scan, &status] {
+        let output = output.to_string();
+        assert!(!output.contains(secret) && !output.contains("ANTHROPIC_AUTH_TOKEN"));
+    }
+
+    // ANTHROPIC_MODEL outranks the settings model, and repeated IDs are listed once.
+    fs::write(
+        &settings,
+        json!({
+            "model": "sonnet",
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://api.xingchiapi.com",
+                "ANTHROPIC_AUTH_TOKEN": secret,
+                "ANTHROPIC_MODEL": "claude-opus-5-5",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL": "claude-fable-5-2"
+            },
+            "modelSettings": {"claude-opus-5-5": {"effortLevel": "xhigh"}, "claude-sonnet-5-5": {}}
+        })
+        .to_string(),
+    )?;
+    let catalog = assistant.dispatch("model.catalog", &Value::Null).await?;
+    assert_eq!(
+        claude_entries(&catalog),
+        [
+            ("claude-opus-5-5", "claude-opus-5-5 (xhigh effort)", true),
+            ("sonnet", "sonnet", false),
+            ("claude-sonnet-5-5", "claude-sonnet-5-5", false),
+            ("opus", "claude-opus-5-5 (opus)", false),
+            ("haiku", "haiku", false),
+            ("fable", "claude-fable-5-2 (fable)", false),
+            ("claude-fable-5-2", "claude-fable-5-2", false),
+        ]
+    );
+    let scan = assistant.dispatch("ide.scan", &Value::Null).await?;
+    assert_eq!(claude_target(&scan)["configured_model"], "claude-opus-5-5");
+    assert!(!catalog.to_string().contains(secret) && !scan.to_string().contains(secret));
+    Ok(())
+}
+
+#[test]
+fn reg_claude_preflight_probes_only_loopback_endpoints() -> AppResult<()> {
+    use std::time::{Duration, Instant};
+
+    let open = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let open_port = open.local_addr()?.port();
+    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    for url in [
+        format!("http://localhost:{closed_port}/v1"),
+        format!("http://127.0.0.1:{closed_port}"),
+        format!("http://[::1]:{closed_port}/v1"),
+    ] {
+        let started = Instant::now();
+        let endpoint = automation::claude_endpoint(&url).unwrap();
+        assert!(!endpoint.reachable, "{url} has no listener");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{url} probe was slow"
+        );
+        assert_eq!(endpoint.url.trim_end_matches('/'), url);
+    }
+    for url in [
+        format!("http://127.0.0.1:{open_port}/v1"),
+        format!("http://localhost:{open_port}"),
+    ] {
+        assert!(
+            automation::claude_endpoint(&url).unwrap().reachable,
+            "{url}"
+        );
+    }
+    // A probe of these hosts would fail or time out, so passing quickly shows none ran.
+    let started = Instant::now();
+    for url in [
+        "https://api.xingchiapi.com",
+        "http://192.0.2.1:9/v1",
+        "https://proxy.invalid/v1",
+    ] {
+        assert!(automation::claude_endpoint(url).unwrap().reachable, "{url}");
+    }
+    assert!(started.elapsed() < Duration::from_millis(90));
+    let endpoint = automation::claude_endpoint(
+        "https://user:fixture-secret@proxy.example.com/v1?key=fixture-secret#fixture-secret",
+    )
+    .unwrap();
+    assert_eq!(endpoint.url, "https://proxy.example.com/v1");
+    assert!(automation::claude_endpoint("not a url").is_none());
+    Ok(())
+}
+
+#[test]
+fn reg_claude_cli_argv_environment_and_window_flags() -> AppResult<()> {
+    use std::{ffi::OsStr, path::Path};
+
+    let args = |model, dir| {
+        automation::claude_args(model, dir)
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let base = [
+        "-p",
+        "--output-format",
+        "json",
+        "--no-session-persistence",
+        "--safe-mode",
+        "--permission-mode",
+        "acceptEdits",
+    ];
+    let project = Path::new(r"C:\work\project folder");
+    let mut expected = base.to_vec();
+    expected.extend([
+        "--model",
+        "claude-opus-5-5",
+        "--add-dir",
+        r"C:\work\project folder",
+        "--",
+    ]);
+    assert_eq!(args(Some("claude-opus-5-5"), Some(project)), expected);
+    let mut expected = base.to_vec();
+    expected.push("--");
+    assert_eq!(args(None, None), expected);
+
+    let root = tempfile::tempdir()?;
+    let command = automation::agent_command(Path::new("claude.exe"), root.path());
+    let command = command.as_std();
+    let removed: Vec<_> = command
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(key, _)| key)
+        .collect();
+    for name in ["CLAUDECODE", "ORCA_TERMINAL_HANDLE"] {
+        assert!(
+            removed.contains(&OsStr::new(name)),
+            "{name} reached the CLI"
+        );
+    }
+    assert_eq!(command.get_current_dir(), Some(root.path()));
+    #[cfg(windows)]
+    assert_eq!(automation::CREATE_NO_WINDOW, 0x0800_0000);
+    Ok(())
+}
+
+#[test]
+fn reg_claude_json_result_parsing_tokens_and_errors() -> AppResult<()> {
+    // The shape `claude -p --output-format json` printed on the live host.
+    let live = json!({
+        "type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"42",
+        "session_id":"00000000-0000-0000-0000-000000000000","total_cost_usd":0.126127,
+        "usage":{"input_tokens":14163,"cache_creation_input_tokens":13891,
+            "cache_read_input_tokens":0,"output_tokens":1,
+            "server_tool_use":{"web_search_requests":0},"service_tier":"standard"},
+        "modelUsage":{"claude-opus-5-5":{"inputTokens":14163,"outputTokens":1,
+            "cacheReadInputTokens":0,"cacheCreationInputTokens":13891,"costUSD":0.126127}},
+        "permission_denials":[],"terminal_reason":"completed","api_error_status":null
+    });
+    let result = automation::claude_result(&format!("{live}\n")).unwrap();
+    assert_eq!(
+        automation::claude_turn(&result, "claude-opus-5-5")?,
+        ("42".into(), "claude-opus-5-5".into(), Some(28_055))
+    );
+    // Aliases and automatic selection report the model that answered.
+    assert_eq!(
+        automation::claude_turn(&result, "opus")?.1,
+        "claude-opus-5-5"
+    );
+    assert_eq!(automation::claude_turn(&result, "")?.1, "claude-opus-5-5");
+
+    let mut fallback = live.clone();
+    fallback["usage"] = json!({"input_tokens":0,"output_tokens":0});
+    fallback["modelUsage"]["claude-haiku-fixture"] = json!({"inputTokens":10,"outputTokens":0});
+    assert_eq!(
+        automation::claude_turn(&fallback, "")?,
+        ("42".into(), "claude-opus-5-5".into(), Some(28_065))
+    );
+    fallback.as_object_mut().unwrap().remove("usage");
+    assert_eq!(automation::claude_turn(&fallback, "")?.2, Some(28_065));
+
+    let verbose = json!([{"type":"system","subtype":"init"}, {"type":"assistant"}, live]);
+    assert_eq!(
+        automation::claude_result(&verbose.to_string()),
+        Some(live.clone())
+    );
+    let logged = format!("Warning: fixture log line\n{live}\n");
+    assert_eq!(automation::claude_result(&logged), Some(live));
+    assert!(automation::claude_result("not json").is_none());
+    assert!(automation::claude_result(r#"{"type":"assistant"}"#).is_none());
+
+    let failure = json!({"type":"result","subtype":"success","is_error":true,
+        "api_error_status":404,"usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{},
+        "result":"There's an issue with the selected model (missing). Key sk-fixture-secret failed."});
+    assert_eq!(
+        automation::claude_turn(&failure, "missing")
+            .unwrap_err()
+            .to_string(),
+        "claude_code returned an error: There's an issue with the selected model (missing). Key [redacted] failed."
+    );
+    for (failure, detail) in [
+        (
+            json!({"type":"result","subtype":"error_during_execution","is_error":true,
+                "errors":["Tool failed"]}),
+            "Tool failed",
+        ),
+        (
+            json!({"type":"result","subtype":"error_max_turns","is_error":false}),
+            "error_max_turns",
+        ),
+    ] {
+        assert_eq!(
+            automation::claude_turn(&failure, "")
+                .unwrap_err()
+                .to_string(),
+            format!("claude_code returned an error: {detail}")
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn reg_claude_cli_subprocess_closed_stdin_clean_env_and_json_result() -> AppResult<()> {
+    // Nested CLIs must not inherit these even when TetherPane runs inside Claude or Orca.
+    std::env::set_var("CLAUDECODE", "1");
+    std::env::set_var("ORCA_TERMINAL_HANDLE", "fixture-terminal");
+    let temp = tempfile::tempdir()?;
+    let assistant = Assistant::open(temp.path().to_owned(), true)?;
+    let home = temp.path().join("ide-config");
+    let project = temp.path().join("claude project");
+    fs::create_dir_all(home.join("bin"))?;
+    fs::create_dir_all(home.join(".claude"))?;
+    fs::create_dir(&project)?;
+    fs::write(project.join("workflow-project.marker"), [])?;
+    fs::write(
+        home.join(".claude/settings.json"),
+        json!({
+            "env":{"ANTHROPIC_BASE_URL":"https://api.xingchiapi.com",
+                "ANTHROPIC_AUTH_TOKEN":"fixture-auth-token"},
+            "modelSettings":{"claude-opus-5-5":{"effortLevel":"xhigh"}}
+        })
+        .to_string(),
+    )?;
+    fs::write(
+        home.join("bin/claude.cmd"),
+        r#"@echo off
+setlocal
+set /p "input="
+if not errorlevel 1 exit /b 30
+if defined CLAUDECODE exit /b 31
+if defined ORCA_TERMINAL_HANDLE exit /b 32
+if "%~1" neq "-p" exit /b 33
+if "%~2" neq "--output-format" exit /b 34
+if "%~3" neq "json" exit /b 35
+if "%~4" neq "--no-session-persistence" exit /b 36
+if "%~5" neq "--safe-mode" exit /b 37
+set "model="
+set "dir="
+:args
+if "%~1"=="" exit /b 38
+if "%~1"=="--model" set "model=%~2"
+if "%~1"=="--add-dir" set "dir=%~2"
+if "%~1"=="--" goto prompt
+shift
+goto args
+:prompt
+if "%~2"=="" exit /b 39
+if defined dir if not exist "%dir%\workflow-project.marker" exit /b 40
+if "%model%"=="tetherpane-missing-model" goto failure
+echo {"type":"result","subtype":"success","is_error":false,"result":"42","usage":{"input_tokens":3,"cache_creation_input_tokens":5,"cache_read_input_tokens":7,"output_tokens":2},"modelUsage":{"claude-haiku-fixture":{"inputTokens":1,"outputTokens":0},"claude-opus-5-5":{"inputTokens":3,"outputTokens":2}}}
+exit /b 0
+:failure
+echo {"type":"result","subtype":"success","is_error":true,"api_error_status":404,"result":"There's an issue with the selected model (tetherpane-missing-model).","usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{}}
+exit /b 1
+"#
+        .replace('\n', "\r\n"),
+    )?;
+    let meta = json!({"agent":"claude_code","model":"claude-opus-5-5","provider":"claude_code",
+        "source":"local","tokens":17});
+    assistant
+        .dispatch(
+            "brain.configure",
+            &json!({"source":"local","provider":"anthropic","model":"claude-opus-5-5"}),
+        )
+        .await?;
+    let mut reply = assistant
+        .dispatch(
+            "brain.reply",
+            &json!({"agent":"claude_code","prompt":"Reply with only 42"}),
+        )
+        .await?;
+    assert_eq!(
+        reply.as_object_mut().unwrap().remove("reply_text"),
+        Some(json!("42"))
+    );
+    assert_eq!(reply, meta);
+
+    let step = |model: &str| {
+        json!({"name":"Claude step","nodes":[{"id":"answer","kind":"agent",
+            "config":{"agent":"claude_code","model":model,"prompt":"Reply with only 42"}}],"edges":[]})
+    };
+    let graph = assistant
+        .dispatch("workflow.create", &step("claude-opus-5-5"))
+        .await?;
+    let run = assistant
+        .dispatch(
+            "workflow.run",
+            &json!({"id":graph["id"],"project":project,"prompt":"Reply with only 42"}),
+        )
+        .await?;
+    assert_eq!(run["node_outputs"]["answer"], "42");
+    assert_eq!(run["node_meta"]["answer"], meta);
+    assert_eq!(run["total_tokens"], 17);
+    for (model, error) in [
+        (
+            "tetherpane-missing-model",
+            "claude_code returned an error: There's an issue with the selected model (tetherpane-missing-model).",
+        ),
+        ("--dangerously-skip-permissions", "Invalid model ID for claude_code"),
+    ] {
+        let graph = assistant.dispatch("workflow.create", &step(model)).await?;
+        let failed = assistant
+            .dispatch("workflow.run", &json!({"id":graph["id"]}))
+            .await
+            .unwrap_err();
+        assert_eq!(failed.to_string(), error);
+    }
+    Ok(())
+}
+
 #[test]
 fn ide_scan_extracts_only_valid_top_level_models() -> AppResult<()> {
     let dir = tempfile::tempdir()?;
     for (path, contents) in [
         (
             ".codex/config.toml",
-            "model = ' gpt-5.4 '\n[auth]\ntoken = 'fixture-secret'",
+            "model = ' gpt-fixture '\n[auth]\ntoken = 'fixture-secret'",
         ),
         (
             ".claude/settings.json",
-            r#"{"model":"claude-opus-4-6","api_key":"fixture-secret"}"#,
+            r#"{"model":"claude-fixture","api_key":"fixture-secret"}"#,
         ),
         (
             ".gemini/settings.json",
-            r#"{"model":"gemini-2.5-pro with spaces"}"#,
+            r#"{"model":"gemini-fixture with spaces"}"#,
         ),
         (
             ".gemini/antigravity/mcp_config.json",
@@ -365,8 +770,8 @@ fn ide_scan_extracts_only_valid_top_level_models() -> AppResult<()> {
     let result = automation::scan_ides(dir.path(), std::path::Path::new("TetherPane.exe"), true)?;
     let targets = result["targets"].as_array().unwrap();
     let model = |id| &targets.iter().find(|target| target["id"] == id).unwrap()["configured_model"];
-    assert_eq!(model("codex"), "gpt-5.4");
-    assert_eq!(model("claude_code"), "claude-opus-4-6");
+    assert_eq!(model("codex"), "gpt-fixture");
+    assert_eq!(model("claude_code"), "claude-fixture");
     assert_eq!(model("antigravity"), "models/gemini-2.5-flash");
     for id in ["gemini_cli", "cursor", "windsurf", "auggie_cli", "opencode"] {
         assert!(model(id).is_null());
@@ -381,8 +786,8 @@ async fn workflow_save_and_create_update_in_place_and_run_node_models() -> AppRe
     let assistant = Assistant::open(dir.path().to_owned(), true)?;
     let mut definition = json!({
         "name":"Original", "nodes":[
-            {"id":"draft","kind":"agent","config":{"agent":"codex","model":"gpt-5.4","prompt":"Original draft"}},
-            {"id":"review","kind":"agent","requires_gate":true,"config":{"agent":"claude_code","model":"claude-opus-4-6","prompt":"Review"}},
+            {"id":"draft","kind":"agent","config":{"agent":"codex","model":"gpt-fixture","prompt":"Original draft"}},
+            {"id":"review","kind":"agent","requires_gate":true,"config":{"agent":"claude_code","model":"claude-fixture","prompt":"Review"}},
             {"id":"report","kind":"output","config":{"agent":"custom","model":"deepseek-r1","prompt":"Report"}}
         ],
         "edges":[{"source":"draft","target":"review"}],
@@ -443,8 +848,8 @@ async fn workflow_save_and_create_update_in_place_and_run_node_models() -> AppRe
         "Report\nReview\nTransient draft"
     );
     let total: u64 = [
-        ("draft", "codex", "gpt-5.4", "openai"),
-        ("review", "claude_code", "claude-opus-4-6", "anthropic"),
+        ("draft", "codex", "gpt-fixture", "openai"),
+        ("review", "claude_code", "claude-fixture", "anthropic"),
         ("report", "custom", "deepseek-r1", "local"),
     ]
     .into_iter()

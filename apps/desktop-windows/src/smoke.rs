@@ -795,7 +795,7 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
     edited["id"] = id.clone();
     edited["name"] = json!("Review saved in place");
     edited["nodes"][0]["config"]["agent"] = json!("codex");
-    edited["nodes"][0]["config"]["model"] = json!("gpt-5.4");
+    edited["nodes"][0]["config"]["model"] = json!("gpt-fixture");
     let saved = ask(app, "workflow.save", edited).await?;
     require(
         saved["id"] == *id
@@ -816,7 +816,7 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
     require(
         completed["status"] == "completed"
             && completed["node_outputs"]["gate"] == "[redacted]"
-            && completed["node_meta"]["read"]["model"] == "gpt-5.4"
+            && completed["node_meta"]["read"]["model"] == "gpt-fixture"
             && completed["total_tokens"]
                 .as_u64()
                 .is_some_and(|count| count > 0),
