@@ -244,9 +244,41 @@ object WireNumberSerializer : KSerializer<Double> {
     override fun deserialize(decoder: Decoder): Double = decoder.decodeDouble()
 }
 
+/** Modifier state for a key event, mirroring `crates/protocol::KeyModifiers`. */
+@Serializable
+data class KeyModifiersDto(
+    val ctrl: Boolean = false,
+    val alt: Boolean = false,
+    val shift: Boolean = false,
+    val meta: Boolean = false,
+) {
+    /** Key codes to hold down around a shortcut, in press order. */
+    fun heldKeyCodes(): List<String> = buildList {
+        if (ctrl) add("ControlLeft")
+        if (alt) add("AltLeft")
+        if (shift) add("ShiftLeft")
+        if (meta) add("MetaLeft")
+    }
+
+    companion object {
+        /** Builds modifiers from names like `ctrl`, `alt`, `shift`, `meta`/`win`; unknown names are ignored. */
+        fun fromNames(names: List<String>): KeyModifiersDto {
+            val set = names.map { it.trim().lowercase() }.toSet()
+            return KeyModifiersDto(
+                ctrl = "ctrl" in set || "control" in set,
+                alt = "alt" in set || "option" in set,
+                shift = "shift" in set,
+                meta = "meta" in set || "win" in set || "super" in set || "cmd" in set,
+            )
+        }
+    }
+}
+
 /**
  * One input event, mirroring `crates/protocol::InputEvent` (`kind`-tagged). `mouse_btn` carries
- * `button` + `pressed`; `wheel` carries integer `dx`/`dy` in Windows wheel units (120 per notch).
+ * `button` + `pressed`; `wheel` carries integer `dx`/`dy` in Windows wheel units (120 per notch);
+ * `key` carries a named `code` (`KeyC`, `Escape`, ...) + `pressed` + a [KeyModifiersDto];
+ * `text` carries the string in `text`.
  */
 @Serializable
 data class InputEventDto(
@@ -257,12 +289,9 @@ data class InputEventDto(
     @Serializable(with = WireNumberSerializer::class) val dy: Double? = null,
     val button: String? = null,
     val pressed: Boolean? = null,
-    val action: String? = null,
-    val key: String? = null,
-    val code: Int? = null,
+    val code: String? = null,
     val text: String? = null,
-    val utf8: String? = null,
-    val modifiers: List<String>? = null,
+    val modifiers: KeyModifiersDto? = null,
     val pressure: Double? = null,
     val tilt: Double? = null,
     val orientation: Double? = null,
@@ -287,14 +316,43 @@ data class InputEventDto(
         fun wheel(dx: Int, dy: Int) =
             InputEventDto(kind = KIND_WHEEL, dx = dx.toDouble(), dy = dy.toDouble())
 
-        fun key(key: String, action: String, code: Int? = null, modifiers: List<String>? = null) =
-            InputEventDto(kind = KIND_KEY, key = key, action = action, code = code, modifiers = modifiers)
+        fun key(code: String, pressed: Boolean, modifiers: KeyModifiersDto? = null) =
+            InputEventDto(kind = KIND_KEY, code = code, pressed = pressed, modifiers = modifiers)
+
+        /**
+         * Canonical key code for a shortcut key name: single letters become `KeyX`, single digits
+         * `DigitN`, a space `Space`; named keys (`Escape`, `Tab`, `Meta`, ...) pass through.
+         */
+        fun canonicalKeyCode(name: String): String = when {
+            name == " " -> "Space"
+            name.length == 1 && name[0] in 'a'..'z' -> "Key" + name.uppercase()
+            name.length == 1 && name[0] in 'A'..'Z' -> "Key$name"
+            name.length == 1 && name[0] in '0'..'9' -> "Digit$name"
+            else -> name.trim()
+        }
+
+        /**
+         * Full press/release sequence for a shortcut: modifiers down, key down, key up, modifiers
+         * up (reverse order). The host injects only `code`/`pressed`, so modifiers are sent as keys.
+         */
+        fun shortcut(keyName: String, modifierNames: List<String> = emptyList()): List<InputEventDto> {
+            val mods = KeyModifiersDto.fromNames(modifierNames)
+            val code = canonicalKeyCode(keyName)
+            val held = mods.heldKeyCodes()
+            val attached = mods.takeIf { held.isNotEmpty() }
+            return buildList {
+                held.forEach { add(key(it, pressed = true, modifiers = attached)) }
+                add(key(code, pressed = true, modifiers = attached))
+                add(key(code, pressed = false, modifiers = attached))
+                held.asReversed().forEach { add(key(it, pressed = false, modifiers = attached)) }
+            }
+        }
 
         fun text(text: String) =
-            InputEventDto(kind = KIND_TEXT, utf8 = text)
+            InputEventDto(kind = KIND_TEXT, text = text)
 
         fun utf8Text(utf8: String) =
-            InputEventDto(kind = KIND_TEXT, utf8 = utf8)
+            InputEventDto(kind = KIND_TEXT, text = utf8)
 
         fun stylus(
             x: Double,

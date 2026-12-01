@@ -405,8 +405,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun sendShortcutKey(keyName: String, modifiers: List<String> = emptyList()) {
-        transportClient.sendInput(InputEventDto.key(key = keyName, action = "down", modifiers = modifiers))
-        transportClient.sendInput(InputEventDto.key(key = keyName, action = "up", modifiers = modifiers))
+        InputEventDto.shortcut(keyName, modifiers).forEach { transportClient.sendInput(it) }
     }
 
     fun setInputMode(mode: InputMode) {

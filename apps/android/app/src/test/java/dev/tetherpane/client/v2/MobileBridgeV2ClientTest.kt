@@ -2,6 +2,7 @@ package dev.tetherpane.client.v2
 
 import dev.tetherpane.client.core.InputEventDto
 import dev.tetherpane.client.core.InputFrame
+import dev.tetherpane.client.core.KeyModifiersDto
 import dev.tetherpane.client.core.WireProtocol
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -261,5 +262,65 @@ class MobileBridgeV2ClientTest {
         val event = JSONObject(raw)
         assertEquals(0.125, event.getDouble("dx"), 0.0)
         assertEquals(-2, event.getInt("dy"))
+    }
+
+    // Key events must match crates/protocol::InputEvent::Key: named `code`, `pressed`, and a
+    // `{ctrl, alt, shift, meta}` modifier object. Legacy `key` / `action` / list modifiers must not be sent.
+
+    @Test
+    fun keySerializesCanonicalCodePressedAndModifierObject() {
+        val frame = JSONObject(
+            WireProtocol.encodeTextFrame(
+                InputFrame(seq = 5L, event = InputEventDto.key("KeyC", pressed = true, modifiers = KeyModifiersDto(ctrl = true))),
+            ),
+        )
+        val event = frame.getJSONObject("event")
+        assertEquals("key", event.getString("kind"))
+        assertTrue(event.get("code") is String)
+        assertEquals("KeyC", event.getString("code"))
+        assertEquals(true, event.get("pressed"))
+        val mods = event.getJSONObject("modifiers")
+        assertEquals(true, mods.getBoolean("ctrl"))
+        assertEquals(false, mods.getBoolean("alt"))
+        assertEquals(false, mods.getBoolean("shift"))
+        assertEquals(false, mods.getBoolean("meta"))
+        assertFalse(event.has("key"))
+        assertFalse(event.has("action"))
+
+        val plain = JSONObject(WireProtocol.json.encodeToString(InputEventDto.serializer(), InputEventDto.key("Escape", pressed = false)))
+        assertEquals("Escape", plain.getString("code"))
+        assertEquals(false, plain.get("pressed"))
+        assertFalse(plain.has("modifiers"))
+    }
+
+    @Test
+    fun shortcutWrapsKeyInModifierPressesWithCanonicalCodes() {
+        val events = InputEventDto.shortcut("c", listOf("ctrl"))
+        assertEquals(listOf("ControlLeft", "KeyC", "KeyC", "ControlLeft"), events.map { it.code })
+        assertEquals(listOf(true, true, false, false), events.map { it.pressed })
+        assertTrue(events.all { it.kind == InputEventDto.KIND_KEY && it.modifiers == KeyModifiersDto(ctrl = true) })
+
+        val altTab = InputEventDto.shortcut("Tab", listOf("alt"))
+        assertEquals(listOf("AltLeft", "Tab", "Tab", "AltLeft"), altTab.map { it.code })
+
+        val esc = InputEventDto.shortcut("Escape")
+        assertEquals(listOf("Escape", "Escape"), esc.map { it.code })
+        assertEquals(listOf(true, false), esc.map { it.pressed })
+        assertNull(esc[0].modifiers)
+
+        assertEquals("Digit7", InputEventDto.canonicalKeyCode("7"))
+        assertEquals("KeyV", InputEventDto.canonicalKeyCode("V"))
+        assertEquals("Space", InputEventDto.canonicalKeyCode(" "))
+        assertEquals("Delete", InputEventDto.canonicalKeyCode("Delete"))
+        assertEquals(KeyModifiersDto(alt = true, meta = true), KeyModifiersDto.fromNames(listOf("Alt", "win", "bogus")))
+    }
+
+    @Test
+    fun textSerializesUnderTextKey() {
+        val raw = WireProtocol.json.encodeToString(InputEventDto.serializer(), InputEventDto.utf8Text("Xin chào 🚀"))
+        val event = JSONObject(raw)
+        assertEquals("text", event.getString("kind"))
+        assertEquals("Xin chào 🚀", event.getString("text"))
+        assertFalse(event.has("utf8"))
     }
 }

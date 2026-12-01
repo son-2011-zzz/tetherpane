@@ -254,17 +254,18 @@ class VoiceChatClientTest {
         val event = GestureController.buildUtf8TextEvent(mixedUnicode)
         assertNotNull(event)
         assertEquals(InputEventDto.KIND_TEXT, event!!.kind)
-        assertEquals(mixedUnicode, event.utf8)
+        assertEquals(mixedUnicode, event.text)
 
         val frame = InputFrame(seq = 42L, event = event)
         val encoded = WireProtocol.encodeTextFrame(frame)
         assertTrue(encoded.contains("\"type\":\"input\""))
         assertTrue(encoded.contains("\"kind\":\"text\""))
-        assertTrue(encoded.contains("\"utf8\":\"$mixedUnicode\""))
+        assertTrue(encoded.contains("\"text\":\"$mixedUnicode\""))
+        assertFalse(encoded.contains("\"utf8\""))
 
         val decoded = WireProtocol.decodeTextFrame(encoded) as InputFrame
         assertEquals(42L, decoded.seq)
-        assertEquals(mixedUnicode, decoded.event.utf8)
+        assertEquals(mixedUnicode, decoded.event.text)
     }
 
     @Test

@@ -66,7 +66,7 @@ class GestureController(
 
         /**
          * Entrepreneur Fix #6: UTF-8 IME-safe text input event builder.
-         * Preserves Vietnamese diacritics, CJK, and emoji as `{"kind":"text","utf8":"..."}`
+         * Preserves Vietnamese diacritics, CJK, and emoji as `{"kind":"text","text":"..."}`
          * so remote typing works reliably regardless of the host Windows keyboard locale.
          */
         fun buildUtf8TextEvent(rawText: String): InputEventDto? {
