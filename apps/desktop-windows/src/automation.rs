@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
+    io::Read,
     path::Path,
     sync::LazyLock,
 };
@@ -188,6 +189,93 @@ impl BrainConfig {
     }
 }
 
+pub const CLOUD_PROVIDERS: [&str; 3] = ["gemini", "openai", "anthropic"];
+
+pub fn provider_env_key(provider: &str) -> Option<zeroize::Zeroizing<String>> {
+    let name = match provider {
+        "gemini" => "GEMINI_API_KEY",
+        "openai" => "OPENAI_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        _ => return None,
+    };
+    std::env::var(name)
+        .ok()
+        .map(zeroize::Zeroizing::new)
+        .filter(|key| !key.trim().is_empty())
+}
+
+pub fn infer_provider(model: &str, provider_hint: &str) -> &'static str {
+    match provider_hint {
+        "gemini" => return "gemini",
+        "openai" => return "openai",
+        "anthropic" => return "anthropic",
+        "local" => return "local",
+        _ => {}
+    }
+    let model = model.to_ascii_lowercase();
+    if ["gpt-", "o1", "o3", "o4", "codex"]
+        .iter()
+        .any(|prefix| model.starts_with(prefix))
+    {
+        "openai"
+    } else if model.starts_with("claude-") {
+        "anthropic"
+    } else if model.starts_with("gemini-") {
+        "gemini"
+    } else {
+        "local"
+    }
+}
+
+pub fn model_groups() -> Value {
+    let groups: BTreeMap<_, _> = [
+        ("auto", &[("auto", "Auto (Follow Agent)")][..]),
+        (
+            "local",
+            &[
+                ("local", "Local Offline Engine"),
+                ("qwen3-vl-2b", "Qwen3-VL 2B (Vision)"),
+                ("gui-owl-4b", "GUI-Owl 4B (Desktop)"),
+            ],
+        ),
+        (
+            "openai",
+            &[
+                ("gpt-5.4", "GPT-5.4"),
+                ("gpt-5.3-codex", "GPT-5.3 Codex"),
+                ("gpt-4.1", "GPT-4.1"),
+                ("o4-mini", "o4-mini"),
+                ("gpt-4o-mini", "GPT-4o mini"),
+            ],
+        ),
+        (
+            "anthropic",
+            &[
+                ("claude-opus-4-6", "Claude Opus 4.6"),
+                ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+                ("claude-haiku-4-5", "Claude Haiku 4.5"),
+            ],
+        ),
+        (
+            "gemini",
+            &[
+                ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+                ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+            ],
+        ),
+    ]
+    .into_iter()
+    .map(|(provider, models)| {
+        let entries: Vec<_> = models
+            .iter()
+            .map(|(id, label)| json!({"id": id, "label": label, "provider": provider}))
+            .collect();
+        (provider, entries)
+    })
+    .collect();
+    json!(groups)
+}
+
 pub async fn respond(
     client: &reqwest::Client,
     cfg: &BrainConfig,
@@ -205,15 +293,15 @@ pub async fn respond(
             "provider": "local", "model": "offline_acknowledgement"}),
         );
     }
-    let (env, default_model) = match cfg.provider.as_str() {
-        "gemini" => ("GEMINI_API_KEY", "gemini-2.5-flash"),
-        "openai" => ("OPENAI_API_KEY", "gpt-4o-mini"),
-        _ => ("ANTHROPIC_API_KEY", "claude-sonnet-4-6"),
+    let default_model = match cfg.provider.as_str() {
+        "gemini" => "gemini-2.5-flash",
+        "openai" => "gpt-4o-mini",
+        _ => "claude-sonnet-4-6",
     };
-    let env_key = std::env::var(env).ok().map(zeroize::Zeroizing::new);
+    let env_key = provider_env_key(&cfg.provider);
     let key = key
-        .or(env_key.as_deref().map(String::as_str))
         .filter(|key| !key.trim().is_empty())
+        .or(env_key.as_deref().map(String::as_str))
         .ok_or("Configure an API key for this provider")?;
     let model = if cfg.model.is_empty() {
         default_model
@@ -430,31 +518,71 @@ fn processes() -> AppResult<BTreeSet<String>> {
     Ok(BTreeSet::new())
 }
 
+fn read_ide_config(path: &Path) -> Option<String> {
+    const MAX_CONFIG: usize = 4 * 1024 * 1024;
+    let mut contents = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_CONFIG as u64 + 1)
+        .read_to_string(&mut contents)
+        .ok()?;
+    (contents.len() <= MAX_CONFIG).then_some(contents)
+}
+
+fn parse_configured_model(contents: &str, codex: bool) -> Option<String> {
+    #[derive(Deserialize)]
+    struct ModelSetting {
+        model: String,
+    }
+
+    let model = if codex {
+        let doc = contents.parse::<DocumentMut>().ok()?;
+        doc.get("model")?.as_str()?.to_owned()
+    } else {
+        serde_json::from_str::<ModelSetting>(contents).ok()?.model
+    };
+    let model = model.trim();
+    ((1..=80).contains(&model.len())
+        && model
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"._:/-".contains(&ch))
+        && redact_credentials_for_speech(model) == model)
+        .then(|| model.to_owned())
+}
+
 fn ide_status(root: &Path, exe: &Path, ide: &Ide, processes: &BTreeSet<String>) -> Value {
     let path = root.join(ide.config);
     let exe_name = exe.to_string_lossy().to_lowercase().replace('\\', "/");
-    let linked = fs::File::open(&path)
-        .ok()
-        .and_then(|file| {
-            use std::io::Read;
-            let mut contents = String::new();
-            file.take(4 * 1024 * 1024 + 1)
-                .read_to_string(&mut contents)
-                .ok()?;
-            (contents.len() <= 4 * 1024 * 1024).then(|| {
-                contents
-                    .to_lowercase()
-                    .replace("\\\\", "\\")
-                    .replace('\\', "/")
-            })
-        })
-        .is_some_and(|contents| {
-            contents.contains("tetherpane")
-                || (!exe_name.is_empty() && contents.contains(&exe_name))
+    let contents = read_ide_config(&path);
+    let linked = contents.as_ref().is_some_and(|contents| {
+        let contents = contents
+            .to_lowercase()
+            .replace("\\\\", "\\")
+            .replace('\\', "/");
+        contents.contains("tetherpane") || (!exe_name.is_empty() && contents.contains(&exe_name))
+    });
+    let settings = match ide.id {
+        "claude_code" => Some(".claude/settings.json"),
+        "antigravity" => Some(".gemini/antigravity/settings.json"),
+        _ => None,
+    }
+    .map(|path| root.join(path));
+    let configured_model = settings
+        .as_deref()
+        .and_then(read_ide_config)
+        .and_then(|contents| parse_configured_model(&contents, false))
+        .or_else(|| {
+            let codex = ide.id == "codex";
+            if codex || ide.config.ends_with(".json") {
+                parse_configured_model(contents.as_deref()?, codex)
+            } else {
+                None
+            }
         });
     let running = processes.contains(ide.process);
     let installed = running
         || path.is_file()
+        || settings.as_deref().is_some_and(Path::is_file)
         || path
             .parent()
             .filter(|parent| *parent != root)
@@ -473,7 +601,7 @@ fn ide_status(root: &Path, exe: &Path, ide: &Ide, processes: &BTreeSet<String>) 
     };
     json!({"id": ide.id, "name": ide.name, "kind": ide.kind, "detected": installed,
         "installed": installed, "linked": linked, "running": running, "status_badge": status,
-        "config": path})
+        "config": path, "configured_model": configured_model})
 }
 
 pub fn scan_ides(root: &Path, exe: &Path, smoke: bool) -> AppResult<Value> {
@@ -624,7 +752,7 @@ fn write_ide(path: &Path, id: &str, table: &str, exe: &Path) -> AppResult<()> {
     atomic_write(path, new.as_bytes())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Node {
     id: String,
     kind: String,
@@ -638,7 +766,7 @@ struct Node {
     extra: BTreeMap<String, Value>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Edge {
     source: String,
     target: String,
@@ -663,6 +791,31 @@ struct Run {
     paused_node_id: Option<String>,
     executed_nodes: Vec<String>,
     node_outputs: BTreeMap<String, Value>,
+    #[serde(default)]
+    node_meta: BTreeMap<String, Value>,
+    #[serde(default)]
+    total_tokens: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_prompt: Option<String>,
+}
+
+struct Step {
+    id: String,
+    agent: String,
+    model: String,
+    provider: &'static str,
+    prompt: String,
+    redact: bool,
+}
+
+impl Step {
+    fn cleaned(&self, content: &str) -> String {
+        if self.redact {
+            redact_credentials_for_speech(content)
+        } else {
+            content.to_owned()
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -720,6 +873,9 @@ impl Workflow {
                             | "paused_node_id"
                             | "executed_nodes"
                             | "node_outputs"
+                            | "node_meta"
+                            | "total_tokens"
+                            | "run_prompt"
                             | "snapshot"
                     )
                 })
@@ -751,6 +907,15 @@ impl Workflow {
         }
         graph.order()?;
         Ok(graph)
+    }
+
+    pub fn update(&mut self, mut graph: Self) {
+        graph.id.clone_from(&self.id);
+        if self.nodes == graph.nodes && self.edges == graph.edges {
+            graph.current = std::mem::take(&mut self.current);
+            graph.snapshot = self.snapshot.take();
+        }
+        *self = graph;
     }
 
     fn order(&self) -> AppResult<Vec<usize>> {
@@ -798,23 +963,85 @@ impl Workflow {
     }
 
     pub fn run(&mut self) -> AppResult<()> {
-        if self.current.paused_node_id.is_some() {
-            return Ok(());
-        }
-        self.snapshot = Some(std::mem::take(&mut self.current));
-        self.execute(None)
+        self.run_with_prompt(None)
+    }
+
+    pub fn run_with_prompt(&mut self, prompt: Option<&str>) -> AppResult<()> {
+        self.execute_local(None, prompt)
     }
 
     pub fn approve(&mut self, id: &str) -> AppResult<()> {
-        if self.current.paused_node_id.as_deref() != Some(id) {
-            return Err("This node is not waiting for approval".into());
-        }
-        self.execute(Some(id))
+        self.execute_local(Some(id), None)
     }
 
-    fn execute(&mut self, approved: Option<&str>) -> AppResult<()> {
+    fn begin(&mut self, approved: Option<&str>, prompt: Option<&str>) -> AppResult<Vec<usize>> {
+        if let Some(id) = approved {
+            if self.current.paused_node_id.as_deref() != Some(id) {
+                return Err("This node is not waiting for approval".into());
+            }
+        } else {
+            if self.current.paused_node_id.is_some() {
+                return Ok(Vec::new());
+            }
+            self.snapshot = Some(std::mem::take(&mut self.current));
+            self.current.run_prompt = prompt.map(str::to_owned);
+        }
         self.current.paused_node_id = None;
-        for index in self.order()? {
+        let order = self.order()?;
+        if order.is_empty() {
+            self.current.run_prompt = None;
+        }
+        // Each step updates the status if it pauses. Reaching the end leaves it completed.
+        self.current.status = "completed".into();
+        Ok(order)
+    }
+
+    fn execute_local(&mut self, approved: Option<&str>, prompt: Option<&str>) -> AppResult<()> {
+        let mut order = self.begin(approved, prompt)?.into_iter();
+        while let Some(step) = self.next_step(&mut order, approved) {
+            let output = step.cleaned(&step.prompt);
+            self.record(step, output, "local");
+        }
+        Ok(())
+    }
+
+    pub async fn execute_with_models(
+        &mut self,
+        approved: Option<&str>,
+        prompt: Option<&str>,
+        client: &reqwest::Client,
+        keys: &BTreeMap<&str, zeroize::Zeroizing<String>>,
+    ) -> AppResult<()> {
+        let mut order = self.begin(approved, prompt)?.into_iter();
+        while let Some(step) = self.next_step(&mut order, approved) {
+            let prompt = step.cleaned(&step.prompt);
+            let mut source = "local";
+            let mut output = prompt;
+            if !matches!(step.model.as_str(), "" | "auto" | "local") {
+                if let Some(key) = keys.get(step.provider) {
+                    let cfg = BrainConfig {
+                        source: "byok".into(),
+                        provider: step.provider.into(),
+                        model: step.model.clone(),
+                    };
+                    let response =
+                        respond(client, &cfg, Some(key.as_str()), &json!({"prompt": output}))
+                            .await?;
+                    output = step.cleaned(text(&response, "reply_text")?);
+                    source = "byok";
+                }
+            }
+            self.record(step, output, source);
+        }
+        Ok(())
+    }
+
+    fn next_step(
+        &mut self,
+        order: &mut impl Iterator<Item = usize>,
+        approved: Option<&str>,
+    ) -> Option<Step> {
+        for index in order {
             let node = &self.nodes[index];
             if self.current.node_outputs.contains_key(&node.id) {
                 continue;
@@ -822,7 +1049,7 @@ impl Workflow {
             if (node.kind == "gate" || node.requires_gate) && approved != Some(&node.id) {
                 self.current.status = "paused_gate".into();
                 self.current.paused_node_id = Some(node.id.clone());
-                return Ok(());
+                return None;
             }
             let inputs: Vec<_> = self
                 .edges
@@ -835,20 +1062,51 @@ impl Workflow {
                         .and_then(Value::as_str)
                 })
                 .collect();
-            let joined = inputs.join("\n");
-            let content = node.config["text"].as_str().unwrap_or(&joined);
-            let output = if node.kind == "redact" {
-                redact_credentials_for_speech(content)
+            let setting = |key| node.config[key].as_str().unwrap_or_default().trim();
+            let root_prompt = (self.current.executed_nodes.is_empty())
+                .then_some(self.current.run_prompt.as_deref())
+                .flatten();
+            let prompt = root_prompt.unwrap_or_else(|| setting("prompt"));
+            let prompt = if prompt.is_empty() {
+                node.config["text"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| inputs.join("\n"))
             } else {
-                content.to_owned()
+                std::iter::once(prompt)
+                    .chain(inputs.into_iter().filter(|input| !input.is_empty()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             };
-            self.current
-                .node_outputs
-                .insert(node.id.clone(), json!(output));
-            self.current.executed_nodes.push(node.id.clone());
+            let model = setting("model");
+            return Some(Step {
+                id: node.id.clone(),
+                agent: setting("agent").to_owned(),
+                model: model.to_owned(),
+                provider: infer_provider(model, setting("provider")),
+                prompt,
+                redact: node.kind == "redact",
+            });
         }
-        self.current.status = "completed".into();
-        Ok(())
+        None
+    }
+
+    fn record(&mut self, step: Step, output: String, source: &str) {
+        // A four-character approximation keeps the local and provider counts comparable.
+        let tokens = output.chars().count().div_ceil(4);
+        self.current.total_tokens += tokens;
+        self.current.node_meta.insert(
+            step.id.clone(),
+            json!({
+                "agent": step.agent, "model": step.model, "provider": step.provider,
+                "source": source, "tokens": tokens,
+            }),
+        );
+        self.current
+            .node_outputs
+            .insert(step.id.clone(), json!(output));
+        self.current.executed_nodes.push(step.id);
+        self.current.run_prompt = None;
     }
 
     pub fn rollback(&mut self) -> AppResult<()> {

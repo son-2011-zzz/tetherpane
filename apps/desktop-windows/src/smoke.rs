@@ -622,6 +622,14 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
         "Assistant did not start with unlimited Ultra capabilities",
     )?;
     checks["assistant_ultra"] = capabilities.clone();
+    let models = ask(app, "model.catalog", json!({})).await?;
+    require(
+        models["groups"]["openai"][0]["id"] == "gpt-5.4"
+            && models["configured_providers"].is_array()
+            && status["model_catalog"] == models,
+        "Assistant model catalog did not match status",
+    )?;
+    checks["model_catalog"] = json!(true);
     let catalog = ask(app, "voice.catalog", json!({})).await?;
     require(
         catalog["voices"].as_array().is_some_and(|v| v.len() == 56),
@@ -768,6 +776,18 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
 
     let workflow = ask(app, "workflow.create", graph()).await?;
     let id = &workflow["id"];
+    let mut edited = graph();
+    edited["id"] = id.clone();
+    edited["name"] = json!("Review saved in place");
+    edited["nodes"][0]["config"]["agent"] = json!("codex");
+    edited["nodes"][0]["config"]["model"] = json!("gpt-5.4");
+    let saved = ask(app, "workflow.save", edited).await?;
+    require(
+        saved["id"] == *id
+            && saved["name"] == "Review saved in place"
+            && ask(app, "workflow.list", json!({})).await? == json!([saved]),
+        "Workflow save did not update the existing graph",
+    )?;
     require(
         ask(app, "workflow.run", json!({"id":id})).await?["paused_node_id"] == "gate",
         "Workflow skipped approval",
@@ -779,7 +799,12 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
     )
     .await?;
     require(
-        completed["status"] == "completed" && completed["node_outputs"]["gate"] == "[redacted]",
+        completed["status"] == "completed"
+            && completed["node_outputs"]["gate"] == "[redacted]"
+            && completed["node_meta"]["read"]["model"] == "gpt-5.4"
+            && completed["total_tokens"]
+                .as_u64()
+                .is_some_and(|count| count > 0),
         "Gated workflow output was incorrect",
     )?;
     require(
@@ -802,7 +827,8 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
             && ask(app, "workflow.list", json!({})).await? == json!([]),
         "Workflow delete did not persist",
     )?;
-    checks["workflows"] = json!({"approval":true,"rollback":true,"rename":true,"delete":true});
+    checks["workflows"] =
+        json!({"save":true,"approval":true,"rollback":true,"rename":true,"delete":true});
 
     ask(
         app,

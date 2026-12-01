@@ -232,6 +232,9 @@ impl App {
             "home" => self.home().await,
             "dashboard.overview" => {
                 let mut dashboard = self.home().await?;
+                dashboard["model_catalog"] = dashboard["assistant"]["model_catalog"].clone();
+                dashboard["configured_providers"] =
+                    dashboard["assistant"]["configured_providers"].clone();
                 let host_id = text(&dashboard, "pc_id")?;
                 let digest = Sha256::digest(host_id);
                 let code = u32::from_be_bytes(digest[..4].try_into()?) % 1_000_000_000;
