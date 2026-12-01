@@ -1,7 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect x="8" y="8" width="240" height="240" rx="52" fill="#0d0f14"/>
-  <rect x="9" y="9" width="238" height="238" rx="51" fill="none" stroke="#313545" stroke-width="2"/>
-  <path d="M48 145V79a16 16 0 0 1 16-16h77M53 161h91a14 14 0 0 0 14-14v-31" fill="none" stroke="#f5a665" stroke-width="11" stroke-linecap="round"/>
-  <path d="M101 142v42a12 12 0 0 0 12 12h75a15 15 0 0 0 15-15v-52" fill="none" stroke="#fbbf24" stroke-width="11" stroke-linecap="round"/>
-  <path d="M178 44c4 31 14 41 45 45-31 4-41 14-45 45-4-31-14-41-45-45 31-4 41-14 45-45Z" fill="#fbbf24"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="TetherPane">
+  <defs>
+    <linearGradient id="tp-g" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f59e0b"/>
+      <stop offset=".55" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#818cf8"/>
+    </linearGradient>
+    <radialGradient id="tp-core" cx="32" cy="32" r="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff7e6"/>
+      <stop offset=".45" stop-color="#fbbf24"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </radialGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="#070a12"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" fill="none" stroke="#94a3b8" stroke-opacity=".22"/>
+  <ellipse cx="32" cy="32" rx="25" ry="9.5" fill="none" stroke="url(#tp-g)" stroke-width="2.2" stroke-opacity=".75" transform="rotate(-30 32 32)"/>
+  <path d="M32 13.5 48 22.75v18.5L32 50.5 16 41.25v-18.5Z" fill="none" stroke="url(#tp-g)" stroke-width="3.4" stroke-linejoin="round"/>
+  <path d="M32 32V13.5M32 32l16 9.25M32 32 16 41.25" fill="none" stroke="url(#tp-g)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="5.6" fill="url(#tp-core)"/>
+  <circle cx="32" cy="13.5" r="3.4" fill="#f59e0b"/>
+  <circle cx="48" cy="41.25" r="3.4" fill="#38bdf8"/>
+  <circle cx="16" cy="41.25" r="3.4" fill="#818cf8"/>
+  <circle cx="53.65" cy="19.5" r="2.4" fill="#38bdf8"/>
 </svg>

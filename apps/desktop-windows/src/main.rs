@@ -1,9 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(non_snake_case)] // Preserve the executable's product name.
 
+mod arena;
 mod assistant;
 mod automation;
 mod desktop;
+mod git_radar;
 #[cfg(windows)]
 mod gui;
 mod host;
@@ -11,6 +13,7 @@ mod ipc;
 mod mcp;
 mod mobile;
 mod smoke;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod ui_server;
@@ -20,6 +23,18 @@ mod voice;
 use std::{env, path::PathBuf, process::ExitCode};
 
 type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Registers the telemetry and Git radar MCP tools. Safe to call more than once.
+pub(crate) fn install_mcp_v2() {
+    use std::sync::{Arc, Once};
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let _ = mcp::install_v2_handlers(mcp::V2Handlers {
+            telemetry: Some(Arc::new(telemetry::collect_system_telemetry)),
+            git_radar: Some(Arc::new(git_radar::scan_git_radar)),
+        });
+    });
+}
 
 #[cfg(windows)]
 fn winrt<T: Send>(action: impl FnOnce() -> AppResult<T> + Send) -> AppResult<T> {
@@ -144,6 +159,7 @@ impl Options {
 }
 
 fn main() -> ExitCode {
+    install_mcp_v2();
     let result = Options::parse().and_then(|options| {
         if options.uninstall {
             #[cfg(windows)]

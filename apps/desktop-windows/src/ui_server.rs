@@ -72,6 +72,8 @@ pub async fn run(path: &Path, root: PathBuf, synthetic: bool) -> AppResult<()> {
         .route("/__ipc_bridge.js", get(bridge))
         .route("/app.css", get(asset))
         .route("/app.js", get(asset))
+        .route("/hud_palette.js", get(asset))
+        .route("/arena_radar.js", get(asset))
         .route("/mark.svg", get(asset))
         .route("/manifest.json", get(asset))
         .route(

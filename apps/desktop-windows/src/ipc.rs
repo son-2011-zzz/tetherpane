@@ -48,6 +48,20 @@ pub fn asset(uri: &axum::http::Uri) -> (u16, &'static str, &'static [u8]) {
                     include_bytes!("../ui/app.css"),
                 )
             }
+            "/hud_palette.js" => {
+                return (
+                    200,
+                    "text/javascript; charset=utf-8",
+                    include_str!("../ui/hud_palette.js").as_bytes(),
+                )
+            }
+            "/arena_radar.js" => {
+                return (
+                    200,
+                    "text/javascript; charset=utf-8",
+                    include_str!("../ui/arena_radar.js").as_bytes(),
+                )
+            }
             "/mark.svg" => return (200, "image/svg+xml", include_bytes!("../ui/mark.svg")),
             "/manifest.json" => {
                 return (

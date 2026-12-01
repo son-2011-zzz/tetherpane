@@ -6,6 +6,8 @@
   <title>TetherPane</title>
   <link rel="icon" type="image/svg+xml" href="/mark.svg">
   <link rel="stylesheet" href="/app.css">
+  <script src="/hud_palette.js" defer></script>
+  <script src="/arena_radar.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -27,6 +29,7 @@
   <nav aria-label="Dashboard"><button data-page="connect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg><span>Connect & Devices</span></button>
 <button data-page="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 15a3 3 0 0 1-3 3h-7l-5 3v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3zM7 9h9m-9 4h6"/></svg><span>Chat & Files</span></button>
 <button data-page="acp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 2c0 6-4 10-10 10 6 0 10 4 10 10 0-6 4-10 10-10-6 0-10-4-10-10Z"/></svg><span>Command Center (ACP)</span></button>
+<button type="button" class="rail-btn" data-page="lab" id="nav-lab" data-i18n="AI Arena & Radar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12 18.5 5.5M12 3v2m9 7h-2"/></svg><span>AI Arena &amp; Radar</span></button>
 <button data-page="assistant"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 12h3l3-7 4 14 3-7h5"/></svg><span>Assistant & Audio</span></button>
 <button data-page="appearance"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><span>Appearance & Info</span></button></nav>
   <footer><small>TetherPane · v0.1.0</small></footer>
@@ -197,6 +200,7 @@
     <div class="zoom row"><button id="zoom-out" aria-label="Zoom out">−</button><output id="zoom-value">100%</output><button id="zoom-in" aria-label="Zoom in">+</button></div>
     <form id="workflow-form" class="graph-dock"><input id="workflow-task" placeholder="Assign a task to this workflow…" aria-label="Task"><select id="dock-model" aria-label="Default model"></select><button class="gradient" type="submit">▷ <span>Send</span></button></form>
   </section>
+  <section class="page lab-page" id="lab" data-page="lab" aria-labelledby="nav-lab" hidden></section>
   <section id="assistant" class="page stack" hidden>
     <header class="page-title"><h1>Assistant &amp; Audio</h1></header>
     <article class="card"><h2>Mode &amp; Assistant</h2>
