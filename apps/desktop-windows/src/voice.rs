@@ -363,6 +363,18 @@ pub fn pcm_wav(samples: &[i16], rate: u32) -> Vec<u8> {
     out
 }
 
+pub fn greeting(lang: &str) -> &'static str {
+    match lang {
+        "vi" => "Xin chào, TetherPane đã sẵn sàng hỗ trợ bạn.",
+        "fr" => "Bonjour, TetherPane est prêt à vous aider.",
+        "de" => "Hallo, TetherPane ist bereit.",
+        "ja" => "こんにちは、TetherPane の準備ができました。",
+        "ko" => "안녕하세요, TetherPane가 준비되었습니다.",
+        "zh" => "你好，TetherPane 已准备就绪。",
+        _ => "Hello, TetherPane is ready to assist you.",
+    }
+}
+
 pub fn speak(params: &Value, headless: bool, personal: Option<&Value>) -> AppResult<Value> {
     let input = text(params, "text")?;
     if input.chars().count() > 2_000 {

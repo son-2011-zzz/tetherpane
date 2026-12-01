@@ -13,6 +13,7 @@ mod mobile;
 mod smoke;
 #[cfg(test)]
 mod tests;
+mod ui_server;
 mod viewer;
 mod voice;
 
@@ -72,14 +73,18 @@ struct Options {
     smoke: bool,
     smoke_out: Option<PathBuf>,
     mcp: bool,
-    mcp_data: Option<PathBuf>,
+    ui_server: Option<PathBuf>,
+    data_root: Option<PathBuf>,
     synthetic: bool,
 }
 
 impl Options {
     fn parse() -> AppResult<Self> {
+        Self::parse_args(env::args_os().skip(1))
+    }
+
+    fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> AppResult<Self> {
         let mut options = Self::default();
-        let mut args = env::args_os().skip(1);
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--smoke-test") => options.smoke = true,
@@ -88,8 +93,16 @@ impl Options {
                         Some(args.next().ok_or("--smoke-out requires a path")?.into())
                 }
                 Some("--mcp") => options.mcp = true,
+                Some("--ui-server") => {
+                    options.ui_server = Some(
+                        args.next()
+                            .filter(|path| !path.to_string_lossy().starts_with("--"))
+                            .ok_or("--ui-server requires a path")?
+                            .into(),
+                    )
+                }
                 Some("--data-root") => {
-                    options.mcp_data =
+                    options.data_root =
                         Some(args.next().ok_or("--data-root requires a path")?.into())
                 }
                 Some("--synthetic") => options.synthetic = true,
@@ -99,10 +112,15 @@ impl Options {
         if options.smoke_out.is_some() && !options.smoke {
             return Err("--smoke-out requires --smoke-test".into());
         }
-        if options.mcp_data.is_some() && !options.mcp {
-            return Err("--data-root requires --mcp".into());
+        if options.data_root.is_some() && !options.mcp && options.ui_server.is_none() {
+            return Err("--data-root requires --mcp or --ui-server".into());
         }
-        if options.mcp && options.smoke {
+        if [options.mcp, options.smoke, options.ui_server.is_some()]
+            .into_iter()
+            .filter(|selected| *selected)
+            .count()
+            > 1
+        {
             return Err("Choose one startup mode".into());
         }
         Ok(options)
@@ -115,13 +133,24 @@ fn main() -> ExitCode {
             return smoke::run(options);
         }
         if options.mcp {
-            let isolated = options.mcp_data.is_some();
+            let isolated = options.data_root.is_some();
             let root = options
-                .mcp_data
+                .data_root
                 .map(Ok)
                 .unwrap_or_else(assistant::data_root)?;
             let engine = assistant::Assistant::open(root, isolated)?;
             return mcp::serve(&engine, std::io::stdin().lock(), std::io::stdout().lock());
+        }
+        if let Some(path) = options.ui_server {
+            let root = options
+                .data_root
+                .map(Ok)
+                .unwrap_or_else(assistant::data_root)?;
+            return tokio::runtime::Runtime::new()?.block_on(ui_server::run(
+                &path,
+                root,
+                options.synthetic,
+            ));
         }
         #[cfg(windows)]
         {

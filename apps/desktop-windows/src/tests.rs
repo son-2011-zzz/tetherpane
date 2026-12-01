@@ -49,6 +49,367 @@ fn embedded_assets_and_exact_origin() -> AppResult<()> {
 }
 
 #[tokio::test]
+async fn model_catalog_reports_providers_without_keys() -> AppResult<()> {
+    let dir = tempfile::tempdir()?;
+    let assistant = Assistant::open(dir.path().to_owned(), true)?;
+    let key = "fixture-key-should-never-appear";
+    assistant
+        .dispatch(
+            "brain.configure",
+            &json!({
+                "source":"byok","provider":"openai","model":"gpt-5.4","api_key":key
+            }),
+        )
+        .await?;
+    let catalog = assistant.dispatch("model.catalog", &Value::Null).await?;
+    assert_eq!(
+        catalog["groups"]["auto"][0],
+        json!({
+            "id":"auto","label":"Auto (Follow Agent)","provider":"auto"
+        })
+    );
+    for (group, count) in [
+        ("auto", 1),
+        ("local", 3),
+        ("openai", 5),
+        ("anthropic", 3),
+        ("gemini", 2),
+    ] {
+        let models = catalog["groups"][group].as_array().unwrap();
+        assert_eq!(models.len(), count);
+        assert!(models.iter().all(|model| model["provider"] == group
+            && model["id"].is_string()
+            && model["label"].is_string()));
+    }
+    assert!(catalog["configured_providers"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("openai")));
+    let status = assistant.status()?;
+    assert_eq!(status["model_catalog"], catalog);
+    assert_eq!(
+        status["configured_providers"],
+        catalog["configured_providers"]
+    );
+    assert!(!status.to_string().contains(key));
+    assert!(!fs::read_to_string(dir.path().join("state.json"))?.contains(key));
+    Ok(())
+}
+
+#[test]
+fn ide_scan_extracts_only_valid_top_level_models() -> AppResult<()> {
+    let dir = tempfile::tempdir()?;
+    for (path, contents) in [
+        (
+            ".codex/config.toml",
+            "model = ' gpt-5.4 '\n[auth]\ntoken = 'fixture-secret'",
+        ),
+        (
+            ".claude/settings.json",
+            r#"{"model":"claude-opus-4-6","api_key":"fixture-secret"}"#,
+        ),
+        (
+            ".gemini/settings.json",
+            r#"{"model":"gemini-2.5-pro with spaces"}"#,
+        ),
+        (
+            ".gemini/antigravity/mcp_config.json",
+            r#"{"model":"models/gemini-2.5-flash"}"#,
+        ),
+        (
+            ".cursor/mcp.json",
+            r#"{"account":{"model":"fixture-secret"}}"#,
+        ),
+        (".augment/settings.json", r#"{"model":"malformed""#),
+        (
+            ".windsurf/mcp_config.json",
+            r#"{"model":"sk-fixture-secret"}"#,
+        ),
+    ] {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, contents)?;
+    }
+    let result = automation::scan_ides(dir.path(), std::path::Path::new("TetherPane.exe"), true)?;
+    let targets = result["targets"].as_array().unwrap();
+    let model = |id| &targets.iter().find(|target| target["id"] == id).unwrap()["configured_model"];
+    assert_eq!(model("codex"), "gpt-5.4");
+    assert_eq!(model("claude_code"), "claude-opus-4-6");
+    assert_eq!(model("antigravity"), "models/gemini-2.5-flash");
+    for id in ["gemini_cli", "cursor", "windsurf", "auggie_cli", "opencode"] {
+        assert!(model(id).is_null());
+    }
+    assert!(!result.to_string().contains("fixture-secret"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_save_and_create_update_in_place_and_run_node_models() -> AppResult<()> {
+    let dir = tempfile::tempdir()?;
+    let assistant = Assistant::open(dir.path().to_owned(), true)?;
+    let mut definition = json!({
+        "name":"Original", "nodes":[
+            {"id":"draft","kind":"agent","config":{"agent":"codex","model":"gpt-5.4","prompt":"Original draft"}},
+            {"id":"review","kind":"agent","requires_gate":true,"config":{"agent":"claude_code","model":"claude-opus-4-6","prompt":"Review"}},
+            {"id":"report","kind":"output","config":{"agent":"custom","model":"deepseek-r1","prompt":"Report"}}
+        ],
+        "edges":[{"source":"draft","target":"review"}],
+        "extra_ui_value":"first"
+    });
+    let created = assistant.dispatch("workflow.create", &definition).await?;
+    let id = &created["id"];
+    definition["id"] = id.clone();
+    definition["name"] = json!("Saved");
+    definition["nodes"][0]["config"]["prompt"] = json!("Default draft");
+    definition["edges"] =
+        json!([{"source":"draft","target":"review"},{"source":"review","target":"report"}]);
+    definition["extra_ui_value"] = json!("updated");
+    let saved = assistant.dispatch("workflow.save", &definition).await?;
+    assert_eq!(saved["id"], *id);
+    assert_eq!(saved["name"], "Saved");
+    assert_eq!(saved["nodes"][0]["config"]["prompt"], "Default draft");
+    assert_eq!(saved["edges"], definition["edges"]);
+    assert_eq!(saved["extra_ui_value"], "updated");
+    let mut invalid = definition.clone();
+    invalid["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source":"report","target":"draft"}));
+    assert!(assistant.dispatch("workflow.save", &invalid).await.is_err());
+    assert_eq!(
+        assistant.dispatch("workflow.list", &Value::Null).await?,
+        json!([saved])
+    );
+    definition["name"] = json!("Updated through create");
+    assert_eq!(
+        assistant.dispatch("workflow.create", &definition).await?["id"],
+        *id
+    );
+    assert!(assistant
+        .dispatch("workflow.save", &json!({"id":"missing"}))
+        .await
+        .is_err());
+
+    let assistant = Assistant::open(dir.path().to_owned(), true)?;
+    let listed = assistant.dispatch("workflow.list", &Value::Null).await?;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["name"], "Updated through create");
+    let paused = assistant
+        .dispatch("workflow.run", &json!({"id":id,"prompt":"Transient draft"}))
+        .await?;
+    assert_eq!(paused["paused_node_id"], "review");
+    assert_eq!(paused["node_outputs"]["draft"], "Transient draft");
+    assert_eq!(paused["nodes"][0]["config"]["prompt"], "Default draft");
+    let completed = assistant
+        .dispatch(
+            "workflow.approve_gate",
+            &json!({"id":id,"node_id":"review"}),
+        )
+        .await?;
+    assert_eq!(
+        completed["node_outputs"]["report"],
+        "Report\nReview\nTransient draft"
+    );
+    let total: u64 = [
+        ("draft", "codex", "gpt-5.4", "openai"),
+        ("review", "claude_code", "claude-opus-4-6", "anthropic"),
+        ("report", "custom", "deepseek-r1", "local"),
+    ]
+    .into_iter()
+    .map(|(node, agent, model, provider)| {
+        let meta = &completed["node_meta"][node];
+        assert_eq!(meta["agent"], agent);
+        assert_eq!(meta["model"], model);
+        assert_eq!(meta["provider"], provider);
+        assert_eq!(meta["source"], "local");
+        meta["tokens"].as_u64().unwrap()
+    })
+    .sum();
+    assert!(total > 0);
+    assert_eq!(completed["total_tokens"], total);
+    let next = assistant
+        .dispatch("workflow.run", &json!({"id":id}))
+        .await?;
+    assert_eq!(next["node_outputs"]["draft"], "Default draft");
+    Ok(())
+}
+
+#[tokio::test]
+async fn voice_speak_defaults_to_a_localized_greeting() -> AppResult<()> {
+    let dir = tempfile::tempdir()?;
+    let assistant = Assistant::open(dir.path().to_owned(), true)?;
+    let speech = assistant
+        .dispatch("voice.speak", &json!({"lang":"vi","text":"  "}))
+        .await?;
+    assert_eq!(
+        speech["transcript_card"]["spoken_text"],
+        "Xin chào, TetherPane đã sẵn sàng hỗ trợ bạn."
+    );
+    let speech = assistant.dispatch("voice.speak", &Value::Null).await?;
+    assert_eq!(
+        speech["transcript_card"]["spoken_text"],
+        "Hello, TetherPane is ready to assist you."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ui_server_requires_session_auth_and_shuts_down() -> AppResult<()> {
+    use axum::http::{header, StatusCode};
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+
+    let parse = |args: &[&str]| crate::Options::parse_args(args.iter().map(|arg| (*arg).into()));
+    let options = parse(&[
+        "--ui-server",
+        "server.json",
+        "--data-root",
+        "isolated",
+        "--synthetic",
+    ])?;
+    assert_eq!(options.ui_server.unwrap().to_str(), Some("server.json"));
+    assert_eq!(options.data_root.unwrap().to_str(), Some("isolated"));
+    assert!(options.synthetic);
+    assert!(parse(&["--ui-server"]).is_err());
+    assert!(parse(&["--ui-server", "--mcp"]).is_err());
+    assert!(parse(&["--ui-server", "server.json", "--mcp"]).is_err());
+    assert!(parse(&["--ui-server", "server.json", "--smoke-test"]).is_err());
+    assert!(parse(&[])?.ui_server.is_none());
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("data");
+    Assistant::open(root.clone(), true)?.set_share_preference(false)?;
+    let path = dir.path().join("server.json");
+    let task_path = path.clone();
+    let server = tokio::spawn(async move { crate::ui_server::run(&task_path, root, true).await });
+    let info: Value = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(bytes) = fs::read(&path) {
+                break serde_json::from_slice(&bytes);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    let url = info["url"].as_str().unwrap();
+    let token = info["token"].as_str().unwrap();
+    let origin = url.split_once("/?").unwrap().0;
+    assert!(origin.starts_with("http://127.0.0.1:"));
+    assert!(token.len() == 32 && token.bytes().all(|c| c.is_ascii_hexdigit()));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .no_proxy()
+        .build()?;
+    for path in [
+        "/",
+        "/app.html",
+        "/__ipc_bridge.js",
+        "/app.js",
+        "/app.css",
+        "/mark.svg",
+        "/manifest.json",
+    ] {
+        assert_eq!(
+            client.get(format!("{origin}{path}")).send().await?.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let entry = client.get(url).send().await?.error_for_status()?;
+    let csp = entry.headers()[header::CONTENT_SECURITY_POLICY].to_str()?;
+    assert!(csp.contains("script-src 'self';") && csp.contains("frame-ancestors 'none'"));
+    let set_cookie = entry.headers()[header::SET_COOKIE].to_str()?;
+    let cookie = format!("tp_ui_token={token}");
+    assert_eq!(
+        set_cookie,
+        format!("{cookie}; HttpOnly; SameSite=Strict; Path=/")
+    );
+    let html = entry.text().await?;
+    assert!(html.contains(
+        r#"<script src="/__ipc_bridge.js"></script><script src="/app.js" defer></script>"#
+    ));
+    assert_eq!(
+        client
+            .get(format!("{origin}/app.html"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?,
+        html
+    );
+    assert!(client
+        .get(format!("{origin}/__ipc_bridge.js"))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?
+        .contains("window.__tetherpaneReply"));
+    for path in ["/app.js", "/app.css", "/mark.svg", "/manifest.json"] {
+        let (_, mime, bytes) = ipc::asset(&format!("http://tetherpane.localhost{path}").parse()?);
+        let response = client
+            .get(format!("{origin}{path}"))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+        assert_eq!(response.bytes().await?.as_ref(), bytes);
+    }
+    let ipc_url = format!("{origin}/__ipc");
+    assert_eq!(
+        client.post(&ipc_url).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .post(&ipc_url)
+            .header(header::COOKIE, &cookie)
+            .header(header::ORIGIN, "http://127.0.0.1:1")
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    for method in ["assistant.status", "model.catalog"] {
+        let result: Value = client
+            .post(&ipc_url)
+            .header(header::COOKIE, &cookie)
+            .header(header::ORIGIN, origin)
+            .json(&json!({"id":method,"method":method}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(result["id"], method);
+        assert_eq!(result["reply"]["ok"], true);
+        assert!(result["reply"]["result"]["configured_providers"].is_array());
+    }
+    let shutdown = info["shutdown_url"].as_str().unwrap();
+    assert_eq!(
+        client.post(shutdown).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .post(shutdown)
+            .header("x-ui-token", token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?,
+        json!({"stopping":true})
+    );
+    timeout(Duration::from_secs(5), server).await???;
+    assert!(client.get(url).send().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn preferences_and_feedback_persist_and_reset() -> AppResult<()> {
     let temp = tempfile::tempdir()?;
     std::fs::write(temp.path().join("state.json"), "{}")?;
@@ -206,6 +567,14 @@ async fn dashboard_hardware_ocr_and_voice_fixtures() -> AppResult<()> {
     let temp = tempfile::tempdir()?;
     let app = App::new(temp.path().to_owned(), true, true)?;
     let overview = app.dispatch("dashboard.overview", &Value::Null).await?;
+    assert_eq!(
+        overview["model_catalog"],
+        app.dispatch("model.catalog", &Value::Null).await?
+    );
+    assert_eq!(
+        overview["configured_providers"],
+        overview["model_catalog"]["configured_providers"]
+    );
     let code = overview["pc_code_9digit"].as_str().unwrap();
     assert!(regex::Regex::new(r"^[0-9]{3}-[0-9]{3}-[0-9]{3}$")?.is_match(code));
     let reopened = App::new(temp.path().to_owned(), true, true)?;

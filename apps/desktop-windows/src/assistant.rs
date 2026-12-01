@@ -191,6 +191,7 @@ pub struct Assistant {
     root: PathBuf,
     uploads: Mutex<HashMap<String, Upload>>,
     keys: Mutex<HashMap<String, Zeroizing<String>>>,
+    workflow_run: tokio::sync::Mutex<()>,
     http: reqwest::Client,
     pub headless: bool,
 }
@@ -202,6 +203,7 @@ impl Assistant {
             root,
             uploads: Mutex::new(HashMap::new()),
             keys: Mutex::new(HashMap::new()),
+            workflow_run: tokio::sync::Mutex::new(()),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(45))
                 .redirect(reqwest::redirect::Policy::none())
@@ -248,6 +250,7 @@ impl Assistant {
     }
 
     pub fn status(&self) -> AppResult<Value> {
+        let catalog = self.model_catalog();
         self.with_state(false, |s| Ok(json!({
             "service": "TetherPane", "version": env!("CARGO_PKG_VERSION"),
             "tier": s.tier, "languages": voice::LANGUAGES.map(|item| item.0),
@@ -255,8 +258,75 @@ impl Assistant {
             "media_cap_bytes": s.tier.media_cap(), "conversations_count": s.chats.len(),
             "verified_playbooks_count": s.playbooks.len(), "staged_playbooks_count": s.staged.len(),
             "workflows_count": s.workflows.len(), "brain": s.brain,
-            "mcp_tool_count": crate::mcp::TOOLS.len()
+            "mcp_tool_count": crate::mcp::TOOLS.len(),
+            "model_catalog": catalog, "configured_providers": catalog["configured_providers"]
         })))
+    }
+
+    fn model_catalog(&self) -> Value {
+        let keys = self.keys.lock().unwrap();
+        let configured: Vec<_> = automation::CLOUD_PROVIDERS
+            .into_iter()
+            .filter(|&provider| {
+                keys.get(provider).is_some_and(|key| !key.trim().is_empty())
+                    || automation::provider_env_key(provider).is_some()
+            })
+            .collect();
+        json!({"groups": automation::model_groups(), "configured_providers": configured})
+    }
+
+    async fn run_workflow(
+        &self,
+        id: &str,
+        approved: Option<&str>,
+        prompt: Option<&str>,
+    ) -> AppResult<Value> {
+        let _run = self.workflow_run.lock().await;
+        let mut keys = BTreeMap::new();
+        if !self.headless {
+            let configured = self.keys.lock().unwrap();
+            for provider in automation::CLOUD_PROVIDERS {
+                if let Some(key) = configured
+                    .get(provider)
+                    .filter(|key| !key.trim().is_empty())
+                    .cloned()
+                    .or_else(|| automation::provider_env_key(provider))
+                {
+                    keys.insert(provider, key);
+                }
+            }
+        }
+        if keys.is_empty() {
+            return self.with_state(true, |s| {
+                let graph = s.workflows.get_mut(id).ok_or("Workflow not found")?;
+                match (approved, prompt) {
+                    (Some(node), _) => graph.approve(node)?,
+                    (None, Some(prompt)) => graph.run_with_prompt(Some(prompt))?,
+                    (None, None) => graph.run()?,
+                }
+                Ok(json!(graph))
+            });
+        }
+
+        // Release the state file lock during provider calls, then check for intervening edits.
+        let original = self.with_state(false, |s| {
+            Ok(serde_json::to_value(
+                s.workflows.get(id).ok_or("Workflow not found")?,
+            )?)
+        })?;
+        let mut graph: automation::Workflow = serde_json::from_value(original.clone())?;
+        graph
+            .execute_with_models(approved, prompt, &self.http, &keys)
+            .await?;
+        let result = serde_json::to_value(&graph)?;
+        self.with_state(true, |s| {
+            let existing = s.workflows.get_mut(id).ok_or("Workflow not found")?;
+            if serde_json::to_value(&*existing)? != original {
+                return Err("Workflow changed during execution".into());
+            }
+            *existing = graph;
+            Ok(result)
+        })
     }
 
     fn ide_root(&self) -> AppResult<PathBuf> {
@@ -271,6 +341,7 @@ impl Assistant {
     pub async fn dispatch(&self, method: &str, p: &Value) -> AppResult<Value> {
         match method {
             "assistant.status" => self.status(),
+            "model.catalog" => Ok(self.model_catalog()),
             "prefs.get" => self.with_state(false, |s| Ok(json!(s.prefs))),
             "prefs.set" => self.with_state(true, |s| s.prefs.update(p.get("prefs").unwrap_or(p))),
             "prefs.feedback" => {
@@ -310,10 +381,16 @@ impl Assistant {
             "voice.speak" => {
                 let slot = p["voice_slot_id"].as_str().or_else(|| p["voice_id"].as_str().filter(|id| id.starts_with("voice-")));
                 let personal = slot.map(|id| self.with_state(false, |s| s.voices.get(id).cloned().ok_or("Voice slot not found".into()))).transpose()?;
-                let mut params = p.as_object().cloned().map(Value::Object).ok_or("Expected speech parameters")?;
+                let mut params = if p.is_null() { json!({}) } else {
+                    p.as_object().cloned().map(Value::Object).ok_or("Expected speech parameters")?
+                };
+                let lang = p["lang"].as_str().unwrap_or("en");
+                if params["text"].is_null() || params["text"].as_str().is_some_and(|text| text.trim().is_empty()) {
+                    params["text"] = json!(voice::greeting(lang));
+                }
                 if let Some(slot) = slot { params["voice_id"] = json!(slot); }
                 if params["voice_id"].is_null() {
-                    params["voice_id"] = json!(format!("{}_aria", p["lang"].as_str().unwrap_or("en")));
+                    params["voice_id"] = json!(format!("{lang}_aria"));
                 }
                 let headless = self.headless;
                 tokio::task::spawn_blocking(move || voice::speak(&params, headless, personal.as_ref())).await?
@@ -422,8 +499,21 @@ impl Assistant {
                 Ok(item)
             }),
             "workflow.list" => self.with_state(false, |s| Ok(json!(s.workflows.values().collect::<Vec<_>>()))),
-            "workflow.create" => self.with_state(true, |s| {
+            "workflow.create" | "workflow.save" => self.with_state(true, |s| {
+                let id = if method == "workflow.save" {
+                    Some(text(p, "id")?)
+                } else {
+                    p["id"].as_str()
+                };
+                let existing = id.and_then(|id| s.workflows.get_mut(id));
+                if method == "workflow.save" && existing.is_none() {
+                    return Err("Workflow not found".into());
+                }
                 let graph = automation::Workflow::create(p)?;
+                if let Some(existing) = existing {
+                    existing.update(graph);
+                    return Ok(json!(existing));
+                }
                 let result = json!(graph);
                 s.workflows.insert(graph.id.clone(), graph);
                 Ok(result)
@@ -436,13 +526,18 @@ impl Assistant {
             "workflow.delete" => self.with_state(true, |s| {
                 Ok(json!({"deleted": s.workflows.remove(text(p, "id")?).is_some()}))
             }),
-            "workflow.run" | "workflow.approve_gate" | "workflow.rollback" => self.with_state(true, |s| {
+            "workflow.run" | "workflow.approve_gate" => {
+                let id = text(p, "id")?;
+                let (approved, prompt) = if method == "workflow.run" {
+                    (None, p["prompt"].as_str().map(str::trim).filter(|prompt| !prompt.is_empty()))
+                } else {
+                    (Some(text(p, "node_id")?), None)
+                };
+                self.run_workflow(id, approved, prompt).await
+            }
+            "workflow.rollback" => self.with_state(true, |s| {
                 let graph = s.workflows.get_mut(text(p, "id")?).ok_or("Workflow not found")?;
-                match method {
-                    "workflow.run" => graph.run()?,
-                    "workflow.approve_gate" => graph.approve(text(p, "node_id")?)?,
-                    _ => graph.rollback()?,
-                }
+                graph.rollback()?;
                 Ok(json!(graph))
             }),
             "brain.configure" => {
