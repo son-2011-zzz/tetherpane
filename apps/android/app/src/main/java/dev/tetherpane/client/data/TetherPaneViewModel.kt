@@ -373,8 +373,8 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         val x = normX.toDouble().takeUnless { it.isNaN() }?.coerceIn(0.0, 1.0) ?: 0.0
         val y = normY.toDouble().takeUnless { it.isNaN() }?.coerceIn(0.0, 1.0) ?: 0.0
         sendInputEvent(InputEventDto.mouseMove(x, y))
-        sendInputEvent(InputEventDto.mouseBtn(button, "down", x, y))
-        sendInputEvent(InputEventDto.mouseBtn(button, "up", x, y))
+        sendInputEvent(InputEventDto.mouseBtn(button, pressed = true, x = x, y = y))
+        sendInputEvent(InputEventDto.mouseBtn(button, pressed = false, x = x, y = y))
     }
 
     /**
@@ -383,11 +383,11 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
      * clamped to the host's MAX_SCROLL_DELTA (120 * 100).
      */
     fun sendViewerScroll(deltaX: Float, deltaY: Float) {
-        fun clamp(v: Float): Double =
-            if (v.isNaN() || v.isInfinite()) 0.0 else v.roundToInt().coerceIn(-MAX_WHEEL, MAX_WHEEL).toDouble()
+        fun clamp(v: Float): Int =
+            if (v.isNaN() || v.isInfinite()) 0 else v.roundToInt().coerceIn(-MAX_WHEEL, MAX_WHEEL)
         val wheelX = clamp(deltaX)
         val wheelY = clamp(-deltaY)
-        if (wheelX == 0.0 && wheelY == 0.0) return
+        if (wheelX == 0 && wheelY == 0) return
         sendInputEvent(InputEventDto.wheel(wheelX, wheelY))
     }
 

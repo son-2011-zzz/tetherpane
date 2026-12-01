@@ -1,5 +1,8 @@
 package dev.tetherpane.client.v2
 
+import dev.tetherpane.client.core.InputEventDto
+import dev.tetherpane.client.core.InputFrame
+import dev.tetherpane.client.core.WireProtocol
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -210,5 +213,53 @@ class MobileBridgeV2ClientTest {
         val okBody = """{"ok": true, "server_time_ms": 1}"""
         assertEquals(okBody, MobileBridgeV2Client.checkOk(okBody))
         assertEquals("[]", MobileBridgeV2Client.checkOk("[]"))
+    }
+
+    // Input events must match crates/protocol::InputEvent: `mouse_btn` -> button + pressed,
+    // `wheel` -> integer dx/dy. Legacy `action` / `wheel_dx` / `wheel_dy` keys must not be sent.
+
+    @Test
+    fun mouseButtonSerializesCanonicalPressed() {
+        val frame = JSONObject(
+            WireProtocol.encodeTextFrame(InputFrame(seq = 3L, event = InputEventDto.mouseBtn("right", pressed = true, x = 0.25, y = 0.5))),
+        )
+        assertEquals("input", frame.getString("type"))
+        val event = frame.getJSONObject("event")
+        assertEquals("mouse_btn", event.getString("kind"))
+        assertEquals("right", event.getString("button"))
+        assertEquals(true, event.get("pressed"))
+        assertEquals(0.25, event.getDouble("x"), 0.0)
+        assertFalse(event.has("action"))
+
+        val release = JSONObject(WireProtocol.json.encodeToString(InputEventDto.serializer(), InputEventDto.mouseBtn("left", pressed = false)))
+        assertEquals(false, release.get("pressed"))
+        assertFalse(release.has("x"))
+    }
+
+    @Test
+    fun wheelSerializesIntegerDxDy() {
+        val event = JSONObject(WireProtocol.json.encodeToString(InputEventDto.serializer(), InputEventDto.wheel(dx = 0, dy = -240)))
+        assertEquals("wheel", event.getString("kind"))
+        assertTrue(event.get("dx") is Int)
+        assertTrue(event.get("dy") is Int)
+        assertEquals(0, event.getInt("dx"))
+        assertEquals(-240, event.getInt("dy"))
+        assertFalse(event.has("wheel_dx"))
+        assertFalse(event.has("wheel_dy"))
+
+        val raw = WireProtocol.json.encodeToString(InputEventDto.serializer(), InputEventDto.wheel(dx = 120, dy = 360))
+        assertTrue(raw, raw.contains("\"dx\":120") && raw.contains("\"dy\":360"))
+        assertEquals(InputEventDto.wheel(dx = 120, dy = 360), WireProtocol.json.decodeFromString(InputEventDto.serializer(), raw))
+    }
+
+    @Test
+    fun fractionalDragDeltasStayFractional() {
+        val raw = WireProtocol.json.encodeToString(
+            InputEventDto.serializer(),
+            InputEventDto.touchDrag(0.5, 0.5, dx = 0.125, dy = -2.0),
+        )
+        val event = JSONObject(raw)
+        assertEquals(0.125, event.getDouble("dx"), 0.0)
+        assertEquals(-2, event.getInt("dy"))
     }
 }

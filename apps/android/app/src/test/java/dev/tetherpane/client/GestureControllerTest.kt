@@ -44,7 +44,7 @@ class GestureControllerTest {
         assertEquals(2, dragStart.events.size)
         assertEquals(InputEventDto.KIND_MOUSE_BTN, dragStart.events[0].kind)
         assertEquals("left", dragStart.events[0].button)
-        assertEquals("down", dragStart.events[0].action)
+        assertEquals(true, dragStart.events[0].pressed)
         assertEquals(InputEventDto.KIND_TOUCH_DRAG, dragStart.events[1].kind)
         assertEquals("start", dragStart.events[1].phase)
 
@@ -69,7 +69,7 @@ class GestureControllerTest {
         assertEquals("end", dragEnd.events[0].phase)
         assertEquals(InputEventDto.KIND_MOUSE_BTN, dragEnd.events[1].kind)
         assertEquals("left", dragEnd.events[1].button)
-        assertEquals("up", dragEnd.events[1].action)
+        assertEquals(false, dragEnd.events[1].pressed)
     }
 
     @Test
@@ -95,9 +95,9 @@ class GestureControllerTest {
         assertEquals(2, upRes.events.size)
         assertEquals(InputEventDto.KIND_MOUSE_BTN, upRes.events[0].kind)
         assertEquals("right", upRes.events[0].button)
-        assertEquals("down", upRes.events[0].action)
+        assertEquals(true, upRes.events[0].pressed)
         assertEquals("right", upRes.events[1].button)
-        assertEquals("up", upRes.events[1].action)
+        assertEquals(false, upRes.events[1].pressed)
     }
 
     @Test
@@ -120,9 +120,9 @@ class GestureControllerTest {
         )
         assertEquals(2, upRes.events.size)
         assertEquals("left", upRes.events[0].button)
-        assertEquals("down", upRes.events[0].action)
+        assertEquals(true, upRes.events[0].pressed)
         assertEquals("left", upRes.events[1].button)
-        assertEquals("up", upRes.events[1].action)
+        assertEquals(false, upRes.events[1].pressed)
     }
 
     @Test
@@ -146,7 +146,7 @@ class GestureControllerTest {
             timestampMs = 120L,
         )
         assertEquals("right", rightDown.events[0].button)
-        assertEquals("down", rightDown.events[0].action)
+        assertEquals(true, rightDown.events[0].pressed)
 
         val rightDrag = controller.onPointerEvent(
             PointerAction.MOVE,
@@ -164,7 +164,7 @@ class GestureControllerTest {
             timestampMs = 180L,
         )
         assertEquals("right", rightRelease.events[1].button)
-        assertEquals("up", rightRelease.events[1].action)
+        assertEquals(false, rightRelease.events[1].pressed)
         controller.onPointerEvent(PointerAction.UP, listOf(p0.copy(x = 380f, y = 460f)), timestampMs = 200L)
 
         // 2. Secondary finger to the LEFT of primary -> left-button drag
@@ -178,7 +178,7 @@ class GestureControllerTest {
             timestampMs = 520L,
         )
         assertEquals("left", leftDown.events[0].button)
-        assertEquals("down", leftDown.events[0].action)
+        assertEquals(true, leftDown.events[0].pressed)
     }
 
     @Test

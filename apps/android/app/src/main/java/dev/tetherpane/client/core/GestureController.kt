@@ -215,7 +215,7 @@ class GestureController(
         // If a single-finger 320ms drag was active, cleanly end it before switching to 2-finger drag
         if (singleFingerDragging) {
             events += InputEventDto.touchDrag(cursorX, cursorY, 0.0, 0.0, button = "left", phase = "end")
-            events += InputEventDto.mouseBtn("left", "up", cursorX, cursorY)
+            events += InputEventDto.mouseBtn("left", false, cursorX, cursorY)
             singleFingerDragging = false
         }
 
@@ -230,7 +230,7 @@ class GestureController(
         lastPrimaryX = primary.x
         lastPrimaryY = primary.y
 
-        events += InputEventDto.mouseBtn(button, "down", cursorX, cursorY)
+        events += InputEventDto.mouseBtn(button, true, cursorX, cursorY)
         events += InputEventDto.touchDrag(cursorX, cursorY, 0.0, 0.0, button = button, phase = "start")
         return GestureResult(events = events)
     }
@@ -278,7 +278,7 @@ class GestureController(
             singleFingerDragging = true
             movedBeyondSlop = true
             val (normDx, normDy) = applyCursorMovement(primary.x, primary.y, rawDx, rawDy)
-            events += InputEventDto.mouseBtn("left", "down", cursorX, cursorY)
+            events += InputEventDto.mouseBtn("left", true, cursorX, cursorY)
             events += InputEventDto.touchDrag(
                 x = cursorX,
                 y = cursorY,
@@ -318,7 +318,7 @@ class GestureController(
         if (heldBtn != null && (lifted.pointerId == secondaryPointerId || lifted.pointerId == primaryPointerId)) {
             val events = listOf(
                 InputEventDto.touchDrag(cursorX, cursorY, 0.0, 0.0, button = heldBtn, phase = "end"),
-                InputEventDto.mouseBtn(heldBtn, "up", cursorX, cursorY),
+                InputEventDto.mouseBtn(heldBtn, false, cursorX, cursorY),
             )
             twoFingerHeldButton = null
             secondaryPointerId = -1
@@ -341,11 +341,11 @@ class GestureController(
         when {
             heldBtn != null -> {
                 events += InputEventDto.touchDrag(cursorX, cursorY, 0.0, 0.0, button = heldBtn, phase = "end")
-                events += InputEventDto.mouseBtn(heldBtn, "up", cursorX, cursorY)
+                events += InputEventDto.mouseBtn(heldBtn, false, cursorX, cursorY)
             }
             singleFingerDragging -> {
                 events += InputEventDto.touchDrag(cursorX, cursorY, 0.0, 0.0, button = "left", phase = "end")
-                events += InputEventDto.mouseBtn("left", "up", cursorX, cursorY)
+                events += InputEventDto.mouseBtn("left", false, cursorX, cursorY)
             }
             !movedBeyondSlop && (holdActivated || elapsed >= HOLD_THRESHOLD_MS) -> {
                 // 320ms hold and lift without drag -> right-click
@@ -353,8 +353,8 @@ class GestureController(
                     cursorX = normalizeX(sample.x)
                     cursorY = normalizeY(sample.y)
                 }
-                events += InputEventDto.mouseBtn("right", "down", cursorX, cursorY)
-                events += InputEventDto.mouseBtn("right", "up", cursorX, cursorY)
+                events += InputEventDto.mouseBtn("right", true, cursorX, cursorY)
+                events += InputEventDto.mouseBtn("right", false, cursorX, cursorY)
             }
             !movedBeyondSlop -> {
                 // Short tap -> left-click
@@ -362,8 +362,8 @@ class GestureController(
                     cursorX = normalizeX(sample.x)
                     cursorY = normalizeY(sample.y)
                 }
-                events += InputEventDto.mouseBtn("left", "down", cursorX, cursorY)
-                events += InputEventDto.mouseBtn("left", "up", cursorX, cursorY)
+                events += InputEventDto.mouseBtn("left", true, cursorX, cursorY)
+                events += InputEventDto.mouseBtn("left", false, cursorX, cursorY)
             }
         }
 
@@ -381,11 +381,11 @@ class GestureController(
         val events = mutableListOf<InputEventDto>()
         twoFingerHeldButton?.let { btn ->
             events += InputEventDto.touchDrag(cursorX, cursorY, 0.0, 0.0, button = btn, phase = "end")
-            events += InputEventDto.mouseBtn(btn, "up", cursorX, cursorY)
+            events += InputEventDto.mouseBtn(btn, false, cursorX, cursorY)
         }
         if (singleFingerDragging) {
             events += InputEventDto.touchDrag(cursorX, cursorY, 0.0, 0.0, button = "left", phase = "end")
-            events += InputEventDto.mouseBtn("left", "up", cursorX, cursorY)
+            events += InputEventDto.mouseBtn("left", false, cursorX, cursorY)
         }
         reset()
         return GestureResult(events = events)

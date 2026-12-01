@@ -208,16 +208,20 @@ pub enum InputEvent {
     },
     MouseBtn {
         button: MouseButton,
+        /// Canonical `pressed: bool`; older Android builds sent `action: "down" | "up"`.
+        #[serde(alias = "action", deserialize_with = "legacy_input::pressed")]
         pressed: bool,
         #[serde(default)]
         x: Option<f32>,
         #[serde(default)]
         y: Option<f32>,
     },
+    /// Wheel deltas in Windows wheel units (120 per notch). Canonical `dx`/`dy` are integers;
+    /// older Android builds sent float `wheel_dx`/`wheel_dy`, which are rounded on read.
     Wheel {
-        #[serde(default)]
+        #[serde(default, alias = "wheel_dx", deserialize_with = "legacy_input::wheel_delta")]
         dx: i32,
-        #[serde(default)]
+        #[serde(default, alias = "wheel_dy", deserialize_with = "legacy_input::wheel_delta")]
         dy: i32,
     },
     Key {
@@ -262,6 +266,80 @@ pub enum InputEvent {
 
 fn default_fingers() -> u8 {
     1
+}
+
+/// Deserialize-only fallbacks for input fields whose wire shape changed. Serialization always
+/// emits the canonical form (`pressed: bool`, integer `dx`/`dy`).
+mod legacy_input {
+    use std::fmt;
+
+    use serde::de::{self, Deserializer, Visitor};
+
+    /// Accepts `true`/`false` or the legacy strings `"down"`/`"up"` (also `"press"`/`"release"`).
+    pub(super) fn pressed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+        struct PressedVisitor;
+
+        impl<'de> Visitor<'de> for PressedVisitor {
+            type Value = bool;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(r#"a boolean or "down"/"up""#)
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<bool, E> {
+                Ok(value)
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<bool, E> {
+                match value.trim().to_ascii_lowercase().as_str() {
+                    "down" | "press" | "pressed" => Ok(true),
+                    "up" | "release" | "released" => Ok(false),
+                    _ => Err(E::invalid_value(de::Unexpected::Str(value), &self)),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(PressedVisitor)
+    }
+
+    /// Accepts integers or finite floats (rounded, saturated to the `i32` range); `null` is 0.
+    pub(super) fn wheel_delta<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+        struct WheelVisitor;
+
+        impl<'de> Visitor<'de> for WheelVisitor {
+            type Value = i32;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a finite wheel delta number")
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<i32, E> {
+                Ok(value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<i32, E> {
+                Ok(i32::try_from(value).unwrap_or(i32::MAX))
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<i32, E> {
+                if !value.is_finite() {
+                    return Err(E::invalid_value(de::Unexpected::Float(value), &self));
+                }
+                // `as` saturates float-to-int casts.
+                Ok(value.round() as i32)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<i32, E> {
+                Ok(0)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<i32, E> {
+                Ok(0)
+            }
+        }
+
+        deserializer.deserialize_any(WheelVisitor)
+    }
 }
 
 /// Control actions carried inside `{ "type": "control", "action": "...", ... }`.
