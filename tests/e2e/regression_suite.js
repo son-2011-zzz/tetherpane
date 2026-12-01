@@ -14,6 +14,7 @@ const TIMEOUT = 20_000;
 const DISCOVERY_TIMEOUT = 75_000;
 const RUN_TIMEOUT = 220_000;
 const DESKTOP = { width: 1280, height: 840 };
+const MOBILE = { width: 390, height: 844 };
 const LANGUAGES = ['en', 'vi', 'fr', 'de', 'ja', 'ko', 'zh'];
 const FAKE_MODELS = new Set(['qwen3-vl-2b', 'gui-owl-4b', 'gpt-5.4', 'claude-opus-4-6']);
 const isFakeModel = id => FAKE_MODELS.has(id.toLowerCase()) || /^(?:qwen3|gui-owl)/i.test(id);
@@ -37,7 +38,6 @@ const ARENA_PREFERENCES = [
   ['agy_cli', 'gemini-4-neon-medium'],
 ];
 const RADAR_BRANCH = 'reg-11-radar';
-const MOBILE_V2_ROUTES = ['ping', 'telemetry', 'catalog', 'git-radar', 'acp/templates'];
 const canonicalAgent = agent => ({ antigravity: 'agy_cli', claude: 'claude_code' })[agent] ?? agent;
 
 // Check executables and launchers independently of the application's config files.
@@ -122,6 +122,15 @@ function loadPlaywright() {
   const fallback = 'C:/Users/saoma/Desktop/groknew/node_modules/playwright';
   assert(existsSync(fallback), 'Playwright is missing. Install it or set PLAYWRIGHT_PATH to its package directory.');
   return require(fallback);
+}
+
+function uiServerEnv() {
+  return {
+    ...process.env,
+    OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '',
+    TETHERPANE_BIND: '127.0.0.1:0', TETHERPANE_DISCOVERY_ADDR: '127.0.0.1:0',
+    TETHERPANE_RELAY_URL: '', TETHERPANE_RELAY_TICKET: '',
+  };
 }
 
 async function waitForServer(descriptor, exited) {
@@ -359,7 +368,7 @@ async function runWorkflow(page, task) {
 }
 
 async function reg_01_strict_installed_ides_only({ page, cwd }) {
-  await openPage(page, 'connect');
+  await page.locator('#connect').waitFor({ state: 'visible' });
   const targets = await ideTargets(page);
   const pills = page.locator('#connect #ide-list .ide-pill');
   await pills.first().waitFor({ state: 'visible' });
@@ -375,7 +384,6 @@ async function reg_01_strict_installed_ides_only({ page, cwd }) {
       assert(!/·\s*(Connected|Đã kết nối)\s*$/iu.test(label), `${target.id} shows ${label} without a binary`);
     }
   }
-  await openAcp(page);
   return { targets: targets.length, installed: targets.filter(target => target.installed).length };
 }
 
@@ -406,15 +414,18 @@ async function reg_02_zero_hardcoded_fake_models_and_no_fake_vision_buttons({ pa
 }
 
 async function reg_03_acp_persistent_rail_and_single_row_toolbar({ page }) {
-  for (const viewport of [DESKTOP, { width: 980, height: 660 }, { width: 640, height: 700 }]) {
+  for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
     await openAcp(page);
     const rail = page.locator('aside.rail');
     assert(await rail.isVisible(), `ACP rail hidden at ${viewport.width}×${viewport.height}`);
     assert.notEqual(await rail.evaluate(el => getComputedStyle(el).display), 'none');
-    for (const name of ['connect', 'chat', 'acp', 'assistant', 'appearance']) {
+    for (const name of ['connect', 'chat', 'acp', 'lab', 'assistant', 'appearance']) {
       assert(await nav(page, name).isVisible(), `ACP nav button ${name} hidden at ${viewport.width}px`);
     }
+    const layout = await topbarOverflow(page);
+    assert(layout.pillVisible && layout.bar <= 1 && layout.page <= 1 && !layout.offenders.length,
+      `ACP topbar overflow at ${viewport.width}px: ${JSON.stringify(layout)}`);
   }
 
   await page.setViewportSize(DESKTOP);
@@ -663,16 +674,21 @@ async function setTheme(page, theme) {
   const root = page.locator(`html[data-theme="${theme}"]`);
   if (!await root.count()) await page.locator('#theme-toggle').click();
   await root.waitFor({ state: 'attached' });
-  // Normalize any CSS color syntax through a canvas, then compare text luminance.
-  const luminance = await page.evaluate(() => {
+  const { text, background } = await page.evaluate(() => {
     const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-    context.fillStyle = getComputedStyle(document.body).color;
-    context.fillRect(0, 0, 1, 1);
-    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
-    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    const luminance = color => {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, value => value / 255)
+        .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const body = getComputedStyle(document.body);
+    return { text: luminance(body.color), background: luminance(body.getPropertyValue('--bg').trim()) };
   });
-  assert(theme === 'dark' ? luminance > 0.5 : luminance < 0.5,
-    `${THEMES[theme]} renders unexpected text luminance ${luminance.toFixed(2)}`);
+  assert(theme === 'dark' ? text > background : text < background, `${THEMES[theme]} has inverted text and background`);
+  const contrast = (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+  assert(contrast >= 4.5, `${THEMES[theme]} text contrast is only ${contrast.toFixed(2)}:1`);
 }
 
 // Reads the topbar pill, refreshing real telemetry until the CPU sample is non-zero.
@@ -763,12 +779,11 @@ function assertTemplatesBound(templates, models, label) {
   return bound;
 }
 
-async function showAcp(page) {
-  try {
-    await page.locator('#acp').waitFor({ state: 'visible', timeout: 5_000 });
-  } catch {
-    await openPage(page, 'acp');
-  }
+async function showAcp(page, graphName) {
+  // The Lab's loadAcpGraph bridge action navigates to ACP itself.
+  await page.locator('#acp').waitFor({ state: 'visible' });
+  assert.equal(await nav(page, 'acp').getAttribute('aria-current'), 'page');
+  await page.locator('#workflows option:checked').filter({ hasText: graphName }).waitFor({ state: 'attached' });
 }
 
 async function assertGraphModels(page) {
@@ -781,14 +796,19 @@ async function assertGraphModels(page) {
 
 // Opens a Mission Lab tab and returns a fresh IPC reply, rescanning when the tab reused cached data.
 async function openLabTab(page, tab, method, refresh) {
-  if (!await page.locator('#lab').isVisible()) await openPage(page, 'lab');
   const loaded = waitForIpc(page, method, DISCOVERY_TIMEOUT);
   loaded.catch(() => {});
-  await page.locator(`#tp-tabbtn-${tab}`).click();
+  if (!await page.locator('#lab').isVisible()) {
+    await Promise.all([waitForIpc(page, 'model.catalog', DISCOVERY_TIMEOUT), openPage(page, 'lab')]);
+  }
+  const button = page.locator(`#tp-tabbtn-${tab}`);
+  if (await button.getAttribute('aria-selected') !== 'true') await button.click();
   await page.locator(`#tp-tab-${tab}`).waitFor({ state: 'visible' });
   const first = await Promise.race([loaded, delay(3_000).then(() => null)]);
   if (first) return first;
-  const [reply] = await Promise.all([waitForIpc(page, method, DISCOVERY_TIMEOUT), page.locator(`#${refresh}`).click()]);
+  const refreshButton = page.locator(`#${refresh}`);
+  if (!await refreshButton.isEnabled()) return loaded;
+  const [reply] = await Promise.all([loaded, refreshButton.click()]);
   return reply;
 }
 async function reg_09_live_hardware_telemetry_hud({ page }) {
@@ -885,7 +905,8 @@ async function reg_10_cmdk_palette_and_keyboard_shortcuts({ page }) {
   await page.keyboard.press('Enter');
   await palette.waitFor({ state: 'hidden' });
   await page.locator('#lab').waitFor({ state: 'visible' });
-  assert.equal(await nav(page, 'lab').getAttribute('aria-current'), 'page', 'Palette Enter must switch to lab');
+  assert.equal(await page.locator('#nav-lab[data-page="lab"]').getAttribute('aria-current'), 'page',
+    'Palette Enter must switch to lab');
 
   const help = page.locator('#tp-shortcuts-dialog');
   await blur();
@@ -927,17 +948,13 @@ async function reg_11_lab_git_radar_and_chained_blueprints({ page, cwd }) {
   if (existsSync(path.join(REPO_ROOT, 'package.json'))) assert(repo.tech_stack.includes('Node.js'));
 
   const fixture = prepareRadarWorkspace(cwd);
-  await openPage(page, 'lab');
   const radar = await openLabTab(page, 'radar', 'git.radar', 'tp-radar-refresh');
   assertRealRadar(radar, 'Lab radar');
-  if (samePath(radar.root, cwd)) {
-    assert.equal(radar.branch, fixture.branch, 'Lab radar branch');
-    assert(fixture.head.startsWith(radar.head_sha.toLowerCase()), 'Lab radar HEAD');
-    for (const tech of ['Rust', 'Node.js']) assert(radar.tech_stack.includes(tech), `Lab radar misses ${tech}`);
-    assert(radar.files.some(file => file.path === 'README.md'), 'Lab radar must list the modified README.md');
-  } else {
-    assert.equal(radar.branch, git(radar.root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'Lab radar branch');
-  }
+  assert(samePath(radar.root, cwd), 'Lab radar must use the ACP project directory');
+  assert.equal(radar.branch, fixture.branch, 'Lab radar branch');
+  assert(fixture.head.startsWith(radar.head_sha.toLowerCase()), 'Lab radar HEAD');
+  for (const tech of ['Rust', 'Node.js']) assert(radar.tech_stack.includes(tech), `Lab radar misses ${tech}`);
+  assert(radar.files.some(file => file.path === 'README.md'), 'Lab radar must list the modified README.md');
   await page.waitForFunction(branch => document.querySelector('#tp-radar-hud')?.innerText.includes(branch),
     radar.branch, { timeout: TIMEOUT });
   const hudText = await page.locator('#tp-radar-hud').innerText();
@@ -954,7 +971,7 @@ async function reg_11_lab_git_radar_and_chained_blueprints({ page, cwd }) {
   }
   // "Review Diff" builds a three-step review pipeline in ACP from the scanned changes.
   await page.locator('#tp-radar-send-acp').click();
-  await showAcp(page);
+  await showAcp(page, 'Diff Review Pipeline');
   await page.waitForFunction(() => document.querySelectorAll('#nodes .graph-node').length === 3, null,
     { timeout: TIMEOUT });
   await openNode(page, 0);
@@ -976,7 +993,7 @@ async function reg_11_lab_git_radar_and_chained_blueprints({ page, cwd }) {
   }
   const [blueprint] = templates;
   await cards.first().locator('button.tp-lab-primary').first().click();
-  await showAcp(page);
+  await showAcp(page, blueprint.graph.name);
   await page.waitForFunction(count => document.querySelectorAll('#nodes .graph-node').length === count,
     blueprint.graph.nodes.length, { timeout: TIMEOUT });
   const titles = await assertGraphModels(page);
@@ -1000,14 +1017,17 @@ async function arenaContestants(page) {
 }
 
 // Prefers the fast CLI models, then fills up with distinct agents.
-function pickArenaPair(contestants) {
+function pickArenaPair(contestants, targets) {
+  const installedCli = new Set(targets.filter(target => target.kind === 'cli' && target.installed)
+    .map(target => canonicalAgent(target.id)));
+  const eligible = contestants.filter(item => installedCli.has(item.agent));
   const picks = [];
   const add = item => { if (item && picks.length < 2 && !picks.includes(item)) picks.push(item); };
   for (const [agent, id] of ARENA_PREFERENCES) {
-    add(contestants.find(item => item.agent === agent && item.id === id && !picks.some(pick => pick.agent === agent)));
+    add(eligible.find(item => item.agent === agent && item.id === id && !picks.some(pick => pick.agent === agent)));
   }
-  for (const item of contestants) if (!picks.some(pick => pick.agent === item.agent)) add(item);
-  for (const item of contestants) add(item);
+  for (const item of eligible) if (!picks.some(pick => pick.agent === item.agent)) add(item);
+  for (const item of eligible) add(item);
   return picks;
 }
 
@@ -1044,13 +1064,13 @@ async function reg_12_multi_agent_arena_live_catalog_and_history({ page, skipLiv
     const target = targets.find(item => item.id === agent);
     assert(!target || target.installed, `Arena lists a model for uninstalled ${agent}`);
   }
-  const judges = await page.locator('#tp-arena-judge option').evaluateAll(options => options.map(option => option.value));
-  assert(judges.every(value => ['none', 'auto'].includes(value) || !isFakeModel(value.split('|').pop())),
-    'Fake model in the arena judge list');
+  const judges = await page.locator('#tp-arena-judge option').evaluateAll(options => options
+    .filter(option => !['none', 'auto'].includes(option.value)).map(option => option.textContent.trim()));
+  assert.deepEqual(judges, contestants.map(item => item.label), 'Arena judge choices must match the live contestants');
 
   let result = null;
   if (!skipLiveCli) {
-    const picks = pickArenaPair(contestants);
+    const picks = pickArenaPair(contestants, targets);
     assert.equal(picks.length, 2, 'The arena needs two installed, reachable CLI models. Use --skip-live-cli to skip.');
     result = await runArenaUi(page, picks);
     assert.equal(result.results?.length, 2, 'arena.run must return both contestants');
@@ -1071,7 +1091,8 @@ async function reg_12_multi_agent_arena_live_catalog_and_history({ page, skipLiv
       assert.match(await card.innerText(), /\d+(?:\.\d+)?\s*m?s\b[\s\S]*tok\/s/, 'Arena card must show time and tok/s');
     }
     assert.equal(await page.locator('#tp-arena-grid .tp-lab-badge.fast').count(), 1, 'Exactly one fastest badge');
-    if (result.winner_model) assert.equal(await page.locator('#tp-arena-grid .tp-lab-badge.win').count(), 1);
+    assert.equal(result.judge, null, 'This Arena run has no judge');
+    assert(await page.locator('#tp-arena-judge-box').isHidden(), 'Arena must hide the verdict for an unjudged run');
     const history = await ipc(page, 'arena.list', { limit: 10 });
     const [saved] = history?.runs ?? [];
     assert.equal(saved?.id, result.id, 'arena.list must persist the latest run first');
@@ -1085,12 +1106,12 @@ async function reg_12_multi_agent_arena_live_catalog_and_history({ page, skipLiv
   return { contestants: contestants.length, live: result && result.results.map(item => ({
     agent: item.agent, model: item.model, ms: item.duration_ms, tokens: item.tokens, tps: item.tokens_per_sec })) };
 }
-async function bridgeFetch(base, route, { ticket, method = 'GET', body } = {}) {
+async function bridgeFetch(base, route, { ticket, method = 'GET', body, timeout = DISCOVERY_TIMEOUT } = {}) {
   const headers = { accept: 'application/json' };
   if (ticket) headers['X-Peer-Ticket'] = ticket;
   if (body !== undefined) headers['content-type'] = 'application/json';
   const response = await fetch(new URL(route, base), {
-    method, headers, redirect: 'manual', signal: AbortSignal.timeout(DISCOVERY_TIMEOUT),
+    method, headers, redirect: 'manual', signal: AbortSignal.timeout(timeout),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
@@ -1099,61 +1120,56 @@ async function bridgeFetch(base, route, { ticket, method = 'GET', body } = {}) {
   return { status: response.status, type: response.headers.get('content-type') ?? '', json };
 }
 
-// Mobile bridge addresses from the descriptor (if it publishes them) and from live sharing discovery.
-function bridgeCandidates(server, discovery) {
-  const hosts = [];
-  const add = host => { if (host && !hosts.includes(host)) hosts.push(host); };
-  for (const [key, value] of Object.entries(server ?? {})) {
-    if (!/mobile|bridge|status/i.test(key) || /shutdown/i.test(key)) continue;
-    if (/^\d+$/.test(String(value))) add(`127.0.0.1:${value}`);
-    else if (typeof value === 'string') {
-      try { add(new URL(value).host); } catch { add(value); }
-    }
-  }
-  if (discovery?.lan_address) {
-    add(`127.0.0.1:${String(discovery.lan_address).split(':').pop()}`);
-    add(String(discovery.lan_address));
-  }
-  return hosts;
+// The invite always advertises the bound HTTP port, even without a LAN interface.
+// share.discovery.address is the UDP discovery socket.
+function bridgeCandidates(invite, discovery) {
+  const hosts = [discovery.lan_address, ...invite.lan_addrs].filter(Boolean);
+  const loopback = hosts.map(host => `127.0.0.1:${host.split(':').pop()}`);
+  return new Set([...loopback, ...hosts]);
 }
 
-async function reg_13_mobile_bridge_v2_auth_and_routes({ page, server }) {
+async function reg_13_mobile_bridge_v2_auth_and_routes({ page }) {
   let discovery = await ipc(page, 'share.discovery');
-  let toggled = false;
+  // The UDP address indicates that the sharing host is running, including on loopback-only PCs.
+  const sharing = Boolean(discovery.address || discovery.lan_address);
   let deviceId;
   try {
-    if (!discovery?.lan_address) {
-      await ipc(page, 'share.toggle');
-      toggled = true;
+    if (!sharing) {
+      assert.equal((await ipc(page, 'share.set', { enabled: true })).enabled, true);
       discovery = await ipc(page, 'share.discovery');
     }
+    const { qr_payload: payload } = await ipc(page, 'share.invite', { ttl_sec: 300 });
+    const invite = JSON.parse(payload);
+    assert(Array.isArray(invite.lan_addrs) && invite.lan_addrs.length > 0, 'Invite must advertise the sharing listener');
+    const prefix = '/api/mobile/v2/';
     let base;
-    for (const host of bridgeCandidates(server, discovery)) {
-      const probe = await bridgeFetch(`http://${host}`, '/api/mobile/v2/ping').catch(() => null);
+    for (const host of bridgeCandidates(invite, discovery)) {
+      const probe = await bridgeFetch(`http://${host}`, prefix + 'ping', { timeout: 3_000 }).catch(() => null);
       if ([401, 403].includes(probe?.status)) { base = host; break; }
     }
     assert(base, 'No mobile bridge port guards /api/mobile/v2/ping with X-Peer-Ticket');
     const url = `http://${base}`;
-    const radarRoute = `/api/mobile/v2/git-radar?workdir=${encodeURIComponent(REPO_ROOT)}`;
-    const routes = MOBILE_V2_ROUTES.map(route => route === 'git-radar' ? radarRoute : `/api/mobile/v2/${route}`);
+    const routes = ['ping', 'telemetry', 'catalog', `git-radar?workdir=${encodeURIComponent(REPO_ROOT)}`, 'acp/templates'];
+    const postRoutes = ['acp/run', 'arena/run', 'quick-action'];
     for (const ticket of [undefined, 'not-a-valid-ticket']) {
       const why = ticket ? 'an invalid ticket' : 'no ticket';
       for (const route of routes) {
-        const { status } = await bridgeFetch(url, route, { ticket });
+        const { status } = await bridgeFetch(url, prefix + route, { ticket });
         assert([401, 403].includes(status), `${route} with ${why} returned HTTP ${status}`);
       }
-      const { status } = await bridgeFetch(url, '/api/mobile/v2/quick-action',
-        { ticket, method: 'POST', body: { action: 'focus_window' } });
-      assert([401, 403].includes(status), `quick-action with ${why} returned HTTP ${status}`);
+      for (const route of postRoutes) {
+        const { status } = await bridgeFetch(url, prefix + route, { ticket, method: 'POST', body: {} });
+        assert([401, 403].includes(status), `${route} with ${why} returned HTTP ${status}`);
+      }
     }
 
-    const invite = await ipc(page, 'share.invite', { ttl_sec: 60 });
-    const paired = await ipc(page, 'viewer.pair', { address: base, invite: JSON.parse(invite.qr_payload) });
+    const paired = await ipc(page, 'viewer.pair', { address: base, invite });
     deviceId = paired.device_id;
+    assert(typeof deviceId === 'string' && deviceId, 'Pairing must return the device ID');
     const ticket = paired.peer_ticket;
     assert(typeof ticket === 'string' && ticket.length >= 16, 'Pairing must issue a peer ticket');
     const get = async route => {
-      const reply = await bridgeFetch(url, route, { ticket });
+      const reply = await bridgeFetch(url, prefix + route, { ticket });
       assert.equal(reply.status, 200, `${route.split('?')[0]} HTTP status`);
       assert.match(reply.type, /application\/json/, `${route.split('?')[0]} content type`);
       assert.equal(reply.json?.ok, true, `${route.split('?')[0]} must reply ok`);
@@ -1167,14 +1183,19 @@ async function reg_13_mobile_bridge_v2_auth_and_routes({ page, server }) {
     const catalog = await get(routes[2]);
     const [targets, models] = await Promise.all([ideTargets(page), catalogModels(page)]);
     assert(Array.isArray(catalog.installed_ides) && Array.isArray(catalog.models), 'catalog must list IDEs and models');
+    assert.deepEqual(new Set(catalog.installed_ides.filter(ide => ide.installed).map(ide => ide.id)),
+      new Set(targets.filter(target => target.installed).map(target => target.id)),
+      'Mobile catalog must report the same installed IDEs as ide.scan');
     for (const ide of catalog.installed_ides) {
-      const id = typeof ide === 'string' ? ide : ide?.id;
-      assert(targets.some(target => target.id === id && target.installed), `catalog lists uninstalled IDE ${id}`);
+      const target = targets.find(target => target.id === ide.id);
+      assert(target, `Mobile catalog lists an unknown IDE ${ide.id}`);
+      assert.equal(ide.installed, target.installed, `Mobile catalog installation state for ${ide.id}`);
     }
-    if (targets.some(target => target.installed)) assert(catalog.installed_ides.length > 0, 'catalog misses IDEs');
     for (const model of catalog.models) {
-      const id = typeof model === 'string' ? model : model?.id;
-      assert(id && !isFakeModel(id) && models.some(item => item.id === id), `catalog lists undiscovered model ${id}`);
+      const { agent, model: id } = model;
+      assert(typeof id === 'string' && id && !isFakeModel(id) &&
+        models.some(item => item.id === id && item.reachable !== false && ownedBy(item, agent)),
+        `Mobile catalog lists an undiscovered model ${agent}/${id}`);
     }
     const { radar } = await get(routes[3]);
     assertRealRadar(radar, 'Mobile git radar');
@@ -1183,19 +1204,22 @@ async function reg_13_mobile_bridge_v2_auth_and_routes({ page, server }) {
     assertTemplatesBound(acp.templates, models, 'Mobile ACP templates');
     assert(Array.isArray(acp.history), 'Mobile ACP templates must include run history');
     for (const body of [{ action: 'format_disk' }, {}]) {
-      const reply = await bridgeFetch(url, '/api/mobile/v2/quick-action', { ticket, method: 'POST', body });
+      const reply = await bridgeFetch(url, prefix + 'quick-action', { ticket, method: 'POST', body });
       assert.equal(reply.status, 400, `quick-action ${JSON.stringify(body)} must be rejected`);
       assert.equal(reply.json?.ok, false, 'Rejected quick-action must reply ok: false');
     }
     await ipc(page, 'share.device.revoke', { id: deviceId });
     deviceId = null;
-    const revoked = await bridgeFetch(url, routes[0], { ticket });
+    const revoked = await bridgeFetch(url, prefix + 'ping', { ticket });
     assert([401, 403].includes(revoked.status), `A revoked ticket returned HTTP ${revoked.status}`);
-    return { bridge: base.replace(/^[^:]+/, host => host === '127.0.0.1' ? host : 'lan'), routes: routes.length,
+    return { port: new URL(url).port, routes: routes.length + postRoutes.length,
       models: catalog.models.length, ides: catalog.installed_ides.length, branch: radar.branch };
   } finally {
-    if (deviceId) await ipc(page, 'share.device.revoke', { id: deviceId }).catch(() => {});
-    if (toggled) await ipc(page, 'share.toggle').catch(() => {});
+    try {
+      if (deviceId) await ipc(page, 'share.device.revoke', { id: deviceId });
+    } finally {
+      if (!sharing) assert.equal((await ipc(page, 'share.set', { enabled: false })).enabled, false);
+    }
   }
 }
 const regressions = [
@@ -1234,7 +1258,7 @@ async function main() {
     cwd,
     windowsHide: true,
     stdio: 'ignore',
-    env: { ...process.env, OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '' },
+    env: uiServerEnv(),
   });
   const exited = child && new Promise(resolve => {
     let error;
@@ -1285,7 +1309,7 @@ async function main() {
       const started = Date.now();
       const summary = { test: test.name, status: 'passed' };
       try {
-        const details = await monitor.race(test({ page, cwd, server, skipLiveCli: options.skipLiveCli }));
+        const details = await monitor.race(test({ page, cwd, skipLiveCli: options.skipLiveCli }));
         if (details) summary.details = details;
       } catch (error) {
         summary.status = 'failed';
@@ -1348,9 +1372,9 @@ async function main() {
 
 // capture_v2_showcase.js reuses these helpers without running the suite.
 module.exports = {
-  DESKTOP, DISCOVERY_TIMEOUT, REPO_ROOT, TIMEOUT, ARENA_PROMPT,
-  loadPlaywright, waitForServer, waitForExit, monitorPage, ipc, waitForIpc, ideTargets, catalogModels,
-  openPage, openAcp, openNode, setLanguage, setTheme, hudMetrics, openLabTab, arenaContestants,
+  DESKTOP, MOBILE, DISCOVERY_TIMEOUT, REPO_ROOT, TIMEOUT, ARENA_PROMPT,
+  loadPlaywright, uiServerEnv, waitForServer, waitForExit, monitorPage, ipc, waitForIpc, ideTargets, catalogModels,
+  openPage, openAcp, openNode, setLanguage, setTheme, hudMetrics, topbarOverflow, openLabTab, arenaContestants,
   pickArenaPair, runArenaUi, isFakeModel,
 };
 
