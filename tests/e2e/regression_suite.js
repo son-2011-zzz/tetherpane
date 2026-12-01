@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
-const { existsSync, readFileSync, statSync } = require('node:fs');
+const { existsSync, readFileSync, realpathSync, statSync, writeFileSync } = require('node:fs');
 const { mkdir, mkdtemp, rm } = require('node:fs/promises');
 const http = require('node:http');
 const { once } = require('node:events');
@@ -14,6 +14,7 @@ const TIMEOUT = 20_000;
 const DISCOVERY_TIMEOUT = 75_000;
 const RUN_TIMEOUT = 220_000;
 const DESKTOP = { width: 1280, height: 840 };
+const MOBILE = { width: 390, height: 844 };
 const LANGUAGES = ['en', 'vi', 'fr', 'de', 'ja', 'ko', 'zh'];
 const FAKE_MODELS = new Set(['qwen3-vl-2b', 'gui-owl-4b', 'gpt-5.4', 'claude-opus-4-6']);
 const isFakeModel = id => FAKE_MODELS.has(id.toLowerCase()) || /^(?:qwen3|gui-owl)/i.test(id);
@@ -27,6 +28,17 @@ const CLI_GROUP_LABELS = {
   codex: 'Codex CLI',
   claude_code: 'Claude Code',
 };
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const VIEWPORTS = [DESKTOP, { width: 980, height: 660 }, { width: 640, height: 700 }];
+const THEMES = { dark: 'Obsidian Aurora', light: 'Quartz Daylight' };
+const ARENA_PROMPT = 'Reply with only 42';
+const ARENA_PREFERENCES = [
+  ['agy_cli', 'gemini-4-neon-low'],
+  ['codex', 'gpt-6.2-sol'],
+  ['agy_cli', 'gemini-4-neon-medium'],
+];
+const RADAR_BRANCH = 'reg-11-radar';
+const canonicalAgent = agent => ({ antigravity: 'agy_cli', claude: 'claude_code' })[agent] ?? agent;
 
 // Check executables and launchers independently of the application's config files.
 const IDE_BINARIES = {
@@ -110,6 +122,15 @@ function loadPlaywright() {
   const fallback = 'C:/Users/saoma/Desktop/groknew/node_modules/playwright';
   assert(existsSync(fallback), 'Playwright is missing. Install it or set PLAYWRIGHT_PATH to its package directory.');
   return require(fallback);
+}
+
+function uiServerEnv() {
+  return {
+    ...process.env,
+    OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '',
+    TETHERPANE_BIND: '127.0.0.1:0', TETHERPANE_DISCOVERY_ADDR: '127.0.0.1:0',
+    TETHERPANE_RELAY_URL: '', TETHERPANE_RELAY_TICKET: '',
+  };
 }
 
 async function waitForServer(descriptor, exited) {
@@ -347,7 +368,7 @@ async function runWorkflow(page, task) {
 }
 
 async function reg_01_strict_installed_ides_only({ page, cwd }) {
-  await openPage(page, 'connect');
+  await page.locator('#connect').waitFor({ state: 'visible' });
   const targets = await ideTargets(page);
   const pills = page.locator('#connect #ide-list .ide-pill');
   await pills.first().waitFor({ state: 'visible' });
@@ -363,7 +384,6 @@ async function reg_01_strict_installed_ides_only({ page, cwd }) {
       assert(!/·\s*(Connected|Đã kết nối)\s*$/iu.test(label), `${target.id} shows ${label} without a binary`);
     }
   }
-  await openAcp(page);
   return { targets: targets.length, installed: targets.filter(target => target.installed).length };
 }
 
@@ -394,15 +414,18 @@ async function reg_02_zero_hardcoded_fake_models_and_no_fake_vision_buttons({ pa
 }
 
 async function reg_03_acp_persistent_rail_and_single_row_toolbar({ page }) {
-  for (const viewport of [DESKTOP, { width: 980, height: 660 }, { width: 640, height: 700 }]) {
+  for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
     await openAcp(page);
     const rail = page.locator('aside.rail');
     assert(await rail.isVisible(), `ACP rail hidden at ${viewport.width}×${viewport.height}`);
     assert.notEqual(await rail.evaluate(el => getComputedStyle(el).display), 'none');
-    for (const name of ['connect', 'chat', 'acp', 'assistant', 'appearance']) {
+    for (const name of ['connect', 'chat', 'acp', 'lab', 'assistant', 'appearance']) {
       assert(await nav(page, name).isVisible(), `ACP nav button ${name} hidden at ${viewport.width}px`);
     }
+    const layout = await topbarOverflow(page);
+    assert(layout.pillVisible && layout.bar <= 1 && layout.page <= 1 && !layout.offenders.length,
+      `ACP topbar overflow at ${viewport.width}px: ${JSON.stringify(layout)}`);
   }
 
   await page.setViewportSize(DESKTOP);
@@ -634,6 +657,571 @@ async function reg_08_multi_agent_model_switching({ page, skipLiveCli }) {
   return { cliModelsChecked: checked };
 }
 
+function git(cwd, ...args) {
+  return execFileSync('git', args, {
+    cwd, encoding: 'utf8', windowsHide: true, timeout: TIMEOUT, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function samePath(a, b) {
+  const real = value => {
+    try { return realpathSync.native(path.resolve(value)).toLowerCase(); } catch { return path.resolve(value).toLowerCase(); }
+  };
+  return typeof a === 'string' && typeof b === 'string' && real(a) === real(b);
+}
+
+async function setTheme(page, theme) {
+  const root = page.locator(`html[data-theme="${theme}"]`);
+  if (!await root.count()) await page.locator('#theme-toggle').click();
+  await root.waitFor({ state: 'attached' });
+  const { text, background } = await page.evaluate(() => {
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const luminance = color => {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, value => value / 255)
+        .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const body = getComputedStyle(document.body);
+    return { text: luminance(body.color), background: luminance(body.getPropertyValue('--bg').trim()) };
+  });
+  assert(theme === 'dark' ? text > background : text < background, `${THEMES[theme]} has inverted text and background`);
+  const contrast = (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+  assert(contrast >= 4.5, `${THEMES[theme]} text contrast is only ${contrast.toFixed(2)}:1`);
+}
+
+// Reads the topbar pill, refreshing real telemetry until the CPU sample is non-zero.
+async function hudMetrics(page) {
+  const pill = page.locator('#tp-hud-pill');
+  await pill.waitFor({ state: 'visible' });
+  const read = () => pill.evaluate(node => ['cpu', 'ram', 'commit'].map(name =>
+    node.querySelector(`.tp-metric-${name}`)?.textContent.trim() ?? ''));
+  const percent = text => Number(text.match(/(\d+)\s*%/)?.[1]);
+  const deadline = Date.now() + 30_000;
+  let texts = await read();
+  while (!(percent(texts[0]) > 0 && percent(texts[1]) > 0 && /\d/.test(texts[2])) && Date.now() < deadline) {
+    await page.evaluate(() => window.TetherHudPalette?.refreshTelemetry());
+    await delay(1_000);
+    texts = await read();
+  }
+  const commit = texts[2].match(/(\d+(?:\.\d+)?)\s*([GM])/);
+  return {
+    cpu: percent(texts[0]), ram: percent(texts[1]), texts,
+    commitFreeMb: commit ? Number(commit[1]) * (commit[2] === 'G' ? 1024 : 1) : NaN,
+  };
+}
+async function hudDrawer(page) {
+  const drawer = page.locator('#tp-hud-drawer');
+  if (await drawer.isHidden()) await page.locator('#tp-hud-pill').click();
+  await drawer.locator('.tp-row').waitFor({ state: 'visible' });
+  return drawer.evaluate(node => {
+    const { _strings: strings, _languages: languages } = window.TetherHudPalette;
+    const label = key => strings[key][Math.max(0, languages.indexOf(document.documentElement.lang))];
+    const rows = new Map([...node.querySelectorAll('.tp-row small')].map(small =>
+      [small.textContent.trim(), small.nextElementSibling?.textContent.trim() ?? '']));
+    return {
+      gpu: rows.get(label('gpu')), lan: rows.get(label('lan')),
+      chips: [...node.querySelectorAll('.tp-chip')].map(chip => chip.textContent.trim()),
+      noProcesses: node.textContent.includes(label('noProcesses')),
+    };
+  });
+}
+
+// Reports topbar controls that overflow the bar or the viewport.
+function topbarOverflow(page) {
+  return page.locator('#tp-hud-pill').evaluate(pill => {
+    const bar = pill.closest('header, .topbar, #topbar') ?? pill.parentElement.parentElement;
+    const width = document.documentElement.clientWidth;
+    const offenders = [...bar.children, pill, document.querySelector('#tp-cmdk-btn')].filter(node => {
+      if (!node) return false;
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && getComputedStyle(node).visibility !== 'hidden' && (box.left < -1 || box.right > width + 1);
+    }).map(node => node.id || node.className || node.tagName);
+    return {
+      bar: bar.scrollWidth - bar.clientWidth,
+      page: document.documentElement.scrollWidth - width,
+      offenders,
+      pillVisible: pill.getBoundingClientRect().width > 0,
+    };
+  });
+}
+
+function assertRealRadar(radar, label) {
+  assert.equal(radar?.is_git_repo, true, `${label} must report a Git repository`);
+  assert(typeof radar.branch === 'string' && radar.branch.trim(), `${label} needs a branch`);
+  assert(/^[0-9a-f]{7,40}$/i.test(radar.head_sha ?? ''), `${label} needs a HEAD SHA`);
+  assert(Array.isArray(radar.recent_commits) && radar.recent_commits.length > 0, `${label} needs commit history`);
+  assert(radar.recent_commits.every(commit => /^[0-9a-f]{7,40}$/i.test(commit.sha) && commit.subject),
+    `${label} has invalid commits`);
+  assert(Array.isArray(radar.tech_stack) && radar.tech_stack.length > 0, `${label} needs a tech stack`);
+}
+const ownedBy = (model, agent) => [model.agent, model.provider, model.group]
+  .some(owner => owner && canonicalAgent(owner) === canonicalAgent(agent));
+
+function assertTemplatesBound(templates, models, label) {
+  assert(Array.isArray(templates) && templates.length === 4, `${label} must return 4 blueprints`);
+  assert.equal(new Set(templates.map(template => template.id)).size, 4, `${label} has duplicate blueprint IDs`);
+  const bound = [];
+  for (const template of templates) {
+    const steps = template.graph?.nodes ?? [];
+    assert(steps.length > 0, `${template.id} has no steps`);
+    for (const { config = {} } of steps) {
+      if (!config.model) continue;
+      assert(!isFakeModel(config.model), `${template.id} binds fake model ${config.model}`);
+      assert(models.some(model => model.id === config.model && ownedBy(model, config.agent)),
+        `${template.id} binds undiscovered model ${config.agent}/${config.model}`);
+      bound.push(`${config.agent}/${config.model}`);
+    }
+  }
+  const usable = models.filter(model => model.reachable !== false && !['auto', 'local', '_custom'].includes(model.id));
+  if (usable.length) assert(bound.length > 0, `${label} must bind discovered models`);
+  return bound;
+}
+
+async function showAcp(page, graphName) {
+  // The Lab's loadAcpGraph bridge action navigates to ACP itself.
+  await page.locator('#acp').waitFor({ state: 'visible' });
+  assert.equal(await nav(page, 'acp').getAttribute('aria-current'), 'page');
+  await page.locator('#workflows option:checked').filter({ hasText: graphName }).waitFor({ state: 'attached' });
+}
+
+async function assertGraphModels(page) {
+  const titles = await nodes(page).locator('.node-model').evaluateAll(items => items.map(item => item.title || ''));
+  for (const title of titles) {
+    assert(!title.split(/[\s·/|]+/).some(part => part && isFakeModel(part)), `Fake model in ACP step: ${title}`);
+  }
+  return titles;
+}
+
+// Opens a Mission Lab tab and returns a fresh IPC reply, rescanning when the tab reused cached data.
+async function openLabTab(page, tab, method, refresh) {
+  const loaded = waitForIpc(page, method, DISCOVERY_TIMEOUT);
+  loaded.catch(() => {});
+  if (!await page.locator('#lab').isVisible()) {
+    await Promise.all([waitForIpc(page, 'model.catalog', DISCOVERY_TIMEOUT), openPage(page, 'lab')]);
+  }
+  const button = page.locator(`#tp-tabbtn-${tab}`);
+  if (await button.getAttribute('aria-selected') !== 'true') await button.click();
+  await page.locator(`#tp-tab-${tab}`).waitFor({ state: 'visible' });
+  const first = await Promise.race([loaded, delay(3_000).then(() => null)]);
+  if (first) return first;
+  const refreshButton = page.locator(`#${refresh}`);
+  if (!await refreshButton.isEnabled()) return loaded;
+  const [reply] = await Promise.all([loaded, refreshButton.click()]);
+  return reply;
+}
+async function reg_09_live_hardware_telemetry_hud({ page }) {
+  await page.setViewportSize(DESKTOP);
+  await openPage(page, 'connect');
+  await setTheme(page, 'dark');
+  const telemetry = await ipc(page, 'system.telemetry');
+  for (const key of ['ram_total_mb', 'ram_used_mb', 'commit_limit_mb', 'commit_used_mb', 'commit_free_mb']) {
+    assert(Number(telemetry?.[key]) > 0, `system.telemetry ${key} must be a positive measured value`);
+  }
+  assert(Number.isFinite(telemetry.cpu_percent), 'system.telemetry cpu_percent must be numeric');
+  const hud = await hudMetrics(page);
+  assert(hud.cpu > 0 && hud.cpu <= 100, `HUD CPU must be non-zero: ${hud.texts[0]}`);
+  assert(hud.ram > 0 && hud.ram <= 100, `HUD RAM must be non-zero: ${hud.texts[1]}`);
+  assert(Math.abs(hud.ram - telemetry.ram_percent) <= 15, `HUD RAM ${hud.ram}% differs from ${telemetry.ram_percent}%`);
+  assert(hud.commitFreeMb > 0, `HUD commit must show free memory: ${hud.texts[2]}`);
+  assert(Math.abs(hud.commitFreeMb - telemetry.commit_free_mb) <= Math.max(2_048, telemetry.commit_free_mb * 0.25),
+    `HUD commit ${hud.texts[2]} differs from ${telemetry.commit_free_mb} MB`);
+
+  const drawer = await hudDrawer(page);
+  const latest = await ipc(page, 'system.telemetry');
+  assert(drawer.gpu && drawer.gpu !== '—', 'HUD drawer must show the GPU');
+  if (latest.gpu_name) assert.equal(drawer.gpu, latest.gpu_name.trim(), 'HUD drawer GPU must match telemetry');
+  const ips = (latest.lan_ips ?? []).map(ip => typeof ip === 'string' ? ip : ip?.ip ?? ip?.address);
+  assert(ips.length > 0, 'system.telemetry must report a LAN IP');
+  for (const ip of ips) assert(drawer.lan?.includes(ip), `HUD drawer is missing LAN IP ${ip}`);
+  const tracked = new Set([...telemetry.ai_processes ?? [], ...latest.ai_processes ?? []].map(proc => proc.name));
+  if (tracked.size) {
+    assert(drawer.chips.length > 0, 'HUD drawer must list tracked AI processes');
+    for (const chip of drawer.chips) {
+      const name = chip.match(/^(.+?) ×\d+/)?.[1];
+      assert(name && tracked.has(name), `HUD drawer shows an untracked process chip: ${chip}`);
+    }
+  } else {
+    assert(drawer.noProcesses, 'HUD drawer must say that no AI process is running');
+  }
+  await page.keyboard.press('Escape');
+  await page.locator('#tp-hud-drawer').waitFor({ state: 'hidden' });
+
+  const layouts = [];
+  for (const theme of ['dark', 'light']) {
+    await page.setViewportSize(DESKTOP);
+    await setTheme(page, theme);
+    for (const viewport of VIEWPORTS) {
+      await page.setViewportSize(viewport);
+      const layout = await topbarOverflow(page);
+      const where = `${THEMES[theme]} at ${viewport.width}x${viewport.height}`;
+      assert(layout.pillVisible, `HUD pill hidden in ${where}`);
+      assert(layout.bar <= 1 && layout.page <= 1 && !layout.offenders.length,
+        `Topbar overflows in ${where}: ${JSON.stringify(layout)}`);
+      layouts.push(where);
+    }
+  }
+  await page.setViewportSize(DESKTOP);
+  await setTheme(page, 'dark');
+  return { cpu: hud.cpu, ram: hud.ram, commit: hud.texts[2], gpu: drawer.gpu, lanIps: ips.length,
+    aiProcesses: drawer.chips.length, layouts: layouts.length };
+}
+async function reg_10_cmdk_palette_and_keyboard_shortcuts({ page }) {
+  await openPage(page, 'connect');
+  const palette = page.locator('#tp-cmdk-dialog');
+  const input = page.locator('#tp-cmdk-input');
+  const items = palette.locator('.tp-cmdk-item');
+  const isOpen = dialog => dialog.evaluate(node => node.open);
+  const blur = () => page.evaluate(() => document.activeElement?.blur());
+
+  await blur();
+  await page.keyboard.press('Control+k');
+  await palette.waitFor({ state: 'visible' });
+  assert(await isOpen(palette), 'Control+K must open the command palette');
+  await page.waitForFunction(() => document.activeElement?.id === 'tp-cmdk-input');
+  const total = await items.count();
+  assert(total > 10, `Command palette lists only ${total} commands`);
+  await page.keyboard.press('Escape');
+  await palette.waitFor({ state: 'hidden' });
+
+  await page.locator('#tp-cmdk-btn').click();
+  await palette.waitFor({ state: 'visible' });
+  const target = await page.evaluate(() => window.TetherHudPalette.searchItems('').find(item => item.id === 'nav.lab'));
+  assert(target, 'Command palette must offer navigation to the lab page');
+  await input.fill('zzqx no such command 0451');
+  await palette.locator('.tp-cmdk-empty').waitFor({ state: 'visible' });
+  assert.equal(await items.count(), 0, 'A query with no match must hide every command');
+  await input.fill(target.label);
+  await page.waitForFunction(label => [...document.querySelectorAll('#tp-cmdk-list .tp-cmdk-item')]
+    .some(item => item.firstElementChild?.textContent === label), target.label);
+  const filtered = await items.count();
+  assert(filtered > 0 && filtered < total, `Filtering kept ${filtered} of ${total} commands`);
+  const selected = () => palette.locator('.tp-cmdk-item[aria-selected="true"] > span').first().textContent();
+  for (let step = 0; step < filtered && await selected() !== target.label; step++) {
+    await page.keyboard.press('ArrowDown');
+  }
+  assert.equal(await selected(), target.label, 'Arrow keys must select the lab command');
+  await page.keyboard.press('Enter');
+  await palette.waitFor({ state: 'hidden' });
+  await page.locator('#lab').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#nav-lab[data-page="lab"]').getAttribute('aria-current'), 'page',
+    'Palette Enter must switch to lab');
+
+  const help = page.locator('#tp-shortcuts-dialog');
+  await blur();
+  await page.keyboard.press('?');
+  await help.waitFor({ state: 'visible' });
+  assert(await isOpen(help), '? must open the keyboard shortcuts dialog');
+  const shortcuts = await help.locator('.tp-sc-list dt').count();
+  assert(shortcuts >= 4, `Shortcuts dialog lists only ${shortcuts} shortcuts`);
+  await page.keyboard.press('Escape');
+  await help.waitFor({ state: 'hidden' });
+  assert(!await isOpen(help) && !await isOpen(palette), 'Escape must close every palette dialog');
+  return { commands: total, filtered, shortcuts };
+}
+// Turns the isolated workspace into a real Git repository with a Rust and Node.js stack and one dirty file.
+function prepareRadarWorkspace(cwd) {
+  if (!existsSync(path.join(cwd, '.git'))) {
+    git(cwd, '-c', `init.defaultBranch=${RADAR_BRANCH}`, 'init', '--quiet');
+    writeFileSync(path.join(cwd, '.gitignore'), 'data/\nserver.json\n');
+    writeFileSync(path.join(cwd, 'Cargo.toml'), '[package]\nname = "reg-11-radar"\nversion = "0.1.0"\nedition = "2021"\n');
+    writeFileSync(path.join(cwd, 'package.json'), '{\n  "name": "reg-11-radar",\n  "private": true\n}\n');
+    writeFileSync(path.join(cwd, 'README.md'), '# Radar workspace\n');
+    git(cwd, 'add', '.gitignore', 'Cargo.toml', 'package.json', 'README.md');
+    git(cwd, '-c', 'user.name=E2E Regression', '-c', 'user.email=e2e@localhost', '-c', 'commit.gpgsign=false',
+      'commit', '--quiet', '-m', 'Seed radar regression workspace');
+    writeFileSync(path.join(cwd, 'README.md'), '# Radar workspace\n\nA tracked change for the diff review.\n');
+  }
+  return { branch: git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD'), head: git(cwd, 'rev-parse', 'HEAD') };
+}
+
+async function reg_11_lab_git_radar_and_chained_blueprints({ page, cwd }) {
+  // The checkout that contains this suite must be reported exactly as git sees it.
+  const repo = await ipc(page, 'git.radar', { workdir: REPO_ROOT });
+  assertRealRadar(repo, 'Repository radar');
+  assert.equal(repo.branch, git(REPO_ROOT, 'rev-parse', '--abbrev-ref', 'HEAD'), 'Repository radar branch');
+  const head = git(REPO_ROOT, 'rev-parse', 'HEAD');
+  assert(head.startsWith(repo.head_sha.toLowerCase()), 'Repository radar HEAD must match git rev-parse HEAD');
+  assert(head.startsWith(repo.recent_commits[0].sha.toLowerCase()), 'Repository radar must list HEAD first');
+  assert(repo.tech_stack.includes('Rust'), `Repository tech stack misses Rust: ${repo.tech_stack}`);
+  if (existsSync(path.join(REPO_ROOT, 'package.json'))) assert(repo.tech_stack.includes('Node.js'));
+
+  const fixture = prepareRadarWorkspace(cwd);
+  const radar = await openLabTab(page, 'radar', 'git.radar', 'tp-radar-refresh');
+  assertRealRadar(radar, 'Lab radar');
+  assert(samePath(radar.root, cwd), 'Lab radar must use the ACP project directory');
+  assert.equal(radar.branch, fixture.branch, 'Lab radar branch');
+  assert(fixture.head.startsWith(radar.head_sha.toLowerCase()), 'Lab radar HEAD');
+  for (const tech of ['Rust', 'Node.js']) assert(radar.tech_stack.includes(tech), `Lab radar misses ${tech}`);
+  assert(radar.files.some(file => file.path === 'README.md'), 'Lab radar must list the modified README.md');
+  await page.waitForFunction(branch => document.querySelector('#tp-radar-hud')?.innerText.includes(branch),
+    radar.branch, { timeout: TIMEOUT });
+  const hudText = await page.locator('#tp-radar-hud').innerText();
+  for (const tech of radar.tech_stack) assert(hudText.includes(tech), `Radar HUD misses tech ${tech}`);
+  const commitsText = await page.locator('#tp-radar-commits').innerText();
+  const [latest] = radar.recent_commits;
+  assert(commitsText.includes(latest.subject), `Radar commits miss "${latest.subject}"`);
+  assert(commitsText.includes(latest.sha.slice(0, 7)), `Radar commits miss ${latest.sha}`);
+  if (radar.files.length) {
+    assert((await page.locator('#tp-radar-files').innerText()).includes(radar.files[0].path), 'Radar files list');
+  }
+  for (const id of ['tp-radar-send-chat', 'tp-radar-send-acp']) {
+    assert(await page.locator(`#${id}`).isEnabled(), `Diff control #${id} must be enabled`);
+  }
+  // "Review Diff" builds a three-step review pipeline in ACP from the scanned changes.
+  await page.locator('#tp-radar-send-acp').click();
+  await showAcp(page, 'Diff Review Pipeline');
+  await page.waitForFunction(() => document.querySelectorAll('#nodes .graph-node').length === 3, null,
+    { timeout: TIMEOUT });
+  await openNode(page, 0);
+  await openStepOptions(page);
+  assert.match(await page.locator('#inspector-prompt').inputValue(), /code review pipeline/i,
+    'Review Diff must load the review pipeline prompt');
+  await page.locator('#popover-close').click();
+  const reviewSteps = await assertGraphModels(page);
+
+  const models = await catalogModels(page);
+  const reply = await openLabTab(page, 'blueprints', 'workflow.templates', 'tp-bp-refresh');
+  const templates = reply?.templates ?? reply;
+  const bound = assertTemplatesBound(templates, models, 'workflow.templates');
+  const cards = page.locator('#tp-bp-gallery article');
+  await page.waitForFunction(() => document.querySelectorAll('#tp-bp-gallery article').length === 4, null,
+    { timeout: TIMEOUT });
+  for (const chip of await cards.locator('.tp-lab-chip.tp-lab-mono').allTextContents()) {
+    assert(!chip.split(/[\s·]+/).some(part => part && isFakeModel(part)), `Fake model on a blueprint card: ${chip}`);
+  }
+  const [blueprint] = templates;
+  await cards.first().locator('button.tp-lab-primary').first().click();
+  await showAcp(page, blueprint.graph.name);
+  await page.waitForFunction(count => document.querySelectorAll('#nodes .graph-node').length === count,
+    blueprint.graph.nodes.length, { timeout: TIMEOUT });
+  const titles = await assertGraphModels(page);
+  for (const [index, { config = {} }] of blueprint.graph.nodes.entries()) {
+    if (config.model) assert(titles[index]?.endsWith(config.model), `Step ${index + 1} must use ${config.model}`);
+  }
+  return { branch: radar.branch, commits: radar.recent_commits.length, tech: radar.tech_stack,
+    reviewSteps: reviewSteps.length, blueprints: templates.map(template => template.id), boundModels: bound.length };
+}
+function arenaKey(label) {
+  const [owner, ...rest] = label.split(' · ');
+  return rest.length ? { label, agent: canonicalAgent(owner.trim()), id: rest.join(' · ').trim() }
+    : { label, agent: '', id: owner.trim() };
+}
+
+async function arenaContestants(page) {
+  await page.waitForFunction(() => document.querySelector('#tp-arena-models .tp-lab-pill, #tp-arena-models .tp-lab-empty'),
+    null, { timeout: DISCOVERY_TIMEOUT });
+  const labels = await page.locator('#tp-arena-models .tp-lab-pill > span').allTextContents();
+  return labels.map(label => arenaKey(label.trim()));
+}
+
+// Prefers the fast CLI models, then fills up with distinct agents.
+function pickArenaPair(contestants, targets) {
+  const installedCli = new Set(targets.filter(target => target.kind === 'cli' && target.installed)
+    .map(target => canonicalAgent(target.id)));
+  const eligible = contestants.filter(item => installedCli.has(item.agent));
+  const picks = [];
+  const add = item => { if (item && picks.length < 2 && !picks.includes(item)) picks.push(item); };
+  for (const [agent, id] of ARENA_PREFERENCES) {
+    add(eligible.find(item => item.agent === agent && item.id === id && !picks.some(pick => pick.agent === agent)));
+  }
+  for (const item of eligible) if (!picks.some(pick => pick.agent === item.agent)) add(item);
+  for (const item of eligible) add(item);
+  return picks;
+}
+
+async function runArenaUi(page, picks, { prompt = ARENA_PROMPT, judge = null } = {}) {
+  const wanted = new Set(picks.map(pick => pick.label));
+  for (const pill of await page.locator('#tp-arena-models .tp-lab-pill').all()) {
+    const label = (await pill.locator('span').first().textContent()).trim();
+    await pill.locator('input[type="checkbox"]').setChecked(wanted.has(label));
+  }
+  await page.locator('#tp-arena-prompt').fill(prompt);
+  const select = page.locator('#tp-arena-judge');
+  const value = judge ? await select.locator('option').evaluateAll((options, label) =>
+    options.find(option => option.textContent.trim() === label)?.value, judge.label) : 'none';
+  assert(value, `Missing arena judge option for ${judge?.label}`);
+  await select.selectOption(value);
+  const [result] = await Promise.all([
+    waitForIpc(page, 'arena.run', RUN_TIMEOUT * (judge ? 2 : 1)),
+    page.locator('#tp-arena-run').click(),
+  ]);
+  await page.waitForFunction(count =>
+    document.querySelectorAll('#tp-arena-grid article.tp-lab-racer:not(.is-racing)').length === count,
+  picks.length, { timeout: TIMEOUT });
+  return result;
+}
+async function reg_12_multi_agent_arena_live_catalog_and_history({ page, skipLiveCli }) {
+  const [models, targets] = await Promise.all([catalogModels(page), ideTargets(page)]);
+  await openLabTab(page, 'arena', 'arena.list', 'tp-arena-history-refresh');
+  const contestants = await arenaContestants(page);
+  assert.equal(new Set(contestants.map(item => item.label)).size, contestants.length, 'Duplicate arena contestants');
+  for (const { label, agent, id } of contestants) {
+    assert(!isFakeModel(id) && !/^(undefined|null)$/i.test(id), `Fake arena contestant: ${label}`);
+    assert(models.some(model => model.id === id && model.reachable !== false && (!agent || ownedBy(model, agent))),
+      `Arena lists an undiscovered model: ${label}`);
+    const target = targets.find(item => item.id === agent);
+    assert(!target || target.installed, `Arena lists a model for uninstalled ${agent}`);
+  }
+  const judges = await page.locator('#tp-arena-judge option').evaluateAll(options => options
+    .filter(option => !['none', 'auto'].includes(option.value)).map(option => option.textContent.trim()));
+  assert.deepEqual(judges, contestants.map(item => item.label), 'Arena judge choices must match the live contestants');
+
+  let result = null;
+  if (!skipLiveCli) {
+    const picks = pickArenaPair(contestants, targets);
+    assert.equal(picks.length, 2, 'The arena needs two installed, reachable CLI models. Use --skip-live-cli to skip.');
+    result = await runArenaUi(page, picks);
+    assert.equal(result.results?.length, 2, 'arena.run must return both contestants');
+    for (const item of result.results) {
+      const tag = `${item.agent}/${item.model}`;
+      assert.equal(item.ok, true, `${tag} failed: ${item.error}`);
+      assert(picks.some(pick => pick.id === item.model && (!pick.agent || pick.agent === canonicalAgent(item.agent))),
+        `Unexpected contestant ${tag}`);
+      assert(item.duration_ms > 0 && item.tokens > 0 && item.tokens_per_sec > 0,
+        `${tag} must report real duration, tokens and speed: ${JSON.stringify(item)}`);
+      assert.match(item.output.trim(), /\b42\b/, `${tag} did not answer 42`);
+      assert.notEqual(item.output.trim(), ARENA_PROMPT, `${tag} echoed the prompt`);
+    }
+    assert(result.wall_ms > 0, 'arena.run must report wall time');
+    const cards = page.locator('#tp-arena-grid article.tp-lab-racer');
+    for (const card of await cards.all()) {
+      assert.match(await card.locator('pre.tp-lab-out').innerText(), /\b42\b/, 'Arena card must show 42');
+      assert.match(await card.innerText(), /\d+(?:\.\d+)?\s*m?s\b[\s\S]*tok\/s/, 'Arena card must show time and tok/s');
+    }
+    assert.equal(await page.locator('#tp-arena-grid .tp-lab-badge.fast').count(), 1, 'Exactly one fastest badge');
+    assert.equal(result.judge, null, 'This Arena run has no judge');
+    assert(await page.locator('#tp-arena-judge-box').isHidden(), 'Arena must hide the verdict for an unjudged run');
+    const history = await ipc(page, 'arena.list', { limit: 10 });
+    const [saved] = history?.runs ?? [];
+    assert.equal(saved?.id, result.id, 'arena.list must persist the latest run first');
+    assert.equal(saved.contestants?.length, 2, 'Persisted run must keep both contestants');
+    await page.locator('#tp-arena-history .tp-lab-hrow').first().waitFor({ state: 'visible' });
+  }
+  const [cleared] = await Promise.all([waitForIpc(page, 'arena.clear'), page.locator('#tp-arena-clear').click()]);
+  assert.equal(cleared?.cleared, true, 'arena.clear must confirm');
+  assert.equal((await ipc(page, 'arena.list', { limit: 10 }))?.runs?.length, 0, 'arena.clear must empty history');
+  await page.waitForFunction(() => !document.querySelector('#tp-arena-history .tp-lab-hrow'));
+  return { contestants: contestants.length, live: result && result.results.map(item => ({
+    agent: item.agent, model: item.model, ms: item.duration_ms, tokens: item.tokens, tps: item.tokens_per_sec })) };
+}
+async function bridgeFetch(base, route, { ticket, method = 'GET', body, timeout = DISCOVERY_TIMEOUT } = {}) {
+  const headers = { accept: 'application/json' };
+  if (ticket) headers['X-Peer-Ticket'] = ticket;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const response = await fetch(new URL(route, base), {
+    method, headers, redirect: 'manual', signal: AbortSignal.timeout(timeout),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* Auth rejections may have an empty body. */ }
+  return { status: response.status, type: response.headers.get('content-type') ?? '', json };
+}
+
+// The invite always advertises the bound HTTP port, even without a LAN interface.
+// share.discovery.address is the UDP discovery socket.
+function bridgeCandidates(invite, discovery) {
+  const hosts = [discovery.lan_address, ...invite.lan_addrs].filter(Boolean);
+  const loopback = hosts.map(host => `127.0.0.1:${host.split(':').pop()}`);
+  return new Set([...loopback, ...hosts]);
+}
+
+async function reg_13_mobile_bridge_v2_auth_and_routes({ page }) {
+  let discovery = await ipc(page, 'share.discovery');
+  // The UDP address indicates that the sharing host is running, including on loopback-only PCs.
+  const sharing = Boolean(discovery.address || discovery.lan_address);
+  let deviceId;
+  try {
+    if (!sharing) {
+      assert.equal((await ipc(page, 'share.set', { enabled: true })).enabled, true);
+      discovery = await ipc(page, 'share.discovery');
+    }
+    const { qr_payload: payload } = await ipc(page, 'share.invite', { ttl_sec: 300 });
+    const invite = JSON.parse(payload);
+    assert(Array.isArray(invite.lan_addrs) && invite.lan_addrs.length > 0, 'Invite must advertise the sharing listener');
+    const prefix = '/api/mobile/v2/';
+    let base;
+    for (const host of bridgeCandidates(invite, discovery)) {
+      const probe = await bridgeFetch(`http://${host}`, prefix + 'ping', { timeout: 3_000 }).catch(() => null);
+      if ([401, 403].includes(probe?.status)) { base = host; break; }
+    }
+    assert(base, 'No mobile bridge port guards /api/mobile/v2/ping with X-Peer-Ticket');
+    const url = `http://${base}`;
+    const routes = ['ping', 'telemetry', 'catalog', `git-radar?workdir=${encodeURIComponent(REPO_ROOT)}`, 'acp/templates'];
+    const postRoutes = ['acp/run', 'arena/run', 'quick-action'];
+    for (const ticket of [undefined, 'not-a-valid-ticket']) {
+      const why = ticket ? 'an invalid ticket' : 'no ticket';
+      for (const route of routes) {
+        const { status } = await bridgeFetch(url, prefix + route, { ticket });
+        assert([401, 403].includes(status), `${route} with ${why} returned HTTP ${status}`);
+      }
+      for (const route of postRoutes) {
+        const { status } = await bridgeFetch(url, prefix + route, { ticket, method: 'POST', body: {} });
+        assert([401, 403].includes(status), `${route} with ${why} returned HTTP ${status}`);
+      }
+    }
+
+    const paired = await ipc(page, 'viewer.pair', { address: base, invite });
+    deviceId = paired.device_id;
+    assert(typeof deviceId === 'string' && deviceId, 'Pairing must return the device ID');
+    const ticket = paired.peer_ticket;
+    assert(typeof ticket === 'string' && ticket.length >= 16, 'Pairing must issue a peer ticket');
+    const get = async route => {
+      const reply = await bridgeFetch(url, prefix + route, { ticket });
+      assert.equal(reply.status, 200, `${route.split('?')[0]} HTTP status`);
+      assert.match(reply.type, /application\/json/, `${route.split('?')[0]} content type`);
+      assert.equal(reply.json?.ok, true, `${route.split('?')[0]} must reply ok`);
+      return reply.json;
+    };
+    const ping = await get(routes[0]);
+    assert(Math.abs(ping.server_time_ms - Date.now()) < 300_000, 'ping must return the PC clock');
+    const { telemetry } = await get(routes[1]);
+    for (const key of ['ram_total_mb', 'commit_limit_mb']) assert(Number(telemetry?.[key]) > 0, `telemetry ${key}`);
+    assert(Number.isFinite(telemetry.cpu_percent), 'telemetry cpu_percent');
+    const catalog = await get(routes[2]);
+    const [targets, models] = await Promise.all([ideTargets(page), catalogModels(page)]);
+    assert(Array.isArray(catalog.installed_ides) && Array.isArray(catalog.models), 'catalog must list IDEs and models');
+    assert.deepEqual(new Set(catalog.installed_ides.filter(ide => ide.installed).map(ide => ide.id)),
+      new Set(targets.filter(target => target.installed).map(target => target.id)),
+      'Mobile catalog must report the same installed IDEs as ide.scan');
+    for (const ide of catalog.installed_ides) {
+      const target = targets.find(target => target.id === ide.id);
+      assert(target, `Mobile catalog lists an unknown IDE ${ide.id}`);
+      assert.equal(ide.installed, target.installed, `Mobile catalog installation state for ${ide.id}`);
+    }
+    for (const model of catalog.models) {
+      const { agent, model: id } = model;
+      assert(typeof id === 'string' && id && !isFakeModel(id) &&
+        models.some(item => item.id === id && item.reachable !== false && ownedBy(item, agent)),
+        `Mobile catalog lists an undiscovered model ${agent}/${id}`);
+    }
+    const { radar } = await get(routes[3]);
+    assertRealRadar(radar, 'Mobile git radar');
+    assert.equal(radar.branch, git(REPO_ROOT, 'rev-parse', '--abbrev-ref', 'HEAD'), 'Mobile git radar branch');
+    const acp = await get(routes[4]);
+    assertTemplatesBound(acp.templates, models, 'Mobile ACP templates');
+    assert(Array.isArray(acp.history), 'Mobile ACP templates must include run history');
+    for (const body of [{ action: 'format_disk' }, {}]) {
+      const reply = await bridgeFetch(url, prefix + 'quick-action', { ticket, method: 'POST', body });
+      assert.equal(reply.status, 400, `quick-action ${JSON.stringify(body)} must be rejected`);
+      assert.equal(reply.json?.ok, false, 'Rejected quick-action must reply ok: false');
+    }
+    await ipc(page, 'share.device.revoke', { id: deviceId });
+    deviceId = null;
+    const revoked = await bridgeFetch(url, prefix + 'ping', { ticket });
+    assert([401, 403].includes(revoked.status), `A revoked ticket returned HTTP ${revoked.status}`);
+    return { port: new URL(url).port, routes: routes.length + postRoutes.length,
+      models: catalog.models.length, ides: catalog.installed_ides.length, branch: radar.branch };
+  } finally {
+    try {
+      if (deviceId) await ipc(page, 'share.device.revoke', { id: deviceId });
+    } finally {
+      if (!sharing) assert.equal((await ipc(page, 'share.set', { enabled: false })).enabled, false);
+    }
+  }
+}
 const regressions = [
   reg_01_strict_installed_ides_only,
   reg_02_zero_hardcoded_fake_models_and_no_fake_vision_buttons,
@@ -643,6 +1231,11 @@ const regressions = [
   reg_06_seven_languages_clean_rendering,
   reg_07_real_live_cli_execution_no_echo,
   reg_08_multi_agent_model_switching,
+  reg_09_live_hardware_telemetry_hud,
+  reg_10_cmdk_palette_and_keyboard_shortcuts,
+  reg_11_lab_git_radar_and_chained_blueprints,
+  reg_12_multi_agent_arena_live_catalog_and_history,
+  reg_13_mobile_bridge_v2_auth_and_routes,
 ];
 
 async function main() {
@@ -665,7 +1258,7 @@ async function main() {
     cwd,
     windowsHide: true,
     stdio: 'ignore',
-    env: { ...process.env, OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '' },
+    env: uiServerEnv(),
   });
   const exited = child && new Promise(resolve => {
     let error;
@@ -777,7 +1370,17 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error(JSON.stringify({ phase: 'harness', status: 'failed', error: error.message }));
-  process.exitCode = 1;
-});
+// capture_v2_showcase.js reuses these helpers without running the suite.
+module.exports = {
+  DESKTOP, MOBILE, DISCOVERY_TIMEOUT, REPO_ROOT, TIMEOUT, ARENA_PROMPT,
+  loadPlaywright, uiServerEnv, waitForServer, waitForExit, monitorPage, ipc, waitForIpc, ideTargets, catalogModels,
+  openPage, openAcp, openNode, setLanguage, setTheme, hudMetrics, topbarOverflow, openLabTab, arenaContestants,
+  pickArenaPair, runArenaUi, isFakeModel,
+};
+
+if (require.main === module) {
+  main().catch(error => {
+    console.error(JSON.stringify({ phase: 'harness', status: 'failed', error: error.message }));
+    process.exitCode = 1;
+  });
+}
