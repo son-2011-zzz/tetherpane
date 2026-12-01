@@ -9,7 +9,7 @@ use ::windows::{
     core::GUID,
     Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{options::Options, payload, windows};
 
@@ -19,6 +19,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const EXE: &str = "TetherPane.exe";
 const UNINSTALLER: &str = "TetherPane-Uninstall.exe";
 const SHORTCUT: &str = "TetherPane.lnk";
+const INSTALL_STATE: &str = "TetherPane-install.json";
+
+#[derive(Deserialize, Serialize)]
+struct InstallState {
+    shortcuts_dir: Option<PathBuf>,
+    registry: bool,
+}
 
 #[derive(Serialize)]
 struct Report {
@@ -110,25 +117,48 @@ impl Setup {
         let _guard = windows::SetupGuard::acquire()?;
         let app = self.install_dir.join(EXE);
         let uninstall = self.install_dir.join(UNINSTALLER);
-        let desktop = self.shortcut(self.options.desktop, "Desktop", &FOLDERID_Desktop)?;
-        let start_menu =
-            self.shortcut(self.options.start_menu, "Start Menu", &FOLDERID_Programs)?;
+        let state = if self.options.uninstall {
+            match fs::read(self.install_dir.join(INSTALL_STATE)) {
+                Ok(bytes) => Some(serde_json::from_slice::<InstallState>(&bytes)?),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            None
+        };
+        let registry = self.options.registry && state.as_ref().is_none_or(|state| state.registry);
+        let shortcuts_dir = self.options.shortcuts_dir.as_deref().or_else(|| {
+            state
+                .as_ref()
+                .and_then(|state| state.shortcuts_dir.as_deref())
+        });
+        report.registry_enabled = registry;
+        let desktop = Self::shortcut(
+            shortcuts_dir,
+            self.options.desktop,
+            "Desktop",
+            &FOLDERID_Desktop,
+        )?;
+        let start_menu = Self::shortcut(
+            shortcuts_dir,
+            self.options.start_menu,
+            "Start Menu",
+            &FOLDERID_Programs,
+        )?;
 
         progress(12, "Checking for a running TetherPane window");
-        windows::stop_app(
-            &app,
-            self.options.shortcuts_dir.is_some() && !self.options.registry,
-        )?;
+        windows::stop_app(&app, shortcuts_dir.is_some() && !registry)?;
         if self.options.uninstall {
             progress(40, "Removing shortcuts and the Windows Apps entry");
             for shortcut in [&desktop, &start_menu].into_iter().flatten() {
                 windows::remove_shortcut(shortcut, &app)?;
             }
-            if self.options.registry {
+            if registry {
                 windows::unregister(&self.install_dir)?;
             }
             progress(75, "Removing TetherPane files");
             remove_file(&app)?;
+            remove_file(&self.install_dir.join(INSTALL_STATE))?;
             if windows::same_path(&self.source, &uninstall) {
                 report.cleanup_pid = Some(windows::defer_self_removal(
                     &uninstall,
@@ -171,9 +201,17 @@ impl Setup {
             for shortcut in [&desktop, &start_menu].into_iter().flatten() {
                 windows::create_shortcut(shortcut, &app, &self.install_dir)?;
             }
-            if self.options.registry {
+            if registry {
                 windows::register(&self.install_dir, &app, &uninstall)?;
             }
+            let state = InstallState {
+                shortcuts_dir: shortcuts_dir.map(path::absolute).transpose()?,
+                registry,
+            };
+            let mut staged_state = tempfile::NamedTempFile::new_in(&self.install_dir)?;
+            serde_json::to_writer(staged_state.as_file_mut(), &state)?;
+            staged_state.as_file().sync_all()?;
+            staged_state.persist(self.install_dir.join(INSTALL_STATE))?;
             if self.options.launch && !payload::IS_STUB {
                 launch(&self.install_dir)?;
                 report.launched = true;
@@ -184,11 +222,16 @@ impl Setup {
         Ok(())
     }
 
-    fn shortcut(&self, enabled: bool, name: &str, known: &GUID) -> Result<Option<PathBuf>> {
+    fn shortcut(
+        shortcuts_dir: Option<&Path>,
+        enabled: bool,
+        name: &str,
+        known: &GUID,
+    ) -> Result<Option<PathBuf>> {
         if !enabled {
             return Ok(None);
         }
-        let root = match &self.options.shortcuts_dir {
+        let root = match shortcuts_dir {
             Some(root) => path::absolute(root)?.join(name),
             None => windows::known_folder(known)?,
         };

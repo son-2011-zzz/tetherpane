@@ -72,6 +72,7 @@ fn winrt<T: Send>(action: impl FnOnce() -> AppResult<T> + Send) -> AppResult<T> 
 struct Options {
     smoke: bool,
     smoke_out: Option<PathBuf>,
+    uninstall: bool,
     mcp: bool,
     ui_server: Option<PathBuf>,
     data_root: Option<PathBuf>,
@@ -85,9 +86,13 @@ impl Options {
 
     fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> AppResult<Self> {
         let mut options = Self::default();
+        let (mut headless, mut silent) = (false, false);
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--smoke-test") => options.smoke = true,
+                Some("--headless") => headless = true,
+                Some("--uninstall") => options.uninstall = true,
+                Some("--silent") => silent = true,
                 Some("--smoke-out") => {
                     options.smoke_out =
                         Some(args.next().ok_or("--smoke-out requires a path")?.into())
@@ -112,13 +117,24 @@ impl Options {
         if options.smoke_out.is_some() && !options.smoke {
             return Err("--smoke-out requires --smoke-test".into());
         }
+        if headless && !options.smoke {
+            return Err("--headless requires --smoke-test".into());
+        }
+        if silent != options.uninstall {
+            return Err("Use --uninstall and --silent together".into());
+        }
         if options.data_root.is_some() && !options.mcp && options.ui_server.is_none() {
             return Err("--data-root requires --mcp or --ui-server".into());
         }
-        if [options.mcp, options.smoke, options.ui_server.is_some()]
-            .into_iter()
-            .filter(|selected| *selected)
-            .count()
+        if [
+            options.mcp,
+            options.smoke,
+            options.uninstall,
+            options.ui_server.is_some(),
+        ]
+        .into_iter()
+        .filter(|selected| *selected)
+        .count()
             > 1
         {
             return Err("Choose one startup mode".into());
@@ -129,6 +145,12 @@ impl Options {
 
 fn main() -> ExitCode {
     let result = Options::parse().and_then(|options| {
+        if options.uninstall {
+            #[cfg(windows)]
+            return uninstall();
+            #[cfg(not(windows))]
+            return Err("Uninstall requires Windows".into());
+        }
         if options.smoke {
             return smoke::run(options);
         }
@@ -171,6 +193,29 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(windows)]
+fn uninstall() -> AppResult<()> {
+    use std::{os::windows::process::CommandExt, process::Command};
+
+    let app = env::current_exe()?;
+    let directory = app.parent().ok_or("Missing installation directory")?;
+    let uninstaller = directory.join("TetherPane-Uninstall.exe");
+    if !uninstaller.is_file() {
+        return Err("The installed TetherPane uninstaller is missing".into());
+    }
+    // The uninstaller needs this executable's image to be released before removing it.
+    Command::new(uninstaller)
+        .args(["--uninstall", "--silent"])
+        .current_dir(
+            directory
+                .parent()
+                .ok_or("Missing installation parent directory")?,
+        )
+        .creation_flags(automation::CREATE_NO_WINDOW)
+        .spawn()?;
+    Ok(())
 }
 
 #[cfg(windows)]

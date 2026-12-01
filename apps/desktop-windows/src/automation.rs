@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -973,27 +973,92 @@ pub(crate) fn agent_command(bin: &Path, root: &Path) -> tokio::process::Command 
 }
 
 type ListedModels = Vec<(String, String)>;
-type CachedAgyModels = BTreeMap<(PathBuf, PathBuf), (Instant, ListedModels)>;
-static AGY_MODELS: LazyLock<Mutex<CachedAgyModels>> = LazyLock::new(Mutex::default);
+const AGY_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+type AgyCacheKey = (PathBuf, SystemTime);
+static AGY_MODELS: LazyLock<Mutex<BTreeMap<AgyCacheKey, AgyModelCache>>> =
+    LazyLock::new(Mutex::default);
 
-pub fn invalidate_agy_models(root: &Path) {
+#[derive(Deserialize, Serialize)]
+struct AgyModelCache {
+    bin: PathBuf,
+    mtime: SystemTime,
+    loaded: SystemTime,
+    models: ListedModels,
+}
+
+impl AgyModelCache {
+    fn matches(&self, bin: &Path, mtime: SystemTime) -> bool {
+        self.bin == bin
+            && self.mtime == mtime
+            && self.loaded.elapsed().is_ok_and(|age| age < AGY_CACHE_TTL)
+    }
+}
+
+pub(crate) fn cached_agy_models(
+    cache_file: &Path,
+    bin: &Path,
+    refresh: bool,
+    discover: impl FnOnce() -> Option<ListedModels>,
+) -> ListedModels {
+    let mut caches = AGY_MODELS.lock().unwrap();
+    let Ok(mtime) = fs::metadata(bin).and_then(|metadata| metadata.modified()) else {
+        return Vec::new();
+    };
+    let key = (bin.to_owned(), mtime);
+    caches.retain(|(path, modified), _| path != bin || *modified == mtime);
+    if !refresh {
+        if let Some(cached) = caches.get(&key).filter(|entry| entry.matches(bin, mtime)) {
+            return cached.models.clone();
+        }
+        if let Ok(bytes) = fs::read(cache_file) {
+            if let Ok(cached) = serde_json::from_slice::<AgyModelCache>(&bytes) {
+                if cached.matches(bin, mtime) {
+                    let models = cached.models.clone();
+                    caches.insert(key, cached);
+                    return models;
+                }
+            }
+        }
+    }
+    if refresh {
+        caches.remove(&key);
+        let _ = fs::remove_file(cache_file);
+    }
+    let Some(models) = discover() else {
+        return Vec::new();
+    };
+    if fs::metadata(bin)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        != Some(mtime)
+    {
+        return Vec::new();
+    }
+    let entry = AgyModelCache {
+        bin: bin.to_owned(),
+        mtime,
+        loaded: SystemTime::now(),
+        models: models.clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&entry) {
+        let _ = atomic_write(cache_file, &bytes);
+    }
+    caches.insert(key, entry);
+    models
+}
+
+#[cfg(test)]
+pub(crate) fn forget_agy_models(bin: &Path) {
     AGY_MODELS
         .lock()
         .unwrap()
-        .retain(|(cached_root, _), _| cached_root != root);
+        .retain(|(path, _), _| path != bin);
 }
 
-fn agy_models(root: &Path, bin: &Path, headless: bool) -> ListedModels {
-    let cache_key = (root.to_owned(), bin.to_owned());
-    let mut cache = (!headless).then(|| AGY_MODELS.lock().unwrap());
-    if let Some((loaded, models)) = cache.as_ref().and_then(|cache| cache.get(&cache_key)) {
-        if loaded.elapsed() < Duration::from_secs(60) {
-            return models.clone();
-        }
-    }
+fn list_agy_models(root: &Path, bin: &Path) -> Option<ListedModels> {
     let root = root.to_owned();
     let bin = bin.to_owned();
-    let models = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1001,7 +1066,7 @@ fn agy_models(root: &Path, bin: &Path, headless: bool) -> ListedModels {
         let output = runtime.block_on(async {
             // `agy models` fetches the list over the network and can take several seconds.
             tokio::time::timeout(
-                Duration::from_secs(15),
+                Duration::from_secs(60),
                 agent_command(&bin, &root).arg("models").output(),
             )
             .await
@@ -1016,18 +1081,14 @@ fn agy_models(root: &Path, bin: &Path, headless: bool) -> ListedModels {
                 .lines()
                 .filter_map(|line| {
                     let (id, label) = line.split_once('\t')?;
-                    Some((clean_model(id)?.to_owned(), label.trim().to_owned()))
+                    Some((clean_model(id)?.to_owned(), scrub_string(label.trim())))
                 })
                 .collect::<ListedModels>(),
         )
     })
     .join()
     .ok()
-    .flatten();
-    if let (Some(cache), Some(models)) = (cache.as_mut(), models.as_ref()) {
-        cache.insert(cache_key, (Instant::now(), models.clone()));
-    }
-    models.unwrap_or_default()
+    .flatten()
 }
 
 fn model_entry(
@@ -1048,7 +1109,14 @@ fn push_model(models: &mut Vec<Value>, entry: Value) {
     }
 }
 
-fn cli_models(root: &Path, ide: &Ide, bin: &Path, headless: bool) -> Vec<Value> {
+fn cli_models(
+    root: &Path,
+    ide: &Ide,
+    bin: &Path,
+    headless: bool,
+    cache_root: &Path,
+    refresh: bool,
+) -> Vec<Value> {
     let mut models = Vec::new();
     let configured = configured_model(root, ide);
     let provider = if ide.id == "agy_cli" {
@@ -1087,16 +1155,15 @@ fn cli_models(root: &Path, ide: &Ide, bin: &Path, headless: bool) -> Vec<Value> 
         }
         "agy_cli" => {
             if !headless || is_fixture_binary(root, bin) {
-                for (id, label) in agy_models(root, bin, headless) {
+                for (id, label) in
+                    cached_agy_models(&cache_root.join("agy-models.json"), bin, refresh, || {
+                        list_agy_models(root, bin)
+                    })
+                {
                     add(&id, if label.is_empty() { &id } else { &label });
                 }
             }
-            for path in AGY_SETTINGS {
-                let settings = read_json(root.join(path));
-                if let Some(model) = settings["model"].as_str().and_then(clean_model) {
-                    add(model, model);
-                }
-            }
+            return models;
         }
         "claude_code" => {
             for (id, label) in claude.iter().flat_map(ClaudeSettings::models) {
@@ -1146,11 +1213,13 @@ pub fn discover_model_catalog(
     headless: bool,
     configured_byok: &[&str],
     brain: &BrainConfig,
+    cache_root: &Path,
+    refresh: bool,
 ) -> Value {
     let mut groups = BTreeMap::new();
     for ide in IDES.iter().filter(|ide| ide.kind == "cli") {
         if let Some(bin) = resolve_ide_binary(home_root, ide, headless) {
-            let models = cli_models(home_root, ide, &bin, headless);
+            let models = cli_models(home_root, ide, &bin, headless, cache_root, refresh);
             if !models.is_empty() {
                 groups.insert(ide.id, models);
             }
@@ -2171,11 +2240,25 @@ impl Workflow {
                         .and_then(Value::as_str)
                         .map(Path::new)
                 });
+            let started = Instant::now();
             let result = execute_agent_turn(
                 ctx, &step.agent, &step.model, &step.provider, project,
                 &json!({"prompt": step.cleaned(&step.prompt), "fixture_output": step.cleaned(&step.fixture_output)}),
-            ).await?;
-            self.record(step, result);
+            ).await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+            match result {
+                Ok(result) => self.record(step, result, duration_ms),
+                Err(error) => {
+                    self.current.status = "failed".into();
+                    self.current.run_project = None;
+                    self.current.run_prompt = None;
+                    self.current.node_meta.insert(
+                        step.id,
+                        json!({"duration_ms": duration_ms, "error": error.to_string()}),
+                    );
+                    return Err(error);
+                }
+            }
         }
         if self.current.paused_node_id.is_none() {
             self.current.run_project = None;
@@ -2257,13 +2340,17 @@ impl Workflow {
         None
     }
 
-    fn record(&mut self, step: Step, result: AgentTurnResult) {
+    pub fn failed(&self) -> bool {
+        self.current.status == "failed"
+    }
+
+    fn record(&mut self, step: Step, result: AgentTurnResult, duration_ms: u64) {
         self.current.total_tokens = self.current.total_tokens.saturating_add(result.tokens);
         self.current.node_meta.insert(
             step.id.clone(),
             json!({
                 "agent": result.agent, "model": result.model, "provider": result.provider,
-                "source": result.source, "tokens": result.tokens,
+                "source": result.source, "tokens": result.tokens, "duration_ms": duration_ms,
             }),
         );
         self.current

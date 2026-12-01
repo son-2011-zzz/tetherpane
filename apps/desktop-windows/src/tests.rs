@@ -73,7 +73,7 @@ async fn model_catalog_reports_configured_providers_without_exposing_keys() -> A
         .as_array()
         .unwrap()
         .contains(&json!("openai")));
-    let status = assistant.status()?;
+    let status = assistant.status().await?;
     assert_eq!(status["model_catalog"], catalog);
     assert_eq!(
         status["configured_providers"],
@@ -89,8 +89,14 @@ fn reg_no_hardcoded_fake_models_in_empty_catalog() -> AppResult<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("ide-config");
     fs::create_dir(&home)?;
-    let catalog =
-        automation::discover_model_catalog(&home, true, &[], &automation::BrainConfig::default());
+    let catalog = automation::discover_model_catalog(
+        &home,
+        true,
+        &[],
+        &automation::BrainConfig::default(),
+        &home,
+        false,
+    );
     assert_eq!(catalog, json!({"groups":{},"configured_providers":[]}));
     Ok(())
 }
@@ -250,8 +256,15 @@ echo test-agy	Antigravity Fixture
         )
         .await?;
     assert_eq!(paused["node_outputs"]["first"], "Codex file answer");
+    let mut first_meta = paused["node_meta"]["first"].clone();
+    assert!(first_meta
+        .as_object_mut()
+        .unwrap()
+        .remove("duration_ms")
+        .unwrap()
+        .is_u64());
     assert_eq!(
-        paused["node_meta"]["first"],
+        first_meta,
         json!({
             "agent":"codex","model":"test-codex","provider":"codex","source":"local","tokens":20
         })
@@ -263,8 +276,15 @@ echo test-agy	Antigravity Fixture
         )
         .await?;
     assert_eq!(complete["node_outputs"]["second"], "Antigravity answer");
+    let mut second_meta = complete["node_meta"]["second"].clone();
+    assert!(second_meta
+        .as_object_mut()
+        .unwrap()
+        .remove("duration_ms")
+        .unwrap()
+        .is_u64());
     assert_eq!(
-        complete["node_meta"]["second"],
+        second_meta,
         json!({
             "agent":"agy_cli","model":"test-agy","provider":"antigravity","source":"local","tokens":31
         })
@@ -278,6 +298,84 @@ echo test-agy	Antigravity Fixture
         .await?;
     assert_eq!(chat["reply_text"], "Antigravity answer");
     assert_eq!(chat["agent"], "agy_cli");
+    fs::write(home.join("workflow-project.marker"), [])?;
+    for (params, agent, model, provider) in [
+        (
+            json!({"model":"test-codex","active_ide":"agy_cli"}),
+            "codex",
+            "test-codex",
+            "codex",
+        ),
+        (
+            json!({"model":"test-agy","active_ide":"codex"}),
+            "agy_cli",
+            "test-agy",
+            "antigravity",
+        ),
+        (
+            json!({"model":"test-agy","provider":"antigravity","active_ide":"codex"}),
+            "agy_cli",
+            "test-agy",
+            "antigravity",
+        ),
+        (
+            json!({"model":"test-agy","agent":"agy_cli","active_ide":"codex"}),
+            "agy_cli",
+            "test-agy",
+            "antigravity",
+        ),
+    ] {
+        let mut params = params;
+        params["prompt"] = json!("Chat check");
+        let reply = assistant.dispatch("brain.reply", &params).await?;
+        assert_eq!(reply["agent"], agent);
+        assert_eq!(reply["model"], model);
+        assert_eq!(reply["provider"], provider);
+    }
+    Ok(())
+}
+
+#[test]
+fn reg_agy_catalog_reuses_cache_and_invalidates_on_binary_change() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("agy-models.json");
+    let bin = temp.path().join("agy.exe");
+    let other = temp.path().join("other-agy.exe");
+    fs::write(&bin, [])?;
+    fs::write(&other, [])?;
+    let original = vec![("agy-fixture".to_owned(), "Fixture model".to_owned())];
+    let updated = vec![("agy-updated".to_owned(), "Updated model".to_owned())];
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let discover = || {
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(original.clone())
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| automation::cached_agy_models(&path, &bin, false, discover));
+        let second = scope.spawn(|| automation::cached_agy_models(&path, &bin, false, discover));
+        assert_eq!(first.join().unwrap(), original);
+        assert_eq!(second.join().unwrap(), original);
+    });
+    assert_eq!(calls.into_inner(), 1);
+    automation::forget_agy_models(&bin);
+    assert_eq!(
+        automation::cached_agy_models(&path, &bin, false, || panic!("expected a disk cache hit")),
+        original
+    );
+    assert!(automation::cached_agy_models(&path, &other, false, || None).is_empty());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&bin)?
+        .set_modified(fs::metadata(&bin)?.modified()? + std::time::Duration::from_secs(5))?;
+    assert!(automation::cached_agy_models(&path, &bin, false, || None).is_empty());
+    assert_eq!(
+        automation::cached_agy_models(&path, &bin, false, || Some(updated.clone())),
+        updated
+    );
+    fs::remove_file(&bin)?;
+    assert!(
+        automation::cached_agy_models(&path, &bin, false, || panic!("missing binary")).is_empty()
+    );
     Ok(())
 }
 
@@ -403,7 +501,7 @@ async fn reg_claude_model_settings_and_remote_endpoint_are_discovered_without_se
     assert_eq!(claude["endpoint_reachable"], true);
     assert_eq!(claude["endpoint_url"], "https://api.xingchiapi.com/");
     assert!(claude["configured_model"].is_null());
-    let status = assistant.status()?;
+    let status = assistant.status().await?;
     for output in [&catalog, &scan, &status] {
         let output = output.to_string();
         assert!(!output.contains(secret) && !output.contains("ANTHROPIC_AUTH_TOKEN"));
@@ -671,6 +769,7 @@ goto args
 :prompt
 if "%~2"=="" exit /b 39
 if defined dir if not exist "%dir%\workflow-project.marker" exit /b 40
+if not defined model exit /b 41
 if "%model%"=="tetherpane-missing-model" goto failure
 echo {"type":"result","subtype":"success","is_error":false,"result":"42","usage":{"input_tokens":3,"cache_creation_input_tokens":5,"cache_read_input_tokens":7,"output_tokens":2},"modelUsage":{"claude-haiku-fixture":{"inputTokens":1,"outputTokens":0},"claude-opus-5-5":{"inputTokens":3,"outputTokens":2}}}
 exit /b 0
@@ -682,23 +781,31 @@ exit /b 1
     )?;
     let meta = json!({"agent":"claude_code","model":"claude-opus-5-5","provider":"claude_code",
         "source":"local","tokens":17});
-    assistant
-        .dispatch(
-            "brain.configure",
-            &json!({"source":"local","provider":"anthropic","model":"claude-opus-5-5"}),
-        )
-        .await?;
-    let mut reply = assistant
-        .dispatch(
-            "brain.reply",
-            &json!({"agent":"claude_code","prompt":"Reply with only 42"}),
-        )
-        .await?;
-    assert_eq!(
-        reply.as_object_mut().unwrap().remove("reply_text"),
-        Some(json!("42"))
-    );
-    assert_eq!(reply, meta);
+    for (configured, mut params) in [
+        ("claude-opus-5-5", json!({"agent":"claude_code"})),
+        (
+            "tetherpane-missing-model",
+            json!({"model":"claude-opus-5-5","active_ide":"codex"}),
+        ),
+        (
+            "tetherpane-missing-model",
+            json!({"model":"claude-opus-5-5","provider":"claude_code"}),
+        ),
+    ] {
+        assistant
+            .dispatch(
+                "brain.configure",
+                &json!({"source":"local","provider":"anthropic","model":configured}),
+            )
+            .await?;
+        params["prompt"] = json!("Reply with only 42");
+        let mut reply = assistant.dispatch("brain.reply", &params).await?;
+        assert_eq!(
+            reply.as_object_mut().unwrap().remove("reply_text"),
+            Some(json!("42"))
+        );
+        assert_eq!(reply, meta);
+    }
 
     let step = |model: &str| {
         json!({"name":"Claude step","nodes":[{"id":"answer","kind":"agent",
@@ -714,7 +821,14 @@ exit /b 1
         )
         .await?;
     assert_eq!(run["node_outputs"]["answer"], "42");
-    assert_eq!(run["node_meta"]["answer"], meta);
+    let mut answer = run["node_meta"]["answer"].clone();
+    assert!(answer
+        .as_object_mut()
+        .unwrap()
+        .remove("duration_ms")
+        .unwrap()
+        .is_u64());
+    assert_eq!(answer, meta);
     assert_eq!(run["total_tokens"], 17);
     for (model, error) in [
         (
@@ -729,6 +843,14 @@ exit /b 1
             .await
             .unwrap_err();
         assert_eq!(failed.to_string(), error);
+        let reopened = Assistant::open(temp.path().to_owned(), true)?;
+        let workflows = reopened.dispatch("workflow.list", &Value::Null).await?;
+        let persisted = workflows.as_array().unwrap().iter()
+            .find(|item| item["id"] == graph["id"]).unwrap();
+        assert_eq!(persisted["status"], "failed");
+        assert_eq!(persisted["node_meta"]["answer"]["error"], error);
+        assert!(persisted["node_meta"]["answer"]["duration_ms"].is_u64());
+        assert!(persisted["executed_nodes"].as_array().unwrap().is_empty());
     }
     Ok(())
 }
@@ -911,6 +1033,9 @@ async fn ui_server_requires_session_auth_and_shuts_down() -> AppResult<()> {
     assert!(parse(&["--ui-server", "--mcp"]).is_err());
     assert!(parse(&["--ui-server", "server.json", "--mcp"]).is_err());
     assert!(parse(&["--ui-server", "server.json", "--smoke-test"]).is_err());
+    assert!(parse(&["--smoke-test", "--headless"])?.smoke);
+    assert!(parse(&["--uninstall", "--silent"])?.uninstall);
+    assert!(parse(&["--uninstall", "--silent", "--smoke-test"]).is_err());
     assert!(parse(&[])?.ui_server.is_none());
 
     let dir = tempfile::tempdir()?;
@@ -1473,7 +1598,7 @@ async fn clone_and_chat_state_is_shared_across_engine_instances() -> AppResult<(
     let gui = Assistant::open(temp.path().to_owned(), true)?;
     let mcp = Assistant::open(temp.path().to_owned(), true)?;
     let capabilities = json!({"tier":"ultra","voice_slot_cap":null,"media_cap_bytes":null});
-    let status = gui.status()?;
+    let status = gui.status().await?;
     for (key, expected) in capabilities.as_object().unwrap() {
         assert_eq!(status.get(key), Some(expected));
     }

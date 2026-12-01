@@ -147,7 +147,7 @@ async fn call(assistant: &Assistant, name: &str, p: &Value) -> AppResult<Value> 
     match name {
         "bridge_speak" => assistant.dispatch("voice.speak", p).await,
         "bridge_stop_speaking" => assistant.dispatch("voice.stop", p).await,
-        "bridge_get_status" => assistant.status(),
+        "bridge_get_status" => assistant.status().await,
         "bridge_capture_screen" => {
             let mut params = p.clone();
             params["op"] = json!("capture_screen");

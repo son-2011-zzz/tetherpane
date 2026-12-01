@@ -246,8 +246,8 @@ impl Assistant {
         })
     }
 
-    pub fn status(&self) -> AppResult<Value> {
-        let catalog = self.model_catalog(false)?;
+    pub async fn status(&self) -> AppResult<Value> {
+        let catalog = self.model_catalog(false).await?;
         self.with_state(false, |s| Ok(json!({
             "service": "TetherPane", "version": env!("CARGO_PKG_VERSION"),
             "tier": s.tier, "languages": voice::LANGUAGES.map(|item| item.0),
@@ -275,20 +275,11 @@ impl Assistant {
             .collect()
     }
 
-    fn model_catalog(&self, refresh: bool) -> AppResult<Value> {
+    async fn model_catalog(&self, refresh: bool) -> AppResult<Value> {
         let root = self.ide_root()?;
         let brain = self.with_state(false, |s| Ok(s.brain.clone()))?;
-        if refresh && !self.headless {
-            automation::invalidate_agy_models(&root);
-        }
         let keys = self.provider_keys();
-        let configured: Vec<_> = keys.keys().copied().collect();
-        Ok(automation::discover_model_catalog(
-            &root,
-            self.headless,
-            &configured,
-            &brain,
-        ))
+        self.turn_catalog(&root, brain, &keys, refresh).await
     }
 
     async fn turn_catalog(
@@ -296,12 +287,21 @@ impl Assistant {
         root: &Path,
         brain: automation::BrainConfig,
         keys: &BTreeMap<&'static str, Zeroizing<String>>,
+        refresh: bool,
     ) -> AppResult<Value> {
         let root = root.to_owned();
         let headless = self.headless;
+        let cache_root = self.root.clone();
         let configured: Vec<_> = keys.keys().copied().collect();
         Ok(tokio::task::spawn_blocking(move || {
-            automation::discover_model_catalog(&root, headless, &configured, &brain)
+            automation::discover_model_catalog(
+                &root,
+                headless,
+                &configured,
+                &brain,
+                &cache_root,
+                refresh,
+            )
         })
         .await?)
     }
@@ -323,7 +323,7 @@ impl Assistant {
                 s.brain.clone(),
             ))
         })?;
-        let catalog = self.turn_catalog(&root, brain, &keys).await?;
+        let catalog = self.turn_catalog(&root, brain, &keys, false).await?;
         let ctx = automation::AgentContext {
             home_root: &root,
             headless: self.headless,
@@ -332,9 +332,13 @@ impl Assistant {
             keys: &keys,
         };
         let mut graph: automation::Workflow = serde_json::from_value(original.clone())?;
-        graph
+        let execution = match graph
             .execute_with_context(approved, prompt, project, &ctx)
-            .await?;
+            .await
+        {
+            Err(error) if !graph.failed() => return Err(error),
+            result => result,
+        };
         let result = serde_json::to_value(&graph)?;
         self.with_state(true, |s| {
             let existing = s.workflows.get_mut(id).ok_or("Workflow not found")?;
@@ -342,8 +346,10 @@ impl Assistant {
                 return Err("Workflow changed during execution".into());
             }
             *existing = graph;
-            Ok(result)
-        })
+            Ok(())
+        })?;
+        execution?;
+        Ok(result)
     }
 
     fn ide_root(&self) -> AppResult<PathBuf> {
@@ -357,8 +363,8 @@ impl Assistant {
 
     pub async fn dispatch(&self, method: &str, p: &Value) -> AppResult<Value> {
         match method {
-            "assistant.status" => self.status(),
-            "model.catalog" => self.model_catalog(p["refresh"] == true),
+            "assistant.status" => self.status().await,
+            "model.catalog" => self.model_catalog(p["refresh"] == true).await,
             "prefs.get" => self.with_state(false, |s| Ok(json!(s.prefs))),
             "prefs.set" => self.with_state(true, |s| s.prefs.update(p.get("prefs").unwrap_or(p))),
             "prefs.feedback" => {
@@ -621,9 +627,24 @@ impl Assistant {
             Some("byok_llm") => cfg.source = "byok".into(),
             Some(_) => return Err("Unknown brain source".into()),
         }
+        let requested_model = p["model"]
+            .as_str()
+            .filter(|model| !matches!(*model, "" | "auto"));
+        let route = |field| {
+            p[field]
+                .as_str()
+                .filter(|route| !matches!(*route, "" | "auto"))
+        };
+        let agent = route("agent").or_else(|| route("provider"));
+        let use_configured_byok = cfg.source == "byok"
+            && agent.is_none()
+            && (requested_model.is_none() || source.is_some());
+        if let Some(model) = requested_model {
+            cfg.model = model.into();
+        }
         cfg.validate()?;
         let keys = self.provider_keys();
-        if cfg.source == "byok" {
+        if use_configured_byok {
             let reply = automation::respond(
                 &self.http,
                 &cfg,
@@ -634,7 +655,7 @@ impl Assistant {
             return Ok(serde_json::to_value(reply)?);
         }
         let root = self.ide_root()?;
-        let catalog = self.turn_catalog(&root, cfg.clone(), &keys).await?;
+        let catalog = self.turn_catalog(&root, cfg.clone(), &keys, false).await?;
         let ctx = automation::AgentContext {
             home_root: &root,
             headless: self.headless,
@@ -649,9 +670,9 @@ impl Assistant {
         });
         let result = automation::execute_agent_turn(
             &ctx,
-            p["agent"].as_str().unwrap_or_default(),
+            agent.unwrap_or_default(),
             &cfg.model,
-            &cfg.provider,
+            route("provider").unwrap_or(&cfg.provider),
             None,
             &params,
         )

@@ -39,6 +39,8 @@
     });
   }
 
+  const discoveryTimeout = 75000;
+
   let noticeTimer;
   function notify(message, error = false) {
     const node = $("notice");
@@ -109,13 +111,13 @@
   const systemTheme = matchMedia("(prefers-color-scheme: light)");
   const asList = (data, ...keys) => Array.isArray(data) ? data : keys.map(key => data?.[key]).find(Array.isArray) || [];
   const missingMethod = error => /^(?:unknown|unsupported|unrecognized) (?:IPC |assistant )?(?:method|action)\b|^method (?:not found|not implemented)\b/i.test(error.message);
-  async function optional(method, params) {
-    try { return await ipc(method, params); } catch (error) { if (!missingMethod(error)) throw error; return undefined; }
+  async function optional(method, params, timeout) {
+    try { return await ipc(method, params, timeout); } catch (error) { if (!missingMethod(error)) throw error; return undefined; }
   }
   async function getOverview() {
-    const next = await optional("dashboard.overview");
+    const next = await optional("dashboard.overview",{},discoveryTimeout);
     if (next) return next;
-    const [home, ide, assistant] = await Promise.all([ipc("home"), optional("ide.detect"), optional("assistant.status")]);
+    const [home, ide, assistant] = await Promise.all([ipc("home",{},discoveryTimeout), optional("ide.detect"), optional("assistant.status",{},discoveryTimeout)]);
     return {...home, ide, assistant: assistant || home.assistant};
   }
   function updateStatus() {
@@ -169,7 +171,7 @@
       if (id === "brain-mode") {
         $("open-keys").hidden = value !== "byok";
         if (value === "agent") {
-          const {brain} = await ipc("assistant.status");
+          const {brain} = await ipc("assistant.status",{},discoveryTimeout);
           if (brain?.source === "byok") await ipc("brain.configure",{source:"local",provider:brain.provider,model:brain.model});
         }
       }
@@ -210,7 +212,7 @@
     }
     $("acp-active").hidden = page !== "acp";
     if (page === "connect") await Promise.all([loadShare(), loadIdes(), loadAccount()]);
-    if (page === "chat") await loadChats(selectedChat);
+    if (page === "chat") await Promise.all([loadChats(selectedChat),loadModels()]);
     if (page === "assistant") await Promise.all([loadVoices(),loadAssistant(),loadHardware(),loadPlaybooks()]);
     if (page === "appearance") $("startup").checked = Boolean((await ipc("account.startup")).enabled);
     if (page === "acp") {
@@ -299,6 +301,7 @@
   });
 
   let workspacePath = "";
+  let connectModelGroups = {};
   async function loadIdes() {
     const scan = await optional("ide.scan") || await ipc("ide.detect");
     ideTargets = asList(scan,"targets","ides");
@@ -320,7 +323,10 @@
   function renderIdes() {
     function ideButton(ide) {
       const state = ideState(ide);
-      const node = button((ide.name || ide.id) + " · " + t(state), async () => {
+      const models = connectModelGroups[ide.id] || [];
+      const model = models.find(item => item.is_default) ||
+        (ide.id === "claude_code" || models.length === 1 ? models[0] : undefined);
+      const node = button([ide.name || ide.id,ide.installed && model?.id,t(state)].filter(Boolean).join(" · "), async () => {
         if (state !== "Connected") await linkIdes([ide.id]);
         await savePrefs({active_ide:ide.id});
       });
@@ -381,6 +387,8 @@
   let relayState = {};
   async function loadShare(prepareInvite = true) {
     const [state, displays, kvm, discovery] = await Promise.all([getOverview(), ipc("share.displays"), ipc("share.kvm.get"), optional("share.discovery")]);
+    connectModelGroups = state.model_catalog?.groups ?? state.assistant?.model_catalog?.groups ?? {};
+    renderIdes();
     displayState = displays;
     localPcId = state.pc_id;
     sharingEnabled = Boolean(state.sharing);
@@ -983,6 +991,8 @@
   async function sendChat() {
     const content = val("message").trim();
     if (!content || sending) return;
+    const select = $("chat-model");
+    const selected = modelOptions.get(select.selectedOptions[0]);
     sending = true;
     $("send-chat").disabled = true;
     try {
@@ -991,7 +1001,10 @@
       await ipc("chat.message",{id,content});
       if (val("message").trim() === content) $("message").value = "";
       await showChat();
-      const reply = await ipc("brain.reply",{prompt:content,history,active_ide:prefs.active_ide,mode:activeChatMode});
+      const reply = await ipc("brain.reply",{
+        prompt:content,history,active_ide:prefs.active_ide,mode:activeChatMode,
+        model:selected?.id,agent:selected?.agent,provider:selected?.provider
+      },discoveryTimeout + 180000);
       if (reply.reply_text) {
         await ipc("chat.message",{id,role:"assistant",content:reply.reply_text});
         await showChat();
@@ -1079,7 +1092,7 @@
     await showChat();
   });
   async function loadBrain(overrides = {}) {
-    const state = await ipc("assistant.status");
+    const state = await ipc("assistant.status",{},discoveryTimeout);
     statusProviders = configuredKeys(state.configured_providers);
     const brain = state.brain ?? {};
     $("brain-source").value = overrides.source ?? (prefs.brain_mode === "byok" ? "byok" : brain.source || "local");
@@ -1099,7 +1112,7 @@
     press("brain-mode",source === "byok" ? "byok" : "agent");
     $("open-keys").hidden = source !== "byok";
     await savePrefs({brain_mode:source === "byok" ? "byok" : "agent"});
-    if (page === "acp") await loadModels();
+    if (page === "acp" || page === "chat") await loadModels();
   });
   let hardware;
   async function loadHardware() {
@@ -1324,8 +1337,8 @@
     return Object.keys(value || {}).filter(key => value[key] === true);
   }
   async function loadModels() {
-    const catalog = await optional("model.catalog");
-    const state = catalog?.groups ? undefined : await optional("assistant.status");
+    const catalog = await optional("model.catalog",{},discoveryTimeout);
+    const state = catalog?.groups ? undefined : await optional("assistant.status",{},discoveryTimeout);
     const data = catalog?.groups ? catalog : state?.model_catalog;
     if (!data?.groups) throw new Error("Model catalog unavailable.");
     modelCatalog = Object.entries(data.groups).flatMap(([group,models]) =>
@@ -1333,6 +1346,7 @@
         !/^(auto|_custom|_mixed|undefined|null)$/i.test(model.id))
         .map(model => ({...model,group})));
     catalogProviders = configuredKeys(data.configured_providers ?? state?.configured_providers);
+    renderChatModel();
     renderDockModel();
     renderInspector();
   }
@@ -1394,6 +1408,14 @@
     else if (item && select.id === "popover-model" && config.agent &&
       [...select.options].some(option => option.value === item.id)) select.value = item.id;
     else select.value = "_custom";
+  }
+  function renderChatModel() {
+    const select = $("chat-model");
+    const selected = modelOptions.get(select.selectedOptions[0]);
+    buildModelOptions(select);
+    select.options[select.options.length - 1].remove();
+    const config = selected && {model:selected.id,agent:selected.agent,provider:selected.provider};
+    if (config && catalogModel(config)) selectModelOption(select,config);
   }
   function renderModelPresets(node) {
     const select = $("popover-model");
@@ -1687,7 +1709,9 @@
   function showNodeBadge(card,node) {
     const waiting = graph.paused_node_id === node.id;
     const done = (graph.executed_nodes || []).includes(node.id);
-    const badge = waiting ? "Gate" : done ? "Done" : graphBusy ? "Running" : node.kind === "gate" || node.requires_gate ? "Gate" : "Idle";
+    const failed = graph.node_meta?.[node.id]?.error;
+    const badge = graphBusy ? "Running" : failed ? "Failed" : waiting ? "Gate" : done ? "Done" :
+      node.kind === "gate" || node.requires_gate ? "Gate" : "Idle";
     const status = card.querySelector(".badge");
     status.textContent = t(badge);
     status.classList.toggle("online",done);
@@ -1944,7 +1968,7 @@
   change("unlimited-loops",() => { $("loop-limit").disabled = on("unlimited-loops"); });
   function syncGraph(result) {
     for (const key of ["status","paused_node_id","executed_nodes","node_outputs","node_meta","total_tokens"]) if (key in result) graph[key] = result[key];
-    const statuses = new Map([["idle","Idle"],["running","Running"],["paused","Paused"],["paused_gate","Paused"],["completed","Completed"]]);
+    const statuses = new Map([["idle","Idle"],["running","Running"],["paused","Paused"],["paused_gate","Paused"],["completed","Completed"],["failed","Failed"]]);
     graphLog.push(["Workflow", statuses.get(graph.status) ?? "Idle"]);
     renderGraph();
   }
@@ -1968,6 +1992,9 @@
       syncGraph(result);
     } catch (error) {
       workflowResult = {graph,error:error.message,durationMs:performance.now() - started};
+      const workflows = await ipc("workflow.list").catch(() => []);
+      const failed = asList(workflows,"workflows").find(item => item.id === params.id && item.status === "failed");
+      if (failed) syncGraph(failed);
       throw error;
     }
   }
@@ -2360,6 +2387,7 @@ Clipboard text shared.|Đã chia sẻ văn bản trong bảng tạm.|Texte du pr
 No shared text is available.|Không có văn bản được chia sẻ.|Aucun texte partagé disponible.|Kein geteilter Text verfügbar.|共有テキストがありません。|공유된 텍스트가 없습니다.|没有可用的共享文本。
 PC paired. Connect when ready.|Đã ghép nối PC. Hãy kết nối khi sẵn sàng.|PC associé. Connectez-vous quand vous êtes prêt.|PC gekoppelt. Stellen Sie die Verbindung her, wenn Sie bereit sind.|PC とペアリングしました。準備ができたら接続してください。|PC를 페어링했습니다. 준비되면 연결하세요.|电脑已配对，准备就绪后即可连接。
 Completed|Đã hoàn thành|Terminé|Abgeschlossen|完了|완료|已完成
+Failed|Thất bại|Échec|Fehlgeschlagen|失敗|실패|失败
 Connecting…|Đang kết nối…|Connexion en cours…|Verbindung wird hergestellt…|接続中…|연결 중…|正在连接…
 Waiting for first frame…|Đang chờ khung hình đầu tiên…|En attente de la première image…|Erstes Bild wird erwartet…|最初のフレームを待機中…|첫 프레임을 기다리는 중…|正在等待首帧…
 PC ID|ID của PC|Identifiant du PC|PC-ID|PC ID|PC ID|电脑 ID
@@ -2405,6 +2433,7 @@ Default model|Mô hình mặc định|Modèle par défaut|Standardmodell|既定�
     renderSharingButtons(); renderDisplays(); renderInvite(); renderLinks(); renderDevices();
     renderPlaybooks(); renderLog(); renderScanResults();
     renderIdes(); renderWorkspace(); renderSessions(); renderMessages(); renderHardware();
+    renderChatModel();
     if (graph) updateGraphs(); else { renderProjectButton(); renderDockModel(); }
     renderNodePicker();
     if (!chats.length) choose("chats",[{id:"",title:t("New conversation")}],item => item.id,item => item.title);

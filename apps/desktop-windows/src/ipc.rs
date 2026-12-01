@@ -195,18 +195,21 @@ impl App {
     }
 
     async fn home(&self) -> AppResult<Value> {
-        let sharing = self.sharing.lock().await;
-        let status = sharing
-            .local
-            .api(Method::GET, "/local/v1/status", &Value::Null)
-            .await?;
+        let (status, sharing, sharing_error) = {
+            let sharing = self.sharing.lock().await;
+            let status = sharing
+                .local
+                .api(Method::GET, "/local/v1/status", &Value::Null)
+                .await?;
+            (status, sharing.running.is_some(), sharing.error.clone())
+        };
         let recent = self.assistant.dispatch("chat.list", &Value::Null).await?;
         Ok(json!({
-            "sharing": sharing.running.is_some(), "sharing_error": sharing.error,
+            "sharing": sharing, "sharing_error": sharing_error,
             "pc_name": status["host_name"], "pc_id": status["host_id"], "privacy": status["privacy_active"],
             "displays": status["displays_count"], "paired_devices": status["paired_devices_count"],
             "sessions": status["active_sessions"],
-            "assistant": self.assistant.status()?,
+            "assistant": self.assistant.status().await?,
             "recent": recent.as_array().into_iter().flatten().take(4).map(|chat| json!({
                 "id": chat["id"], "title": chat["title"], "pinned": chat["pinned"],
             })).collect::<Vec<_>>()

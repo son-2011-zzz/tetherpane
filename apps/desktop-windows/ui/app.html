@@ -134,7 +134,7 @@
       <div class="composer">
         <label class="sr-only" for="message">Message</label><textarea id="message" rows="2" placeholder="Message TetherPane…"></textarea>
         <div class="spread"><div class="row"><button data-file="image/*">Image</button><button data-file="video/*">Video</button><button data-file="">File</button><small>File and video size: Unlimited</small></div>
-        <div class="row"><button id="chat-mic" class="mic" aria-label="Microphone">🎙</button><button class="primary" id="send-chat">Send</button></div></div>
+        <div class="row"><select id="chat-model" aria-label="Model"></select><button id="chat-mic" class="mic" aria-label="Microphone">🎙</button><button class="primary" id="send-chat">Send</button></div></div>
         <small class="chat-hint">Enter to send · Shift+Enter for new line</small>
         <input id="chat-file" type="file" hidden><input id="chat-wav" type="file" accept=".wav,audio/wav" hidden>
       </div>

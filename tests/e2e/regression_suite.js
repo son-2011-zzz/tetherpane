@@ -11,6 +11,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const TIMEOUT = 20_000;
+const DISCOVERY_TIMEOUT = 75_000;
 const RUN_TIMEOUT = 220_000;
 const DESKTOP = { width: 1280, height: 840 };
 const LANGUAGES = ['en', 'vi', 'fr', 'de', 'ja', 'ko', 'zh'];
@@ -286,7 +287,7 @@ async function openPage(page, name) {
 async function openAcp(page) {
   await Promise.all([
     waitForIpc(page, 'workflow.list'),
-    waitForIpc(page, 'model.catalog'),
+    waitForIpc(page, 'model.catalog', DISCOVERY_TIMEOUT),
     waitForIpc(page, 'ide.scan'),
     openPage(page, 'acp'),
   ]);
@@ -329,7 +330,8 @@ async function deleteSelectedNode(page, expectedCount) {
   await confirm.waitFor({ state: 'visible' });
   await confirm.locator('button[type="submit"]').click();
   await confirm.waitFor({ state: 'hidden' });
-  assert.equal(await nodes(page).count(), expectedCount, 'Graph node count after deleting the selected step');
+  await page.waitForFunction(count => document.querySelectorAll('#nodes .graph-node').length === count,
+    expectedCount);
 }
 
 async function runWorkflow(page, task) {
@@ -571,7 +573,8 @@ async function reg_07_real_live_cli_execution_no_echo({ page }) {
   const after = await ipc(page, 'workflow.list');
   assert.equal(after.length, 1, 'Backend stored a duplicate workflow after execution');
   assert.equal(after[0].id, before[0].id, 'Executing an edited workflow changed its ID');
-  return { agent: selected.agent, model: selected.id };
+  return { agent: selected.agent, model: selected.id, output, tokens: run.node_meta[stepId].tokens,
+    durationMs: run.node_meta[stepId].duration_ms };
 }
 
 async function reg_08_multi_agent_model_switching({ page, skipLiveCli }) {
@@ -696,7 +699,9 @@ async function main() {
     const monitor = monitorPage(page);
     const response = await monitor.race(page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30_000 }));
     assert(response?.ok(), `UI server returned HTTP ${response?.status()}`);
-    await monitor.race(page.locator('#connect #ide-list .ide-pill').first().waitFor({ state: 'visible' }));
+    await monitor.race(page.locator('#connect #ide-list .ide-pill').first().waitFor({
+      state: 'visible', timeout: DISCOVERY_TIMEOUT,
+    }));
     const existing = await monitor.race(ipc(page, 'workflow.list'));
     assert.equal(existing.length, 0, 'Regressions require a fresh UI server with an isolated data root');
     for (const test of regressions) {

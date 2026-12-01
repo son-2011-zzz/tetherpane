@@ -145,6 +145,7 @@ body[data-page=acp] main {overflow:hidden}
 .composer {margin:10px 14px 14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:9px}
 .composer textarea {width:100%;border-color:transparent;background:transparent;resize:none}
 .composer button {font-size:.87rem}
+#chat-model {min-width:0;max-width:min(48vw,24rem)}
 .mic[aria-pressed=true] {background:var(--danger);color:var(--ink)}
 .hardware {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:.55rem 0}
 .hardware>div {padding:9px;border:1px solid var(--line);border-radius:9px;overflow-wrap:anywhere}
