@@ -208,18 +208,26 @@ pub enum InputEvent {
     },
     MouseBtn {
         button: MouseButton,
+        /// Canonical `pressed: bool`; older Android builds sent `action: "down" | "up"`.
+        #[serde(alias = "action", deserialize_with = "legacy_input::pressed")]
         pressed: bool,
         #[serde(default)]
         x: Option<f32>,
         #[serde(default)]
         y: Option<f32>,
     },
+    /// Wheel deltas in Windows wheel units (120 per notch). Canonical `dx`/`dy` are integers;
+    /// older Android builds sent float `wheel_dx`/`wheel_dy`, which are rounded on read.
     Wheel {
-        #[serde(default)]
+        #[serde(default, alias = "wheel_dx", deserialize_with = "legacy_input::wheel_delta")]
         dx: i32,
-        #[serde(default)]
+        #[serde(default, alias = "wheel_dy", deserialize_with = "legacy_input::wheel_delta")]
         dy: i32,
     },
+    /// Canonical `{code: String, vk?, pressed: bool, modifiers: {ctrl, alt, shift, meta}}`.
+    /// Older Android builds sent `key` (name), an optional integer `code` (Windows virtual-key),
+    /// `action: "down" | "up"` and `modifiers` as a list of names; those are accepted on read.
+    #[serde(deserialize_with = "legacy_input::key_event")]
     Key {
         #[serde(default)]
         code: String,
@@ -229,7 +237,9 @@ pub enum InputEvent {
         #[serde(default)]
         modifiers: KeyModifiers,
     },
+    /// Canonical `text`; older Android builds sent the string as `utf8`.
     Text {
+        #[serde(alias = "utf8")]
         text: String,
     },
     Stylus {
@@ -262,6 +272,192 @@ pub enum InputEvent {
 
 fn default_fingers() -> u8 {
     1
+}
+
+/// Deserialize-only fallbacks for input fields whose wire shape changed. Serialization always
+/// emits the canonical form (`pressed: bool`, integer `dx`/`dy`, named `code`, modifier object).
+mod legacy_input {
+    use std::fmt;
+
+    use serde::de::{self, Deserializer, SeqAccess, Visitor};
+    use serde::Deserialize;
+
+    use super::KeyModifiers;
+
+    /// Wire form of a key event that tolerates both the canonical and the legacy Android shape.
+    #[derive(Deserialize)]
+    struct KeyWire {
+        #[serde(default)]
+        code: Option<KeyCode>,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        vk: Option<u16>,
+        #[serde(alias = "action", deserialize_with = "pressed")]
+        pressed: bool,
+        #[serde(default, deserialize_with = "modifiers")]
+        modifiers: KeyModifiers,
+    }
+
+    /// `code` is a key name (canonical) or, in legacy payloads, a Windows virtual-key number.
+    enum KeyCode {
+        Name(String),
+        VirtualKey(u16),
+    }
+
+    impl<'de> Deserialize<'de> for KeyCode {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct KeyCodeVisitor;
+
+            impl<'de> Visitor<'de> for KeyCodeVisitor {
+                type Value = KeyCode;
+
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a key code name or a virtual-key number (0..=65535)")
+                }
+
+                fn visit_str<E: de::Error>(self, value: &str) -> Result<KeyCode, E> {
+                    Ok(KeyCode::Name(value.to_owned()))
+                }
+
+                fn visit_u64<E: de::Error>(self, value: u64) -> Result<KeyCode, E> {
+                    u16::try_from(value)
+                        .map(KeyCode::VirtualKey)
+                        .map_err(|_| E::invalid_value(de::Unexpected::Unsigned(value), &self))
+                }
+
+                fn visit_i64<E: de::Error>(self, value: i64) -> Result<KeyCode, E> {
+                    u16::try_from(value)
+                        .map(KeyCode::VirtualKey)
+                        .map_err(|_| E::invalid_value(de::Unexpected::Signed(value), &self))
+                }
+            }
+
+            deserializer.deserialize_any(KeyCodeVisitor)
+        }
+    }
+
+    /// Fields of `InputEvent::Key` in declaration order: `(code, vk, pressed, modifiers)`.
+    /// A named `code` wins over legacy `key`; a numeric legacy `code` fills `vk` when absent.
+    pub(super) fn key_event<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<(String, Option<u16>, bool, KeyModifiers), D::Error> {
+        let wire = KeyWire::deserialize(deserializer)?;
+        let (name, numeric_vk) = match wire.code {
+            Some(KeyCode::Name(name)) if !name.is_empty() => (Some(name), None),
+            Some(KeyCode::VirtualKey(vk)) => (None, Some(vk)),
+            _ => (None, None),
+        };
+        let code = name.or(wire.key).unwrap_or_default();
+        Ok((code, wire.vk.or(numeric_vk), wire.pressed, wire.modifiers))
+    }
+
+    /// Accepts the canonical `{ctrl, alt, shift, meta}` object or a legacy list of modifier names.
+    fn modifiers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<KeyModifiers, D::Error> {
+        struct ModifiersVisitor;
+
+        impl<'de> Visitor<'de> for ModifiersVisitor {
+            type Value = KeyModifiers;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a modifier object or a list of modifier names")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<KeyModifiers, A::Error> {
+                KeyModifiers::deserialize(de::value::MapAccessDeserializer::new(map))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<KeyModifiers, A::Error> {
+                let mut mods = KeyModifiers::default();
+                while let Some(name) = seq.next_element::<String>()? {
+                    match name.trim().to_ascii_lowercase().as_str() {
+                        "ctrl" | "control" => mods.ctrl = true,
+                        "alt" | "option" => mods.alt = true,
+                        "shift" => mods.shift = true,
+                        "meta" | "win" | "super" | "cmd" | "command" => mods.meta = true,
+                        _ => return Err(de::Error::invalid_value(de::Unexpected::Str(&name), &self)),
+                    }
+                }
+                Ok(mods)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<KeyModifiers, E> {
+                Ok(KeyModifiers::default())
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<KeyModifiers, E> {
+                Ok(KeyModifiers::default())
+            }
+        }
+
+        deserializer.deserialize_any(ModifiersVisitor)
+    }
+
+    /// Accepts `true`/`false` or the legacy strings `"down"`/`"up"` (also `"press"`/`"release"`).
+    pub(super) fn pressed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+        struct PressedVisitor;
+
+        impl<'de> Visitor<'de> for PressedVisitor {
+            type Value = bool;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(r#"a boolean or "down"/"up""#)
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<bool, E> {
+                Ok(value)
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<bool, E> {
+                match value.trim().to_ascii_lowercase().as_str() {
+                    "down" | "press" | "pressed" => Ok(true),
+                    "up" | "release" | "released" => Ok(false),
+                    _ => Err(E::invalid_value(de::Unexpected::Str(value), &self)),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(PressedVisitor)
+    }
+
+    /// Accepts integers or finite floats (rounded, saturated to the `i32` range); `null` is 0.
+    pub(super) fn wheel_delta<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+        struct WheelVisitor;
+
+        impl<'de> Visitor<'de> for WheelVisitor {
+            type Value = i32;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a finite wheel delta number")
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<i32, E> {
+                Ok(value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<i32, E> {
+                Ok(i32::try_from(value).unwrap_or(i32::MAX))
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<i32, E> {
+                if !value.is_finite() {
+                    return Err(E::invalid_value(de::Unexpected::Float(value), &self));
+                }
+                // `as` saturates float-to-int casts.
+                Ok(value.round() as i32)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<i32, E> {
+                Ok(0)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<i32, E> {
+                Ok(0)
+            }
+        }
+
+        deserializer.deserialize_any(WheelVisitor)
+    }
 }
 
 /// Control actions carried inside `{ "type": "control", "action": "...", ... }`.

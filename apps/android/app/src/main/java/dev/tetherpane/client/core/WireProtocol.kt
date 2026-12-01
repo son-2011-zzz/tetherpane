@@ -1,10 +1,19 @@
 package dev.tetherpane.client.core
 
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.math.abs
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -213,26 +222,80 @@ data class WelcomeFrame(
     val displays: List<DisplayDescriptorDto> = emptyList(),
 ) : WsTextFrame
 
+/**
+ * Whole-number doubles go on the wire as JSON integers (`120`, not `120.0`). The host reads
+ * `wheel.dx`/`wheel.dy` as `i32` and touch/mouse deltas as `f32`; both accept integer literals.
+ */
+object WireNumberSerializer : KSerializer<Double> {
+    private const val MAX_EXACT = 9_007_199_254_740_992.0 // 2^53
+
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("dev.tetherpane.client.core.WireNumber", PrimitiveKind.DOUBLE)
+
+    override fun serialize(encoder: Encoder, value: Double) {
+        val whole = value.isFinite() && value == Math.rint(value) && abs(value) <= MAX_EXACT
+        if (whole && encoder is JsonEncoder) {
+            encoder.encodeJsonElement(JsonPrimitive(value.toLong()))
+        } else {
+            encoder.encodeDouble(value)
+        }
+    }
+
+    override fun deserialize(decoder: Decoder): Double = decoder.decodeDouble()
+}
+
+/** Modifier state for a key event, mirroring `crates/protocol::KeyModifiers`. */
+@Serializable
+data class KeyModifiersDto(
+    val ctrl: Boolean = false,
+    val alt: Boolean = false,
+    val shift: Boolean = false,
+    val meta: Boolean = false,
+) {
+    /** Key codes to hold down around a shortcut, in press order. */
+    fun heldKeyCodes(): List<String> = buildList {
+        if (ctrl) add("ControlLeft")
+        if (alt) add("AltLeft")
+        if (shift) add("ShiftLeft")
+        if (meta) add("MetaLeft")
+    }
+
+    companion object {
+        /** Builds modifiers from names like `ctrl`, `alt`, `shift`, `meta`/`win`; unknown names are ignored. */
+        fun fromNames(names: List<String>): KeyModifiersDto {
+            val set = names.map { it.trim().lowercase() }.toSet()
+            return KeyModifiersDto(
+                ctrl = "ctrl" in set || "control" in set,
+                alt = "alt" in set || "option" in set,
+                shift = "shift" in set,
+                meta = "meta" in set || "win" in set || "super" in set || "cmd" in set,
+            )
+        }
+    }
+}
+
+/**
+ * One input event, mirroring `crates/protocol::InputEvent` (`kind`-tagged). `mouse_btn` carries
+ * `button` + `pressed`; `wheel` carries integer `dx`/`dy` in Windows wheel units (120 per notch);
+ * `key` carries a named `code` (`KeyC`, `Escape`, ...) + `pressed` + a [KeyModifiersDto];
+ * `text` carries the string in `text`.
+ */
 @Serializable
 data class InputEventDto(
     val kind: String,
     val x: Double? = null,
     val y: Double? = null,
-    val dx: Double? = null,
-    val dy: Double? = null,
+    @Serializable(with = WireNumberSerializer::class) val dx: Double? = null,
+    @Serializable(with = WireNumberSerializer::class) val dy: Double? = null,
     val button: String? = null,
-    val action: String? = null,
-    val key: String? = null,
-    val code: Int? = null,
+    val pressed: Boolean? = null,
+    val code: String? = null,
     val text: String? = null,
-    val utf8: String? = null,
-    val modifiers: List<String>? = null,
+    val modifiers: KeyModifiersDto? = null,
     val pressure: Double? = null,
     val tilt: Double? = null,
     val orientation: Double? = null,
     val phase: String? = null,
-    @SerialName("wheel_dx") val wheelDx: Double? = null,
-    @SerialName("wheel_dy") val wheelDy: Double? = null,
 ) {
     companion object {
         const val KIND_MOUSE_MOVE = "mouse_move"
@@ -246,20 +309,50 @@ data class InputEventDto(
         fun mouseMove(x: Double, y: Double, dx: Double? = null, dy: Double? = null) =
             InputEventDto(kind = KIND_MOUSE_MOVE, x = x, y = y, dx = dx, dy = dy)
 
-        fun mouseBtn(button: String, action: String, x: Double? = null, y: Double? = null) =
-            InputEventDto(kind = KIND_MOUSE_BTN, button = button, action = action, x = x, y = y)
+        fun mouseBtn(button: String, pressed: Boolean, x: Double? = null, y: Double? = null) =
+            InputEventDto(kind = KIND_MOUSE_BTN, button = button, pressed = pressed, x = x, y = y)
 
-        fun wheel(wheelDx: Double, wheelDy: Double, x: Double? = null, y: Double? = null) =
-            InputEventDto(kind = KIND_WHEEL, wheelDx = wheelDx, wheelDy = wheelDy, x = x, y = y)
+        /** Wheel deltas in Windows wheel units; positive `dy` scrolls up (Windows convention). */
+        fun wheel(dx: Int, dy: Int) =
+            InputEventDto(kind = KIND_WHEEL, dx = dx.toDouble(), dy = dy.toDouble())
 
-        fun key(key: String, action: String, code: Int? = null, modifiers: List<String>? = null) =
-            InputEventDto(kind = KIND_KEY, key = key, action = action, code = code, modifiers = modifiers)
+        fun key(code: String, pressed: Boolean, modifiers: KeyModifiersDto? = null) =
+            InputEventDto(kind = KIND_KEY, code = code, pressed = pressed, modifiers = modifiers)
+
+        /**
+         * Canonical key code for a shortcut key name: single letters become `KeyX`, single digits
+         * `DigitN`, a space `Space`; named keys (`Escape`, `Tab`, `Meta`, ...) pass through.
+         */
+        fun canonicalKeyCode(name: String): String = when {
+            name == " " -> "Space"
+            name.length == 1 && name[0] in 'a'..'z' -> "Key" + name.uppercase()
+            name.length == 1 && name[0] in 'A'..'Z' -> "Key$name"
+            name.length == 1 && name[0] in '0'..'9' -> "Digit$name"
+            else -> name.trim()
+        }
+
+        /**
+         * Full press/release sequence for a shortcut: modifiers down, key down, key up, modifiers
+         * up (reverse order). The host injects only `code`/`pressed`, so modifiers are sent as keys.
+         */
+        fun shortcut(keyName: String, modifierNames: List<String> = emptyList()): List<InputEventDto> {
+            val mods = KeyModifiersDto.fromNames(modifierNames)
+            val code = canonicalKeyCode(keyName)
+            val held = mods.heldKeyCodes()
+            val attached = mods.takeIf { held.isNotEmpty() }
+            return buildList {
+                held.forEach { add(key(it, pressed = true, modifiers = attached)) }
+                add(key(code, pressed = true, modifiers = attached))
+                add(key(code, pressed = false, modifiers = attached))
+                held.asReversed().forEach { add(key(it, pressed = false, modifiers = attached)) }
+            }
+        }
 
         fun text(text: String) =
-            InputEventDto(kind = KIND_TEXT, utf8 = text)
+            InputEventDto(kind = KIND_TEXT, text = text)
 
         fun utf8Text(utf8: String) =
-            InputEventDto(kind = KIND_TEXT, utf8 = utf8)
+            InputEventDto(kind = KIND_TEXT, text = utf8)
 
         fun stylus(
             x: Double,

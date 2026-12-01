@@ -3,6 +3,9 @@ package dev.tetherpane.client
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -25,6 +28,7 @@ object TetherPaneRoutes {
     const val SETTINGS = "settings"
     const val VOICE = "voice"
     const val CHAT = "chat"
+    const val MAIN = "main"
 
     fun streamRoute(hostId: String): String = "stream/${java.net.URLEncoder.encode(hostId, "UTF-8")}"
 }
@@ -36,7 +40,15 @@ fun TetherPaneApp(
     TetherPaneTheme {
         val navController = rememberNavController()
         val onboardingDone by viewModel.onboardingCompleted.collectAsState()
-        val startDestination = if (onboardingDone) TetherPaneRoutes.HOSTS else TetherPaneRoutes.WELCOME
+        val startDestination = if (onboardingDone) TetherPaneRoutes.MAIN else TetherPaneRoutes.WELCOME
+        var mainTab by rememberSaveable { mutableStateOf(MainTab.DECK) }
+        val openMainTab: (MainTab) -> Unit = { tab ->
+            mainTab = tab
+            navController.navigate(TetherPaneRoutes.MAIN) {
+                popUpTo(TetherPaneRoutes.MAIN) { inclusive = false }
+                launchSingleTop = true
+            }
+        }
 
         NavHost(
             navController = navController,
@@ -46,10 +58,23 @@ fun TetherPaneApp(
                 WelcomePermissionsScreen(
                     onContinue = {
                         viewModel.completeOnboarding()
-                        navController.navigate(TetherPaneRoutes.HOSTS) {
+                        // Shell underneath, pairing on top: back from pairing lands on the Deck HUD.
+                        navController.navigate(TetherPaneRoutes.MAIN) {
                             popUpTo(TetherPaneRoutes.WELCOME) { inclusive = true }
                         }
+                        navController.navigate(TetherPaneRoutes.HOSTS)
                     },
+                )
+            }
+
+            composable(TetherPaneRoutes.MAIN) {
+                TetherPaneMainShell(
+                    viewModel = viewModel,
+                    selectedTab = mainTab,
+                    onSelectTab = { mainTab = it },
+                    onOpenHosts = { navController.navigate(TetherPaneRoutes.HOSTS) { launchSingleTop = true } },
+                    onOpenVoice = { navController.navigate(TetherPaneRoutes.VOICE) { launchSingleTop = true } },
+                    onOpenSettings = { navController.navigate(TetherPaneRoutes.SETTINGS) { launchSingleTop = true } },
                 )
             }
 
@@ -62,9 +87,7 @@ fun TetherPaneApp(
                     onOpenVoiceStudio = {
                         navController.navigate(TetherPaneRoutes.VOICE)
                     },
-                    onOpenChatHub = {
-                        navController.navigate(TetherPaneRoutes.CHAT)
-                    },
+                    onOpenChatHub = { openMainTab(MainTab.CHAT) },
                     onOpenSettings = {
                         navController.navigate(TetherPaneRoutes.SETTINGS)
                     },
@@ -89,7 +112,7 @@ fun TetherPaneApp(
                     onNavigateBack = { navController.popBackStack() },
                     onSendTranscriptToChat = { transcript ->
                         viewModel.sendChatMessage(transcript)
-                        navController.navigate(TetherPaneRoutes.CHAT)
+                        openMainTab(MainTab.CHAT)
                     },
                 )
             }

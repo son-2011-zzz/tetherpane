@@ -3,6 +3,7 @@ package dev.tetherpane.client.data
 import android.app.Application
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -36,6 +37,8 @@ import dev.tetherpane.client.core.VoiceCatalogItemDto
 import dev.tetherpane.client.core.VoiceChatBridgeClient
 import dev.tetherpane.client.core.VoiceSpeakRequest
 import dev.tetherpane.client.core.WireProtocol
+import dev.tetherpane.client.v2.MobileBridgePeer
+import dev.tetherpane.client.v2.MobileV2Hub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,9 +46,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 data class CloudHostEntry(
     val hostId: String,
@@ -108,6 +113,8 @@ data class ChatMediaState(
     val lastUploadSha256: String? = null,
     val uploadStatusMessage: String? = null,
 )
+
+private const val MAX_WHEEL = 120 * 100
 
 class TetherPaneViewModel(application: Application) : AndroidViewModel(application) {
     private val deviceIdentity = E2eeCrypto.generateEd25519Identity()
@@ -177,6 +184,16 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     private var fpsWindowStartMs: Long = 0L
     private var fpsFrameCount: Int = 0
 
+    /** Real PC data for the v2 tabs (telemetry, catalog, templates, Git radar, arena/ACP). */
+    val v2Hub = MobileV2Hub(
+        scope = viewModelScope,
+        peer = ::resolveMobileBridgePeer,
+        snapshotsDirectory = {
+            val base = application.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: application.filesDir
+            File(base, "Snapshots")
+        },
+    )
+
     init {
         viewModelScope.launch {
             transportClient.mediaFrames.collect { frame ->
@@ -233,6 +250,18 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         activeTarget?.peerTicket
             ?: _pairedHosts.value.firstOrNull()?.peerTicket
             ?: ""
+
+    private fun resolveMobileBridgePeer(): MobileBridgePeer? {
+        val target = activeTarget
+        val url = target?.lanBaseHttpUrl
+        val ticket = target?.peerTicket
+        if (!url.isNullOrBlank() && !ticket.isNullOrBlank()) return MobileBridgePeer(url, ticket)
+
+        val record = _pairedHosts.value.firstOrNull { target == null || it.hostId == target.hostId }
+            ?: return null
+        if (record.lanBaseHttpUrl.isBlank() || record.peerTicket.isBlank()) return null
+        return MobileBridgePeer(record.lanBaseHttpUrl, record.peerTicket)
+    }
 
     fun completeOnboarding() {
         _onboardingCompleted.value = true
@@ -357,6 +386,29 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         transportClient.sendInput(event)
     }
 
+    /** Click at a viewer point normalized to the remote frame (`0..1`, origin top-left). */
+    fun sendViewerClick(normX: Float, normY: Float, button: String = "left") {
+        val x = normX.toDouble().takeUnless { it.isNaN() }?.coerceIn(0.0, 1.0) ?: 0.0
+        val y = normY.toDouble().takeUnless { it.isNaN() }?.coerceIn(0.0, 1.0) ?: 0.0
+        sendInputEvent(InputEventDto.mouseMove(x, y))
+        sendInputEvent(InputEventDto.mouseBtn(button, pressed = true, x = x, y = y))
+        sendInputEvent(InputEventDto.mouseBtn(button, pressed = false, x = x, y = y))
+    }
+
+    /**
+     * Viewer scroll in Windows wheel units (120 per notch, positive deltaY = scroll down).
+     * Windows treats a positive wheel delta as "scroll up", so Y is inverted; both axes are
+     * clamped to the host's MAX_SCROLL_DELTA (120 * 100).
+     */
+    fun sendViewerScroll(deltaX: Float, deltaY: Float) {
+        fun clamp(v: Float): Int =
+            if (v.isNaN() || v.isInfinite()) 0 else v.roundToInt().coerceIn(-MAX_WHEEL, MAX_WHEEL)
+        val wheelX = clamp(deltaX)
+        val wheelY = clamp(-deltaY)
+        if (wheelX == 0 && wheelY == 0) return
+        sendInputEvent(InputEventDto.wheel(wheelX, wheelY))
+    }
+
     /**
      * Entrepreneur Fix #6: UTF-8 IME-safe text input fallback supporting accented Vietnamese,
      * CJK, and emoji regardless of Windows host keyboard layout.
@@ -371,8 +423,7 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun sendShortcutKey(keyName: String, modifiers: List<String> = emptyList()) {
-        transportClient.sendInput(InputEventDto.key(key = keyName, action = "down", modifiers = modifiers))
-        transportClient.sendInput(InputEventDto.key(key = keyName, action = "up", modifiers = modifiers))
+        InputEventDto.shortcut(keyName, modifiers).forEach { transportClient.sendInput(it) }
     }
 
     fun setInputMode(mode: InputMode) {
@@ -1003,6 +1054,10 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             transportClient.revokeLocalDevice(record.lanBaseHttpUrl, record.peerTicket, deviceId)
             _pairedHosts.update { list -> list.filterNot { it.hostId == record.hostId } }
+            if (activeTarget?.hostId == record.hostId) {
+                activeTarget = null
+                disconnectStream()
+            }
         }
     }
 
