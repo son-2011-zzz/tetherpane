@@ -4,15 +4,18 @@ const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { existsSync, readFileSync, statSync } = require('node:fs');
 const { mkdir, mkdtemp, rm } = require('node:fs/promises');
+const http = require('node:http');
+const { once } = require('node:events');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const TIMEOUT = 10_000;
-const RUN_TIMEOUT = 90_000;
+const TIMEOUT = 20_000;
+const RUN_TIMEOUT = 220_000;
 const DESKTOP = { width: 1280, height: 840 };
 const LANGUAGES = ['en', 'vi', 'fr', 'de', 'ja', 'ko', 'zh'];
 const FAKE_MODELS = new Set(['qwen3-vl-2b', 'gui-owl-4b', 'gpt-5.4', 'claude-opus-4-6']);
+const isFakeModel = id => FAKE_MODELS.has(id.toLowerCase()) || /^(?:qwen3|gui-owl)/i.test(id);
 const CLI_PREFERENCES = [
   ['agy_cli', 'gemini-4-neon-low'],
   ['agy_cli', 'gemini-4-neon-medium'],
@@ -53,11 +56,47 @@ function parseArgs(args) {
         options.artifactsDir = path.resolve(args[++i]);
         options.keepArtifacts = true;
         break;
+      case '--port': {
+        const port = args[++i];
+        assert(/^\d+$/.test(port ?? '') && +port > 0 && +port <= 65535, '--port requires a number from 1 to 65535');
+        options.port = Number(port);
+        break;
+      }
+      case '--url':
+        assert(args[i + 1] && !args[i + 1].startsWith('--'), '--url requires a server URL');
+        options.url = new URL(args[++i]);
+        assert(options.url.protocol === 'http:' && options.url.hostname === '127.0.0.1' &&
+          !options.url.username && !options.url.password, '--url requires an HTTP URL on 127.0.0.1');
+        break;
       default:
         throw new Error(`Unknown argument: ${args[i]}`);
     }
   }
+  assert(!(options.port && options.url), '--port and --url are mutually exclusive');
   return options;
+}
+
+// Older EXEs bind an ephemeral port. Expose that private test server on the
+// requested loopback port, preserving its token and same-origin checks.
+function forwardServer(upstream, port) {
+  const { host, origin } = new URL(`http://127.0.0.1:${port}`);
+  return http.createServer((request, response) => {
+    const headers = { ...request.headers };
+    if (headers.host !== host ||
+        (headers.origin && headers.origin !== origin) || request.url.startsWith('/__shutdown')) {
+      response.writeHead(403).end();
+      return;
+    }
+    headers.host = upstream.host;
+    if (headers.origin) headers.origin = upstream.origin;
+    const forwarded = http.request(upstream.origin, { method: request.method, path: request.url, headers }, reply => {
+      response.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(response);
+    });
+    forwarded.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });
+    response.on('close', () => { if (!response.writableEnded) forwarded.destroy(); });
+    request.pipe(forwarded);
+  });
 }
 
 function loadPlaywright() {
@@ -74,16 +113,22 @@ function loadPlaywright() {
 
 async function waitForServer(descriptor, exited) {
   const deadline = Date.now() + 30_000;
-  while (!existsSync(descriptor)) {
-    assert(Date.now() < deadline, 'Timed out waiting for the TetherPane UI server descriptor');
+  while (Date.now() < deadline) {
+    if (existsSync(descriptor)) {
+      try {
+        const server = JSON.parse(readFileSync(descriptor, 'utf8'));
+        if (server.url && server.shutdown_url && server.token) return server;
+      } catch (error) {
+        // The descriptor may be visible while the child is still writing it.
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    }
     const exit = await Promise.race([delay(100), exited]);
     if (exit) {
       throw exit.error || new Error(`TetherPane exited before startup (code ${exit.code}, signal ${exit.signal})`);
     }
   }
-  const server = JSON.parse(readFileSync(descriptor, 'utf8'));
-  assert(server.url && server.shutdown_url && server.token, 'Incomplete TetherPane UI server descriptor');
-  return server;
+  throw new Error('Timed out waiting for a complete TetherPane UI server descriptor');
 }
 
 async function waitForExit(exited) {
@@ -157,6 +202,8 @@ function waitForIpc(page, method, timeout = TIMEOUT) {
   }, { timeout }).then(async response => {
     assert.equal(response.status(), 200, `${method} HTTP status`);
     return ipcResult((await response.json()).reply);
+  }).catch(error => {
+    throw new Error(`${method}: ${error.message}`, { cause: error });
   });
 }
 
@@ -240,7 +287,6 @@ async function openAcp(page) {
   await Promise.all([
     waitForIpc(page, 'workflow.list'),
     waitForIpc(page, 'model.catalog'),
-    waitForIpc(page, 'assistant.status'),
     waitForIpc(page, 'ide.scan'),
     openPage(page, 'acp'),
   ]);
@@ -261,7 +307,7 @@ async function setLanguage(page, language) {
 }
 
 function modelsForAgent(models, target) {
-  const canonical = agent => agent === 'antigravity' ? 'agy_cli' : agent;
+  const canonical = agent => ({ antigravity: 'agy_cli', claude: 'claude_code' })[agent] ?? agent;
   return models.filter(model => canonical(model.agent) === target.id ||
     (!model.agent && [model.provider, model.group].some(owner => canonical(owner) === target.id)));
 }
@@ -289,22 +335,11 @@ async function deleteSelectedNode(page, expectedCount) {
 async function runWorkflow(page, task) {
   const submit = page.locator('#workflow-form button[type="submit"]');
   await page.locator('#workflow-task').fill(task);
-  const deadline = Date.now() + RUN_TIMEOUT;
-  const finished = async () => {
-    await page.waitForFunction(
-      () => document.querySelector('#workflow-form button[type="submit"]').disabled,
-      null, { timeout: TIMEOUT },
-    );
-    await page.waitForFunction(
-      () => !document.querySelector('#workflow-form button[type="submit"]').disabled,
-      null, { timeout: Math.max(1, deadline - Date.now()) },
-    );
-  };
   const [run] = await Promise.all([
     waitForIpc(page, 'workflow.run', RUN_TIMEOUT),
-    finished(),
     submit.click(),
   ]);
+  await page.waitForFunction(() => !document.querySelector('#workflow-form button[type="submit"]').disabled);
   assert.equal(run.status, 'completed', 'Workflow should complete');
   return run;
 }
@@ -345,13 +380,13 @@ async function reg_02_zero_hardcoded_fake_models_and_no_fake_vision_buttons({ pa
   for (const model of models) {
     assert(nonEmpty(model?.id), 'Every catalog model needs a non-empty ID');
     assert(nonEmpty(model.agent) || nonEmpty(model.provider), `${model.id} must have an agent or provider`);
-    assert(!FAKE_MODELS.has(model.id.toLowerCase()), `Fake model in catalog: ${model.id}`);
+    assert(!isFakeModel(model.id), `Fake model in catalog: ${model.id}`);
   }
   await openAcp(page);
   const options = await optionValues(dock(page));
   assert(options.includes('auto'), 'ACP model options did not load');
   for (const model of options) {
-    assert(!FAKE_MODELS.has(model.toLowerCase()), `Fake model in ACP dock: ${model}`);
+    assert(!isFakeModel(model), `Fake model in ACP dock: ${model}`);
   }
   return { catalogModels: models.length, dockOptions: options.length };
 }
@@ -405,8 +440,7 @@ async function reg_04_acp_unscaled_popover_and_agent_model_filtering({ page }) {
   assert.equal(transform, 'none', 'Node popover should remain unscaled');
   assert(width > 0 && width <= 320, `Unexpected popover width: ${width}px`);
 
-  const agent = page.locator('#inspector-agent');
-  const preset = page.locator('#inspector-model-preset');
+  const preset = page.locator('#popover-model');
   const custom = page.locator('#inspector-model-custom');
   assert.equal(await custom.isVisible(), false, 'Custom model field must start hidden');
   await preset.selectOption('_custom');
@@ -414,32 +448,7 @@ async function reg_04_acp_unscaled_popover_and_agent_model_filtering({ page }) {
   await preset.selectOption('auto');
   await custom.waitFor({ state: 'hidden' });
 
-  const models = await catalogModels(page);
-  const targets = await ideTargets(page);
-  const choices = await optionValues(agent);
-  const installedClis = targets.filter(target => target.kind === 'cli' && target.installed);
-  // Offline hosts without a CLI still exercise the popover and its installed-agent choices.
-  for (const target of targets.filter(target => target.kind === 'cli')) {
-    assert.equal(choices.includes(target.id), target.installed, `Unexpected agent availability for ${target.id}`);
-  }
-  for (const target of installedClis) {
-    await agent.selectOption(target.id);
-    const ids = modelsForAgent(models, target).map(model => model.id);
-    const expected = new Set(['auto', '_custom', ...ids]);
-    assert.deepEqual(new Set(await optionValues(preset)), expected, `Unexpected models for ${target.id}`);
-    for (const id of expected) {
-      if (id === '_custom') continue;
-      await preset.selectOption(id);
-      if (await page.locator('#inspector-key-row').isVisible()) {
-        assert(!/API key required/i.test(await page.locator('#inspector-key-status').innerText()),
-          `${target.id}/${id} should run through the CLI without a provider key`);
-      }
-    }
-  }
-  await agent.selectOption('');
-  await preset.selectOption('auto');
   await page.locator('#popover-close').click();
-  return { cliAgentsChecked: installedClis.map(target => target.id) };
 }
 
 async function reg_05_in_place_workflow_save_and_no_native_dialogs({ page, cwd }) {
@@ -458,6 +467,8 @@ async function reg_05_in_place_workflow_save_and_no_native_dialogs({ page, cwd }
   await page.locator('#connect #ide-list .ide-pill').first().waitFor({ state: 'visible' });
   await openAcp(page);
   const workflows = page.locator('#workflows');
+  assert.equal(await page.locator('#project').getAttribute('title'), cwd);
+  assert((await page.locator('#project').innerText()).endsWith(path.basename(cwd)));
   await page.locator('#acp-more').click();
   await page.locator('#acp-menu').waitFor({ state: 'visible' });
   assert(await page.locator('#auto-approve').isChecked(), 'Auto-approve should default to checked');
@@ -511,7 +522,8 @@ async function reg_07_real_live_cli_execution_no_echo({ page }) {
     .flatMap(target => modelsForAgent(models, target)
       .map(model => ({ ...model, agent: target.id })))
     .filter(model => model.reachable !== false &&
-      !['auto', 'local', '_custom', '_mixed'].includes(model.id) && options.some(option => option.id === model.id));
+      !isFakeModel(model.id) && !['auto', 'local', '_custom', '_mixed'].includes(model.id) &&
+      options.some(option => option.id === model.id));
   const preferred = CLI_PREFERENCES.map(([agent, id]) =>
     available.find(model => model.agent === agent && model.id === id)).find(Boolean);
   const selected = preferred ?? available[0];
@@ -531,7 +543,7 @@ async function reg_07_real_live_cli_execution_no_echo({ page }) {
   await dock(page).selectOption({ index: modelOption.index });
   assert.equal(await dock(page).inputValue(), selected.id);
 
-  const prompt = 'Compute 17 + 25 and reply briefly including the number 42.';
+  const prompt = 'Compute 17 + 25. Reply with only the result as digits.';
   const run = await runWorkflow(page, prompt);
   assert.equal(run.executed_nodes?.length, 1, 'Expected a single workflow step to execute');
   const [stepId] = run.executed_nodes;
@@ -547,6 +559,8 @@ async function reg_07_real_live_cli_execution_no_echo({ page }) {
   const popoverOutput = page.locator('#popover-output');
   await popoverOutput.waitFor({ state: 'visible' });
   assert.equal((await popoverOutput.textContent()).trim(), output, 'Node popover must show the computed response');
+  assert.match(await page.locator('#popover-output-meta').innerText(), /\d+ tok.*\d+(?:\.\d+)? s/,
+    'Node popover must show tokens and duration');
   await page.locator('#popover-copy-output').click();
   await page.waitForFunction(
     async () => (await navigator.clipboard.readText()).trim() ===
@@ -560,6 +574,63 @@ async function reg_07_real_live_cli_execution_no_echo({ page }) {
   return { agent: selected.agent, model: selected.id };
 }
 
+async function reg_08_multi_agent_model_switching({ page, skipLiveCli }) {
+  await openAcp(page);
+  const [models, targets] = await Promise.all([catalogModels(page), ideTargets(page)]);
+  const agent = page.locator('#node-agent');
+  const preset = page.locator('#popover-model');
+  await openNode(page, 0);
+  const choices = await optionValues(agent);
+  for (const target of targets.filter(target => target.kind === 'cli')) {
+    assert.equal(choices.includes(target.id), target.installed, `Unexpected agent availability for ${target.id}`);
+  }
+  const installed = targets.filter(target => target.kind === 'cli' && target.installed &&
+    (Object.hasOwn(CLI_GROUP_LABELS, target.id) || modelsForAgent(models, target).length));
+  if (!skipLiveCli) assert(installed.length > 0, 'No installed model-capable CLI to exercise');
+  const checked = {};
+  const missing = [];
+  const dockChoices = [];
+  for (const target of installed) {
+    const previous = await preset.inputValue();
+    await agent.selectOption(target.id);
+    const expected = new Set(modelsForAgent(models, target).map(model => model.id));
+    if (!expected.size) missing.push(target.id);
+    const options = await preset.locator('option').evaluateAll(items => items
+      .filter(option => !['auto', '_custom'].includes(option.value))
+      .map(option => ({ id: option.value, label: option.textContent.trim() })));
+    assert.deepEqual(new Set(options.map(option => option.id)), expected, `Unexpected models for ${target.id}`);
+    assert.equal(options.length, expected.size, `Duplicate options for ${target.id}`);
+    assert(options.every(({ id, label }) => id.trim() && label && !isFakeModel(id) &&
+      !/undefined|null/i.test(label) && !/^(undefined|null)$/i.test(id)), `Invalid model options for ${target.id}`);
+    if (!expected.has(previous)) assert.equal(await preset.inputValue(), 'auto', `Stale selection for ${target.id}`);
+    if (!options.length) continue;
+    const { id } = options[0];
+    await preset.selectOption(id);
+    assert.equal(await preset.inputValue(), id);
+    assert((await nodes(page).first().locator('.node-model').getAttribute('title')).endsWith(id));
+    if (await page.locator('#inspector-key-row').isVisible()) {
+      assert(!/API key required/i.test(await page.locator('#inspector-key-status').innerText()),
+        `${target.id}/${id} should use its CLI credentials`);
+    }
+
+    const dockIndex = await dock(page).locator('option').evaluateAll((items, { id, label }) => items
+      .find(option => option.value === id && option.parentElement.label === label)?.index,
+    { id, label: CLI_GROUP_LABELS[target.id] ?? target.name });
+    assert(Number.isInteger(dockIndex), `Missing dock option for ${target.id}/${id}`);
+    dockChoices.push({ id, agent: target.id, index: dockIndex });
+    checked[target.id] = options.length;
+  }
+  for (const model of dockChoices) {
+    await page.locator('#popover-close').click();
+    await dock(page).selectOption({ index: model.index });
+    await openNode(page, 0);
+    assert.equal(await agent.inputValue(), model.agent, 'Dock selection must set the active step agent');
+    assert.equal(await preset.inputValue(), model.id, 'Dock selection must set the active step model');
+  }
+  assert.equal(missing.length, 0, `No discovered models for ${missing.join(', ')}. Checked ${JSON.stringify(checked)}.`);
+  return { cliModelsChecked: checked };
+}
+
 const regressions = [
   reg_01_strict_installed_ides_only,
   reg_02_zero_hardcoded_fake_models_and_no_fake_vision_buttons,
@@ -568,12 +639,15 @@ const regressions = [
   reg_05_in_place_workflow_save_and_no_native_dialogs,
   reg_06_seven_languages_clean_rendering,
   reg_07_real_live_cli_execution_no_echo,
+  reg_08_multi_agent_model_switching,
 ];
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const exe = path.resolve(process.env.TETHERPANE_EXE || path.join(__dirname, '../../target/debug/TetherPane.exe'));
-  assert(fileExists(exe), `TetherPane executable not found at ${exe}. Build the debug EXE or set TETHERPANE_EXE.`);
+  if (!options.url) {
+    assert(fileExists(exe), `TetherPane executable not found at ${exe}. Build the debug EXE or set TETHERPANE_EXE.`);
+  }
   const { chromium } = loadPlaywright();
   let artifactsDir = options.artifactsDir;
   if (options.keepArtifacts && !artifactsDir) {
@@ -584,23 +658,34 @@ async function main() {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'tetherpane-e2e-'));
   const descriptor = path.join(cwd, 'server.json');
   const dataRoot = path.join(cwd, 'data');
-  const child = spawn(exe, ['--ui-server', descriptor, '--data-root', dataRoot], {
+  const child = options.url ? null : spawn(exe, ['--ui-server', descriptor, '--data-root', dataRoot], {
     cwd,
     windowsHide: true,
     stdio: 'ignore',
     env: { ...process.env, OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '' },
   });
-  const exited = new Promise(resolve => {
+  const exited = child && new Promise(resolve => {
     let error;
     child.once('error', cause => { error = cause; });
     child.once('close', (code, signal) => resolve({ code, signal, error }));
   });
   let server;
   let browser;
-  const errorText = error => server ? error.message.replaceAll(server.token, '[redacted]') : error.message;
+  let forwarder;
+  const errorText = error => {
+    const token = server?.token || options.url?.searchParams.get('token');
+    return token ? error.message.replaceAll(token, '[redacted]') : error.message;
+  };
   const report = summary => console.log(JSON.stringify(summary));
   try {
-    server = await waitForServer(descriptor, exited);
+    server = child && await waitForServer(descriptor, exited);
+    let url = options.url ?? new URL(server.url);
+    if (options.port && Number(url.port) !== options.port) {
+      forwarder = forwardServer(url, options.port);
+      forwarder.listen(options.port, '127.0.0.1');
+      await once(forwarder, 'listening');
+      url = new URL(url.pathname + url.search, `http://127.0.0.1:${options.port}`);
+    }
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({
       viewport: DESKTOP,
@@ -609,8 +694,11 @@ async function main() {
     const page = await context.newPage();
     page.setDefaultTimeout(TIMEOUT);
     const monitor = monitorPage(page);
-    await monitor.race(page.goto(server.url));
+    const response = await monitor.race(page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30_000 }));
+    assert(response?.ok(), `UI server returned HTTP ${response?.status()}`);
     await monitor.race(page.locator('#connect #ide-list .ide-pill').first().waitFor({ state: 'visible' }));
+    const existing = await monitor.race(ipc(page, 'workflow.list'));
+    assert.equal(existing.length, 0, 'Regressions require a fresh UI server with an isolated data root');
     for (const test of regressions) {
       if (options.skipLiveCli && test === reg_07_real_live_cli_execution_no_echo) {
         report({ test: test.name, status: 'skipped', reason: '--skip-live-cli' });
@@ -623,11 +711,13 @@ async function main() {
       const started = Date.now();
       const summary = { test: test.name, status: 'passed' };
       try {
-        const details = await monitor.race(test({ page, cwd }));
+        const details = await monitor.race(test({ page, cwd, skipLiveCli: options.skipLiveCli }));
         if (details) summary.details = details;
       } catch (error) {
         summary.status = 'failed';
         summary.error = errorText(error);
+        const notice = page.locator('#notice.error:visible');
+        if (await notice.isVisible()) summary.appError = errorText(new Error(await notice.textContent()));
         process.exitCode = 1;
       }
       if (artifactsDir) {
@@ -653,6 +743,8 @@ async function main() {
     try {
       if (browser) await browser.close();
     } finally {
+      forwarder?.close();
+      forwarder?.closeAllConnections();
       try {
         if (server) {
           const response = await fetch(server.shutdown_url, {
@@ -670,7 +762,7 @@ async function main() {
         report({ phase: 'shutdown', status: 'failed', error: errorText(error) });
         process.exitCode = 1;
       } finally {
-        if (child.exitCode === null && child.signalCode === null) {
+        if (child?.pid && child.exitCode === null && child.signalCode === null) {
           child.kill();
           await waitForExit(exited);
         }

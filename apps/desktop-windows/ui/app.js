@@ -25,14 +25,14 @@
     else request.reject(new Error(reply.error));
   };
 
-  function ipc(method, params = {}) {
+  function ipc(method, params = {}, timeout = 60000) {
     return new Promise((resolve, reject) => {
       if (!window.ipc) { reject(new Error("Open this screen in TetherPane.")); return; }
       const id = String(++requestId);
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error("This action timed out."));
-      }, 60000);
+      }, timeout);
       pending.set(id, { resolve, reject, timer });
       try { window.ipc.postMessage(JSON.stringify({ id, method, params })); }
       catch (error) { pending.delete(id); clearTimeout(timer); reject(error); }
@@ -1293,7 +1293,7 @@
   const modelOptions = new WeakMap();
   let modelCatalog = [];
   let catalogProviders = [];
-  let statusProviders = [];
+  let workflowResult;
 
   function pathBaseName(path) {
     const clean = String(path || "").trim().replace(/[\\/]+$/,"");
@@ -1324,22 +1324,23 @@
     return Object.keys(value || {}).filter(key => value[key] === true);
   }
   async function loadModels() {
-    const [catalog,state] = await Promise.all([optional("model.catalog"),optional("assistant.status")]);
+    const catalog = await optional("model.catalog");
+    const state = catalog?.groups ? undefined : await optional("assistant.status");
     const data = catalog?.groups ? catalog : state?.model_catalog;
-    modelCatalog = Object.entries(data?.groups || {}).flatMap(([group,models]) =>
-      asList(models).filter(model => model?.id && !["auto","_custom","_mixed"].includes(model.id))
+    if (!data?.groups) throw new Error("Model catalog unavailable.");
+    modelCatalog = Object.entries(data.groups).flatMap(([group,models]) =>
+      asList(models).filter(model => typeof model?.id === "string" && model.id.trim() &&
+        !/^(auto|_custom|_mixed|undefined|null)$/i.test(model.id))
         .map(model => ({...model,group})));
-    catalogProviders = configuredKeys(data?.configured_providers);
-    statusProviders = configuredKeys(state?.configured_providers);
+    catalogProviders = configuredKeys(data.configured_providers ?? state?.configured_providers);
     renderDockModel();
     renderInspector();
   }
-  function canonicalAgent(id) { return id === "antigravity" ? "agy_cli" : id; }
+  function canonicalAgent(id) { return id === "antigravity" ? "agy_cli" : id === "claude" ? "claude_code" : id; }
   function belongsToAgent(item,agent) {
     const id = canonicalAgent(agent);
-    return canonicalAgent(item.agent) === id ||
-      (id === "agy_cli" && item.provider === "antigravity") ||
-      (!item.agent && (canonicalAgent(item.group) === id || canonicalAgent(item.provider) === id));
+    return item.agent ? canonicalAgent(item.agent) === id :
+      canonicalAgent(item.group) === id || canonicalAgent(item.provider) === id;
   }
   function catalogModel({model,agent,provider} = {}) {
     const matches = modelCatalog.filter(item => item.id === model);
@@ -1353,7 +1354,8 @@
   function agentName(id) {
     if (!id) return t("Auto");
     const key = canonicalAgent(id);
-    return ideTargets.find(ide => canonicalAgent(ide.id) === key)?.name || t(modelGroupLabels[key] || id);
+    return (ideTargets.find(ide => ide.id === id) || ideTargets.find(ide => ide.id === key))?.name ||
+      t(modelGroupLabels[key] || id);
   }
   function selectedNode() { return graph?.nodes.find(node => node.id === selectedNodeId); }
   function nodeTitle(node) {
@@ -1362,14 +1364,19 @@
   }
   function buildModelOptions(select,agent = "") {
     const groups = new Map();
+    const seen = new Set();
     for (const item of modelCatalog) {
       if (agent && !belongsToAgent(item,agent)) continue;
+      const key = agent ? item.id : JSON.stringify([item.id,canonicalAgent(item.agent),item.provider]);
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (!groups.has(item.group)) {
         const group = element("optgroup");
         group.label = t(modelGroupLabels[item.group] || item.group);
         groups.set(item.group,group);
       }
-      const option = new Option(item.label || item.id,item.id);
+      const label = typeof item.label === "string" ? item.label.trim() : "";
+      const option = new Option(label && !/^(undefined|null)$/i.test(label) ? label : item.id,item.id);
       modelOptions.set(option,item);
       groups.get(item.group).append(option);
     }
@@ -1384,10 +1391,12 @@
     const item = catalogModel(config);
     const index = item ? [...select.options].findIndex(option => modelOptions.get(option) === item) : -1;
     if (index >= 0) select.selectedIndex = index;
+    else if (item && select.id === "popover-model" && config.agent &&
+      [...select.options].some(option => option.value === item.id)) select.value = item.id;
     else select.value = "_custom";
   }
   function renderModelPresets(node) {
-    const select = $("inspector-model-preset");
+    const select = $("popover-model");
     buildModelOptions(select,node.config?.agent);
     selectModelOption(select,node.config);
     const custom = $("inspector-model-custom");
@@ -1442,7 +1451,7 @@
       (item && belongsToAgent(item,"claude_code"));
     const offline = claude && (ideTargets.find(ide => ide.id === "claude_code")?.endpoint_reachable === false ||
       item?.reachable === false);
-    const keyRequired = provider && !catalogProviders.includes(provider) && !statusProviders.includes(provider);
+    const keyRequired = provider && !catalogProviders.includes(provider);
     $("inspector-key-row").hidden = !offline && !keyRequired;
     $("inspector-key-row").classList.toggle("warning",Boolean(offline));
     $("inspector-key-btn").hidden = offline || !keyRequired;
@@ -1509,17 +1518,30 @@
       const name = [ide.name || ide.id,t(ideState(ide)),ide.configured_model].filter(Boolean).join(" · ");
       choices.push({id:ide.id,name});
     }
-    const installedAgent = choices.find(item => canonicalAgent(item.id) === canonicalAgent(agent));
+    const installedAgent = choices.find(item => item.id === agent) ||
+      choices.find(item => canonicalAgent(item.id) === canonicalAgent(agent));
     if (!installedAgent) choices.push({id:agent,name:agentName(agent)});
-    choose("inspector-agent",choices,item => item.id,item => item.name,installedAgent?.id || agent);
+    choose("node-agent",choices,item => item.id,item => item.name,installedAgent?.id || agent);
     renderModelPresets(node);
     $("inspector-prompt").value = node.config?.prompt || "";
     $("inspector-gate").checked = Boolean(node.requires_gate);
     $("inspector-delete").disabled = graph.nodes.length <= 1;
     renderKeyStatus(node);
-    const output = graph.node_outputs?.[node.id];
+    const meta = graph.node_meta?.[node.id];
+    const currentResult = workflowResult?.graph === graph ? workflowResult : undefined;
+    const error = meta?.error || (graph.nodes.length === 1 ? currentResult?.error : "");
+    const output = error || graph.node_outputs?.[node.id];
     const text = typeof output === "string" ? output : output == null ? "" : JSON.stringify(output,null,2);
-    $("popover-output-wrap").hidden = !text.trim();
+    const duration = meta?.duration_ms ?? (graph.nodes.length === 1 ? currentResult?.durationMs : undefined);
+    const stats = [
+      Number.isFinite(meta?.tokens) && !error ? meta.tokens + " " + t("tok") : "",
+      Number.isFinite(duration) ? (duration / 1000).toLocaleString(language,{maximumFractionDigits:2}) + " s" : "",
+    ].filter(Boolean).join(" · ");
+    $("popover-output-wrap").hidden = !text.trim() && !stats;
+    $("popover-output-wrap").classList.toggle("warning",Boolean(error));
+    $("popover-output-meta").hidden = !stats;
+    $("popover-copy-output").disabled = !text.trim();
+    show("popover-output-meta",stats);
     show("popover-output",text);
     positionPopover();
   }
@@ -1534,7 +1556,7 @@
     for (const card of $("nodes").children) card.classList.toggle("selected",card.dataset.nodeId === node.id);
     renderInspector();
     if (field === "model") {
-      $(val("inspector-model-preset") === "_custom" ? "inspector-model-custom" : "inspector-model-preset").focus({preventScroll:true});
+      $(val("popover-model") === "_custom" ? "inspector-model-custom" : "popover-model").focus({preventScroll:true});
     } else if (field) {
       $(field).focus({preventScroll:true});
     }
@@ -1575,20 +1597,16 @@
   $("inspector-label").addEventListener("input",() => editNode(node => { node.label = val("inspector-label"); }));
   $("inspector-prompt").addEventListener("input",() => editNode(node => { node.config = {...node.config,prompt:val("inspector-prompt")}; }));
   change("inspector-gate",() => editNode(node => { node.requires_gate = on("inspector-gate"); }));
-  change("inspector-agent",() => editNode(node => {
-    const agent = val("inspector-agent");
-    const current = catalogModel(node.config);
-    const known = modelCatalog.some(item => item.id === node.config?.model);
-    const compatible = agent && catalogModel({...node.config,agent});
-    if (agent && known && (current ? !belongsToAgent(current,agent) : !compatible)) {
-      node.config = {...node.config,agent,model:"",provider:""};
-    } else {
-      node.config = {...node.config,agent,provider:compatible?.provider || current?.provider || ""};
-    }
+  change("node-agent",() => editNode(node => {
+    const agent = val("node-agent");
+    const config = node.config || {};
+    const compatible = catalogModel({...config,agent});
+    const model = agent && !compatible ? "" : config.model || "";
+    node.config = {...config,agent,model,provider:compatible?.provider || ""};
     renderModelPresets(node);
   }));
-  change("inspector-model-preset",() => {
-    const select = $("inspector-model-preset");
+  change("popover-model",() => {
+    const select = $("popover-model");
     const model = select.value;
     const customInput = $("inspector-model-custom");
     if (model === "_custom") {
@@ -1702,7 +1720,7 @@
         if (!event.target.closest("header,button")) openInspector(node,undefined,card,"card");
       });
       const chips = element("div",undefined,"node-chips");
-      for (const [key,field] of [["agent","inspector-agent"],["model","model"]]) {
+      for (const [key,field] of [["agent","node-agent"],["model","model"]]) {
         const chip = button("",() => toggleNodePopover(node,key,field,card));
         chip.type = "button";
         chip.className = "node-chip node-" + key;
@@ -1895,7 +1913,7 @@
     if (!graph) return;
     const name = await askText("Workflow name",graph.name);
     if (!name?.trim()) return;
-    if (graph.id) await optional("workflow.rename",{id:graph.id,name:name.trim()});
+    if (graph.id) await ipc("workflow.rename",{id:graph.id,name:name.trim()});
     graph.name = name.trim();
     if (graph.id) graphEdits.set(graph.id,{...graphEdits.get(graph.id),name:graph.name});
     updateGraphs();
@@ -1933,13 +1951,26 @@
   async function approveGate() {
     if (!graph?.paused_node_id || graphBusy) return;
     graphBusy = true; renderGraph();
-    try { syncGraph(await ipc("workflow.approve_gate",{id:graph.id,node_id:graph.paused_node_id})); }
+    try { await executeGraph("workflow.approve_gate",{id:graph.id,node_id:graph.paused_node_id}); }
     finally { graphBusy = false; renderGraph(); }
   }
   click("workflow-rollback",async () => {
     if (!graph?.id || graphBusy) return;
+    workflowResult = undefined;
     syncGraph(await ipc("workflow.rollback",{id:graph.id}));
   });
+  async function executeGraph(method,params) {
+    const started = performance.now();
+    workflowResult = undefined;
+    try {
+      const result = await ipc(method,params,60000 + graph.nodes.length * 180000);
+      workflowResult = {graph,durationMs:performance.now() - started};
+      syncGraph(result);
+    } catch (error) {
+      workflowResult = {graph,error:error.message,durationMs:performance.now() - started};
+      throw error;
+    }
+  }
   async function runGraph(event) {
     event.preventDefault();
     if (!graph || graphBusy) return;
@@ -1951,20 +1982,16 @@
     const auto_approve = on("auto-approve");
     graphBusy = true; renderGraph();
     try {
-      if (!graph.id || graph.dirty || task || (graph.loop_limit === undefined ? 3 : graph.loop_limit) !== loop_limit ||
+      if (!graph.id || graph.dirty || (graph.loop_limit === undefined ? 3 : graph.loop_limit) !== loop_limit ||
           (graph.auto_approve !== false) !== auto_approve) {
         if (!graph.nodes.length) {
           graph.nodes.push({id:graphId(),kind:"text",config:{x:0,y:0}});
         }
         const nodes = graph.nodes.map(node => ({...node,label:node.label || t(nodeType(node)[1]),config:{...node.config}}));
-        if (task) {
-          const root = nodes.find(node => node.kind === "text") || nodes[0];
-          root.config.text = task;
-        }
         const edges = graph.edges.filter(edge => !edge.visualOnly);
         const params = {name:graph.name,nodes,edges,project,loop_limit,auto_approve};
-        let result = graph.id ? await optional("workflow.save",{id:graph.id,...params}) : undefined;
-        try { if (result === undefined) result = await ipc("workflow.create",params); }
+        let result;
+        try { result = graph.id ? await ipc("workflow.save",{id:graph.id,...params}) : await ipc("workflow.create",params); }
         catch (error) {
           if (!error.message.includes("text, redact, gate, or output nodes")) throw error;
           throw new Error(t("The installed backend cannot execute this node type."));
@@ -1974,13 +2001,13 @@
         graph.loop_limit = loop_limit; graph.auto_approve = auto_approve;
         graphEdits.delete(graph.id);
         updateGraphs();
-        if (task) $("workflow-task").value = "";
       }
-      syncGraph(await ipc("workflow.run",{id:graph.id,prompt:task,project}));
+      await executeGraph("workflow.run",{id:graph.id,prompt:task,project});
+      if (task === val("workflow-task").trim()) $("workflow-task").value = "";
       let approved = 0;
       while (graph.paused_node_id && auto_approve && approved < graph.nodes.length) {
         approved++;
-        syncGraph(await ipc("workflow.approve_gate",{id:graph.id,node_id:graph.paused_node_id}));
+        await executeGraph("workflow.approve_gate",{id:graph.id,node_id:graph.paused_node_id});
       }
     } finally { graphBusy = false; renderGraph(); }
   }
@@ -2002,6 +2029,7 @@ Step Name|Tên bước|Nom de l’étape|Schrittname|ステップ名|단계 이�
 Agent / Executor|Tác tử / Trình thực thi|Agent / Exécuteur|Agent / Ausführung|エージェント / 実行担当|에이전트 / 실행기|智能体 / 执行器
 Default / Auto|Mặc định / Tự động|Par défaut / Auto|Standard / Automatisch|既定 / 自動|기본 / 자동|默认 / 自动
 Auto (Follow Agent)|Tự động (theo tác tử)|Auto (selon l’agent)|Automatisch (nach Agent)|自動（エージェントに従う）|자동 (에이전트에 따름)|自动（跟随智能体）
+Model catalog unavailable.|Danh mục mô hình không khả dụng.|Catalogue des modèles indisponible.|Modellkatalog nicht verfügbar.|モデルカタログを利用できません。|모델 카탈로그를 사용할 수 없습니다.|模型目录不可用。
 Model Preset|Mô hình có sẵn|Modèle prédéfini|Modellvorgabe|モデルプリセット|모델 프리셋|预设模型
 Custom Model ID|ID mô hình tùy chỉnh|ID de modèle personnalisé|Benutzerdefinierte Modell-ID|カスタムモデルID|사용자 지정 모델 ID|自定义模型 ID
 Custom model ID…|ID mô hình tùy chỉnh…|ID de modèle personnalisé…|Benutzerdefinierte Modell-ID…|カスタムモデルID…|사용자 지정 모델 ID…|自定义模型 ID…
