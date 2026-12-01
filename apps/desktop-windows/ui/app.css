@@ -105,6 +105,7 @@ body[data-page=acp] main {overflow:hidden}
 #qr-placeholder p {color:#566078}
 .pill-grid {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:.55rem 0}
 .ide-pill {display:inline-flex;align-items:center;border-radius:999px;padding:.24rem .56rem;font-size:.81rem;max-width:100%;text-align:left}
+.ide-pill.not-installed {opacity:.62}
 .pc-code {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.65rem;border-color:var(--blue-line);background:var(--blue-bg)}
 .pc-code output {font:650 clamp(1.35rem,3vw,2rem)/1.4 "Cascadia Mono",monospace;letter-spacing:.045em}
 .pc-code h3 {font-size:.82rem;text-transform:uppercase;letter-spacing:.065em;color:var(--muted)}
@@ -145,7 +146,7 @@ body[data-page=acp] main {overflow:hidden}
 .composer textarea {width:100%;border-color:transparent;background:transparent;resize:none}
 .composer button {font-size:.87rem}
 .mic[aria-pressed=true] {background:var(--danger);color:var(--ink)}
-.hardware {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:.55rem 0}
+.hardware {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:.55rem 0}
 .hardware>div {padding:9px;border:1px solid var(--line);border-radius:9px;overflow-wrap:anywhere}
 .hardware small {display:block}
 dialog {color:var(--text);background:var(--card);border:1px solid var(--line);padding:18px;border-radius:15px;width:min(540px,calc(100vw - 28px));max-height:calc(100% - 30px);box-shadow:var(--shadow)}
@@ -193,7 +194,11 @@ dialog header {margin-bottom:.65rem}
 .node-popover #popover-fields button.primary:hover:not(:disabled) {background:var(--accent-hover)}
 #inspector-apply-all {width:100%}
 .inspector-key {margin:0;font-size:.78rem;justify-content:space-between;flex-wrap:nowrap;gap:6px}
+.inspector-key.warning {color:var(--danger)}
 .node-popover #popover-fields #inspector-key-btn {flex:none;padding:.24rem .5rem;font-size:.76rem;white-space:nowrap}
+.popover-output {min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+.popover-output button {padding:.2rem .48rem;font-size:.76rem}
+.popover-output pre {margin:.35rem 0 0;max-height:110px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem}
 #node-more-options {border-top:1px solid var(--line);padding-top:6px;display:grid;gap:7px}
 #node-more-options summary {font-size:.8rem;font-weight:600;user-select:none}
 #node-more-options[open] summary {margin-bottom:2px}
@@ -209,7 +214,7 @@ dialog header {margin-bottom:.65rem}
 .graph-node h3 {font-size:.92rem;overflow-wrap:anywhere}
 .node-chips {display:grid;justify-items:start;gap:4px;margin-bottom:6px}
 .node-chip {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:999px;padding:.16rem .53rem;text-align:left;font-size:.76rem}
-.graph-node p {font-size:.8rem;white-space:pre-wrap;max-height:56px;overflow:auto}
+.graph-node p {font-size:.8rem;white-space:pre-wrap;max-height:92px;overflow:auto}
 .graph-node footer {margin-top:4px;color:var(--quiet);font-size:.76rem}
 .port.approved {color:var(--mint)}
 .port.loop {color:var(--accent)}
