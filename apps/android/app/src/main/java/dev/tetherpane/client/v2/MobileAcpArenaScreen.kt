@@ -45,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,6 +123,8 @@ fun MobileAcpArenaScreen(
     lastError: String?,
     initialMode: String = "arena",
     language: String = "vi",
+    preloadPrompt: String? = null,
+    preloadKey: Int = 0,
     onRefreshCatalog: () -> Unit,
     onRunArena: (prompt: String, contestants: List<ArenaContestantSpec>, judge: ArenaContestantSpec?) -> Unit,
     onRunAcp: (prompt: String, templateId: String?, agent: String, model: String) -> Unit,
@@ -129,6 +132,10 @@ fun MobileAcpArenaScreen(
 ) {
     val tr = remember(language) { Tr(language) }
     var mode by rememberSaveable { mutableStateOf(if (initialMode == "acp") "acp" else "arena") }
+    // A new preloadKey (e.g. a Git radar diff handed over) opens the ACP pipeline with that prompt.
+    LaunchedEffect(preloadKey) {
+        if (preloadKey != 0 && !preloadPrompt.isNullOrBlank()) mode = "acp"
+    }
     val liveModels = remember(catalogModels, installedTargets) {
         eligibleRealModels(catalogModels, installedTargets)
     }
@@ -159,7 +166,7 @@ fun MobileAcpArenaScreen(
         if (mode == "arena") {
             ArenaPanel(liveModels, arenaRunning, lastArenaRun, tr, onRefreshCatalog, onRunArena)
         } else {
-            AcpPanel(liveModels, installedTargets, templates, acpRunning, lastAcpSummary, tr, onRefreshCatalog, onRunAcp)
+            AcpPanel(liveModels, installedTargets, templates, acpRunning, lastAcpSummary, tr, onRefreshCatalog, onRunAcp, preloadPrompt, preloadKey)
         }
     }
 }
@@ -298,10 +305,15 @@ private fun AcpPanel(
     tr: Tr,
     onRefresh: () -> Unit,
     onRunAcp: (String, String?, String, String) -> Unit,
+    preloadPrompt: String? = null,
+    preloadKey: Int = 0,
 ) {
     var agentPick by rememberSaveable { mutableStateOf("") }
     var modelPick by rememberSaveable { mutableStateOf("") }
     var prompt by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(preloadKey) {
+        if (preloadKey != 0 && !preloadPrompt.isNullOrBlank()) prompt = preloadPrompt
+    }
     val agents = liveModels.map { it.agent }.distinct()
     val agent = agentPick.takeIf { it in agents } ?: agents.firstOrNull()
     val agentModels = liveModels.filter { it.agent == agent }

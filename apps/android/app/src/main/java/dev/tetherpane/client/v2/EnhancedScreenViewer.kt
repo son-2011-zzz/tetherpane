@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -123,6 +124,10 @@ private fun viewerText(language: String, vi: String, en: String): String =
  * Coordinates passed to [onTapRemote] and [onRightClickRemote] are normalized to the remote frame
  * (`0f..1f` on both axes, origin top-left), independent of zoom, pan and letterboxing.
  * [onScrollRemote] deltas use wheel-delta units (120 per notch); positive `deltaY` scrolls down.
+ *
+ * When [frameBitmap] is null, [liveSurface] (for example a hardware-decoded TextureView) is drawn
+ * aspect-fit into the same letterbox rect, sized from [remoteWidth] x [remoteHeight], so tap mapping,
+ * zoom and pan behave identically.
  */
 @Composable
 fun EnhancedScreenViewer(
@@ -138,6 +143,7 @@ fun EnhancedScreenViewer(
     onSendText: (String) -> Unit,
     onSaveSnapshot: () -> Unit,
     onToggleFullscreen: () -> Unit,
+    liveSurface: (@Composable () -> Unit)? = null,
 ) {
     val view = LocalView.current
     var zoom by remember { mutableFloatStateOf(ViewerMinZoom) }
@@ -202,8 +208,25 @@ fun EnhancedScreenViewer(
                     )
                 },
         ) {
-            if (frameBitmap != null) {
-                Image(
+            val surfaceFrame = frameBitmap == null && liveSurface != null && remoteWidth > 0 && remoteHeight > 0
+            if (surfaceFrame && liveSurface != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = zoom
+                            scaleY = zoom
+                            translationX = pan.x
+                            translationY = pan.y
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.aspectRatio(remoteWidth.toFloat() / remoteHeight.toFloat())) { liveSurface() }
+                }
+            }
+            if (frameBitmap != null || surfaceFrame) {
+                if (frameBitmap != null) Image(
                     bitmap = frameBitmap,
                     contentDescription = viewerText(language, "Màn hình PC trực tiếp", "Live PC screen"),
                     modifier = Modifier

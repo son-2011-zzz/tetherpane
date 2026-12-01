@@ -157,6 +157,11 @@ object MobileBridgeV2Client {
     private const val READ_TIMEOUT_MS = 20_000
     private const val LONG_READ_TIMEOUT_MS = 15 * 60_000
 
+    /** Mirrors `QUICK_ACTIONS` in the host's `mobile.rs`; anything else is rejected with HTTP 400. */
+    val QUICK_ACTIONS: Set<String> = setOf(
+        "focus_window", "lock_input", "unlock_input", "refresh_models", "stop_speaking", "capture_snapshot",
+    )
+
     suspend fun fetchPingMs(baseUrl: String, token: String): Result<Long> = io {
         val started = System.nanoTime()
         request(baseUrl, token, "GET", "$V2/ping")
@@ -171,8 +176,7 @@ object MobileBridgeV2Client {
     }
 
     suspend fun fetchTelemetry(baseUrl: String, token: String): Result<TelemetrySnapshot> = io {
-        val root = JSONObject(request(baseUrl, token, "GET", "$V2/telemetry"))
-        parseTelemetry(unwrap(root, "telemetry", "snapshot"))
+        parseTelemetryResponse(JSONObject(request(baseUrl, token, "GET", "$V2/telemetry")))
     }
 
     suspend fun fetchGitRadar(
@@ -183,20 +187,14 @@ object MobileBridgeV2Client {
         val query = workdir?.takeIf { it.isNotBlank() }
             ?.let { "?workdir=" + URLEncoder.encode(it, "UTF-8") }
             .orEmpty()
-        val root = JSONObject(request(baseUrl, token, "GET", "$V2/git-radar$query"))
-        parseGitRadar(unwrap(root, "radar", "git_radar"))
+        parseGitRadarResponse(JSONObject(request(baseUrl, token, "GET", "$V2/git-radar$query")))
     }
 
     suspend fun fetchAcpTemplates(
         baseUrl: String,
         token: String,
     ): Result<List<AcpBlueprintTemplate>> = io {
-        val raw = request(baseUrl, token, "GET", "$V2/acp/templates").trim()
-        val array = if (raw.startsWith("[")) JSONArray(raw) else {
-            val root = JSONObject(raw)
-            root.optJSONArray("templates") ?: root.optJSONArray("blueprints") ?: JSONArray()
-        }
-        objects(array).map(::parseTemplate).filter { it.id.isNotBlank() }
+        parseTemplatesResponse(request(baseUrl, token, "GET", "$V2/acp/templates"))
     }
 
     suspend fun runRemoteAcp(
@@ -206,13 +204,13 @@ object MobileBridgeV2Client {
         templateId: String?,
         agent: String,
         model: String,
-    ): Result<JSONObject> = io {
+    ): Result<String> = io {
         val body = JSONObject()
             .put("prompt", prompt)
             .put("agent", agent)
             .put("model", model)
         if (!templateId.isNullOrBlank()) body.put("template_id", templateId)
-        JSONObject(request(baseUrl, token, "POST", "$V2/acp/run", body, LONG_READ_TIMEOUT_MS))
+        summarizeAcpRun(JSONObject(request(baseUrl, token, "POST", "$V2/acp/run", body, LONG_READ_TIMEOUT_MS)))
     }
 
     suspend fun runArena(
@@ -227,14 +225,12 @@ object MobileBridgeV2Client {
         contestants.forEach { list.put(specJson(it)) }
         val body = JSONObject().put("prompt", prompt).put("contestants", list)
         if (judge != null) body.put("judge", specJson(judge))
-        val root = JSONObject(request(baseUrl, token, "POST", "$V2/arena/run", body, LONG_READ_TIMEOUT_MS))
-        parseArenaRun(unwrap(root, "run", "arena"))
+        parseArenaResponse(JSONObject(request(baseUrl, token, "POST", "$V2/arena/run", body, LONG_READ_TIMEOUT_MS)))
     }
 
     suspend fun triggerQuickAction(baseUrl: String, token: String, action: String): Result<String> = io {
-        val raw = request(baseUrl, token, "POST", "$V2/quick-action", JSONObject().put("action", action))
-        val obj = runCatching { JSONObject(raw) }.getOrNull()
-        obj?.let { str(it, "message") ?: str(it, "status") ?: str(it, "result") } ?: raw
+        require(action in QUICK_ACTIONS) { "Unsupported quick action `$action`" }
+        parseQuickActionResponse(request(baseUrl, token, "POST", "$V2/quick-action", JSONObject().put("action", action)))
     }
 
     // -----------------------------------------------------------------------
@@ -280,7 +276,7 @@ object MobileBridgeV2Client {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) throw BridgeV2HttpException(code, errorMessage(code, text))
-            return text.ifBlank { "{}" }
+            return checkOk(text.ifBlank { "{}" })
         } finally {
             conn.disconnect()
         }
@@ -293,9 +289,71 @@ object MobileBridgeV2Client {
         val prefix = when (code) {
             401, 403 -> "PC bridge rejected the pairing token (HTTP $code)"
             404 -> "PC bridge does not expose this v2 route (HTTP 404)"
+            503 -> "Feature not available on this PC (HTTP 503)"
             else -> "PC bridge error (HTTP $code)"
         }
         return if (detail == null) prefix else "$prefix: $detail"
+    }
+
+    /**
+     * Every v2 reply is `{ok, server_time_ms, ...}`. A 2xx body with `ok: false` is still a failure;
+     * bodies without `ok` (or non-objects) pass through unchanged.
+     */
+    internal fun checkOk(text: String): String {
+        val obj = runCatching { JSONObject(text) }.getOrNull() ?: return text
+        if (obj.has("ok") && !obj.isNull("ok") && !obj.optBoolean("ok", true)) {
+            throw BridgeV2HttpException(200, str(obj, "error") ?: str(obj, "message") ?: "PC bridge reported ok=false")
+        }
+        return text
+    }
+
+    /** `server_time_ms` from a `/ping` (or any v2) reply; 0 when absent. */
+    internal fun parseServerTimeMs(root: JSONObject): Long = long(root, "server_time_ms")
+
+    internal fun parseTelemetryResponse(root: JSONObject): TelemetrySnapshot =
+        parseTelemetry(unwrap(root, "telemetry", "snapshot"))
+
+    internal fun parseGitRadarResponse(root: JSONObject): GitRadarSnapshot =
+        parseGitRadar(unwrap(root, "radar", "git_radar"))
+
+    internal fun parseArenaResponse(root: JSONObject): ArenaRunResult =
+        parseArenaRun(unwrap(root, "arena", "run"))
+
+    /** `/acp/templates` -> `{templates: [...], history: [...]}`; a bare array is accepted too. */
+    internal fun parseTemplatesResponse(raw: String): List<AcpBlueprintTemplate> {
+        val trimmed = raw.trim()
+        val array = if (trimmed.startsWith("[")) JSONArray(trimmed) else {
+            val root = JSONObject(trimmed)
+            root.optJSONArray("templates") ?: root.optJSONArray("blueprints") ?: JSONArray()
+        }
+        return objects(array).map(::parseTemplate).filter { it.id.isNotBlank() }
+    }
+
+    /** `/acp/run` -> `{result: ...}`; returns the most readable text the host produced. */
+    internal fun summarizeAcpRun(root: JSONObject): String {
+        val result = root.opt("result")
+        return when (result) {
+            is JSONObject -> str(result, "summary") ?: str(result, "output") ?: str(result, "message")
+                ?: str(result, "status") ?: result.toString()
+            is String -> result.ifBlank { "OK" }
+            null, JSONObject.NULL -> "OK"
+            else -> result.toString()
+        }
+    }
+
+    /** `/quick-action` -> `{action, result}` where `result` is whatever the host hook returned. */
+    internal fun parseQuickActionResponse(raw: String): String {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return raw
+        val result = root.opt("result")
+        val detail = when (result) {
+            is JSONObject -> str(result, "message") ?: str(result, "status")
+                ?: result.takeIf { it.length() > 0 }?.toString()
+            is String -> result.takeIf { it.isNotBlank() }
+            null, JSONObject.NULL -> null
+            else -> result.toString()
+        }
+        val action = str(root, "action")
+        return detail ?: str(root, "message") ?: action?.let { "$it: OK" } ?: "OK"
     }
 
     private fun specJson(spec: ArenaContestantSpec): JSONObject =
@@ -347,7 +405,8 @@ object MobileBridgeV2Client {
 
     internal fun parseCatalog(root: JSONObject): Pair<List<RealIdeTarget>, List<RealModelItem>> {
         val data = unwrap(root, "catalog")
-        val targetsArray = data.optJSONArray("targets") ?: data.optJSONArray("ide_targets")
+        val targetsArray = data.optJSONArray("installed_ides") ?: data.optJSONArray("targets")
+            ?: data.optJSONArray("ide_targets")
             ?: data.optJSONArray("ides") ?: data.optJSONArray("installed_targets")
         val targets = objects(targetsArray).map { t ->
             RealIdeTarget(

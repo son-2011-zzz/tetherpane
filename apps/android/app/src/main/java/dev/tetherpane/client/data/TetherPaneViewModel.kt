@@ -36,6 +36,7 @@ import dev.tetherpane.client.core.VoiceCatalogItemDto
 import dev.tetherpane.client.core.VoiceChatBridgeClient
 import dev.tetherpane.client.core.VoiceSpeakRequest
 import dev.tetherpane.client.core.WireProtocol
+import dev.tetherpane.client.v2.MobileV2Hub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +47,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 data class CloudHostEntry(
     val hostId: String,
@@ -108,6 +110,8 @@ data class ChatMediaState(
     val lastUploadSha256: String? = null,
     val uploadStatusMessage: String? = null,
 )
+
+private const val MAX_WHEEL = 120 * 100
 
 class TetherPaneViewModel(application: Application) : AndroidViewModel(application) {
     private val deviceIdentity = E2eeCrypto.generateEd25519Identity()
@@ -176,6 +180,13 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
     private val uploadCancelled = AtomicBoolean(false)
     private var fpsWindowStartMs: Long = 0L
     private var fpsFrameCount: Int = 0
+
+    /** Real PC data for the v2 tabs (telemetry, catalog, templates, Git radar, arena/ACP). */
+    val v2Hub = MobileV2Hub(
+        scope = viewModelScope,
+        baseUrl = { resolveLocalBridgeBaseUrl() },
+        ticket = { resolveLocalPeerTicket() },
+    )
 
     init {
         viewModelScope.launch {
@@ -355,6 +366,29 @@ class TetherPaneViewModel(application: Application) : AndroidViewModel(applicati
 
     fun sendInputEvent(event: InputEventDto) {
         transportClient.sendInput(event)
+    }
+
+    /** Click at a viewer point normalized to the remote frame (`0..1`, origin top-left). */
+    fun sendViewerClick(normX: Float, normY: Float, button: String = "left") {
+        val x = normX.toDouble().takeUnless { it.isNaN() }?.coerceIn(0.0, 1.0) ?: 0.0
+        val y = normY.toDouble().takeUnless { it.isNaN() }?.coerceIn(0.0, 1.0) ?: 0.0
+        sendInputEvent(InputEventDto.mouseMove(x, y))
+        sendInputEvent(InputEventDto.mouseBtn(button, "down", x, y))
+        sendInputEvent(InputEventDto.mouseBtn(button, "up", x, y))
+    }
+
+    /**
+     * Viewer scroll in Windows wheel units (120 per notch, positive deltaY = scroll down).
+     * Windows treats a positive wheel delta as "scroll up", so Y is inverted; both axes are
+     * clamped to the host's MAX_SCROLL_DELTA (120 * 100).
+     */
+    fun sendViewerScroll(deltaX: Float, deltaY: Float) {
+        fun clamp(v: Float): Double =
+            if (v.isNaN() || v.isInfinite()) 0.0 else v.roundToInt().coerceIn(-MAX_WHEEL, MAX_WHEEL).toDouble()
+        val wheelX = clamp(deltaX)
+        val wheelY = clamp(-deltaY)
+        if (wheelX == 0.0 && wheelY == 0.0) return
+        sendInputEvent(InputEventDto.wheel(wheelX, wheelY))
     }
 
     /**
