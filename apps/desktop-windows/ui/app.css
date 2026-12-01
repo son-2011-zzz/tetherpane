@@ -197,6 +197,8 @@ dialog header {margin-bottom:.65rem}
 .inspector-key.warning {color:var(--danger)}
 .node-popover #popover-fields #inspector-key-btn {flex:none;padding:.24rem .5rem;font-size:.76rem;white-space:nowrap}
 .popover-output {min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+.popover-output.warning pre {color:var(--danger)}
+#popover-output-meta {display:block;margin-top:.2rem;color:var(--quiet)}
 .popover-output button {padding:.2rem .48rem;font-size:.76rem}
 .popover-output pre {margin:.35rem 0 0;max-height:110px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem}
 #node-more-options {border-top:1px solid var(--line);padding-top:6px;display:grid;gap:7px}

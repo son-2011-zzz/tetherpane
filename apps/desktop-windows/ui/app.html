@@ -174,8 +174,8 @@
     <div id="node-popover" class="popover node-popover" role="dialog" aria-labelledby="popover-title" hidden>
       <div class="spread popover-head"><strong id="popover-title"></strong><button type="button" id="popover-close" aria-label="Close">×</button></div>
       <fieldset id="popover-fields">
-        <label>Agent<select id="inspector-agent"></select></label>
-        <label>Model<select id="inspector-model-preset"></select></label>
+        <label>Agent<select id="node-agent"></select></label>
+        <label>Model<select id="popover-model"></select></label>
         <input id="inspector-model-custom" placeholder="Enter model ID…" spellcheck="false" hidden>
         <div id="inspector-key-row" class="row inspector-key" hidden><output id="inspector-key-status"></output><button type="button" id="inspector-key-btn">Configure API Key</button></div>
         <button type="button" id="inspector-apply-all" class="primary">Apply to All Steps</button>
@@ -189,6 +189,7 @@
       </fieldset>
       <div id="popover-output-wrap" class="popover-output" hidden>
         <div class="spread"><small>Output</small><button type="button" id="popover-copy-output">Copy</button></div>
+        <small id="popover-output-meta" hidden></small>
         <pre id="popover-output"></pre>
       </div>
     </div>
