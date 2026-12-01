@@ -155,7 +155,7 @@
     theme = ["dark","light","system"].includes(prefs.ui_theme) ? prefs.ui_theme : "dark";
     language = Object.hasOwn(languageNames,prefs.ui_lang) ? prefs.ui_lang : "en";
     applyTheme(); applyLanguage();
-    for (const [id,key,value] of [["talk-mode","talk_mode","assistant"],["brain-mode","brain_mode","agent"],["compute-mode","compute_mode","auto"],["vision-model","vision_model","auto"]]) press(id,prefs[key] || value);
+    for (const [id,key,value] of [["talk-mode","talk_mode","assistant"],["brain-mode","brain_mode","agent"],["compute-mode","compute_mode","auto"]]) press(id,prefs[key] || value);
     $("open-keys").hidden = prefs.brain_mode !== "byok";
     document.querySelectorAll("[data-pref]").forEach(node => { node.checked = Boolean(prefs[node.dataset.pref] ?? (node.dataset.pref === "play_on_pc")); });
   }
@@ -163,7 +163,7 @@
   async function changeTheme(value) { theme = value; applyTheme(); await savePrefs({ui_theme:value}); }
   click("theme-toggle",() => changeTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
   segmented("theme-setting",changeTheme);
-  for (const [id,key] of [["talk-mode","talk_mode"],["brain-mode","brain_mode"],["compute-mode","compute_mode"],["vision-model","vision_model"]]) {
+  for (const [id,key] of [["talk-mode","talk_mode"],["brain-mode","brain_mode"],["compute-mode","compute_mode"]]) {
     segmented(id,async value => {
       press(id,value);
       if (id === "brain-mode") {
@@ -310,19 +310,29 @@
     show("workspace", workspacePath ? t("Workspace") + " · " + workspacePath : "");
     renderProjectButton();
   }
+  function ideState(ide) {
+    if (ide.installed === false || ide.status_badge === "Not installed") return "Not installed";
+    if (ide.linked || ide.connected) return "Connected";
+    if (ide.running || ide.live) return "Live";
+    if (ide.installed === true) return "Installed · Closed";
+    return ide.detected ? "Detected" : "Closed";
+  }
   function renderIdes() {
     function ideButton(ide) {
-      const state = ide.linked || ide.connected ? "Connected" : ide.running || ide.live ? "Live" : ide.detected ? "Detected" : "Closed";
+      const state = ideState(ide);
       const node = button((ide.name || ide.id) + " · " + t(state), async () => {
         if (state !== "Connected") await linkIdes([ide.id]);
         await savePrefs({active_ide:ide.id});
       });
       node.className = "ide-pill" + (state === "Connected" || state === "Live" ? " live" : "");
-      node.disabled = state === "Closed";
+      node.classList.toggle("not-installed",state === "Not installed");
+      node.disabled = state === "Closed" || state === "Not installed";
       node.setAttribute("aria-pressed",String(prefs.active_ide === ide.id));
       return node;
     }
-    for (const id of ["ide-list","drawer-ides"]) $(id).replaceChildren(...ideTargets.map(ideButton));
+    const order = ["Connected","Live","Installed · Closed","Detected","Closed","Not installed"];
+    const sorted = [...ideTargets].sort((a,b) => order.indexOf(ideState(a)) - order.indexOf(ideState(b)));
+    for (const id of ["ide-list","drawer-ides"]) $(id).replaceChildren(...sorted.map(ideButton));
   }
   async function linkIdes(targets) {
     if (!targets.length) { notify(t("No IDEs detected.")); return; }
@@ -331,7 +341,7 @@
     if (errors.length) notify(errors.join("\n"),true);
     await loadIdes();
   }
-  click("ide-link", () => linkIdes(ideTargets.filter(item => (item.detected || item.running || item.live) && !item.linked).map(item => item.id)));
+  click("ide-link", () => linkIdes(ideTargets.filter(item => ["Live","Installed · Closed","Detected"].includes(ideState(item))).map(item => item.id)));
   function setDrawer(open) {
     $("drawer").hidden = !open;
     $("drawer-open").setAttribute("aria-expanded",String(open));
@@ -1098,7 +1108,9 @@
     renderHardware();
   }
   function renderHardware() {
-    const info = [["GPU",hardware?.gpu_name ?? hardware?.gpu],["VRAM",hardware?.vram_mb, " MB"],["RAM",hardware?.ram_mb," MB"],["FREE DISK",hardware?.free_disk_gb," GB"]];
+    const info = [["GPU",hardware?.gpu_name ?? hardware?.gpu],["VRAM",hardware?.vram_mb," MB"],
+      ["RAM",hardware?.ram_mb," MB"],["FREE DISK",hardware?.free_disk_gb," GB"],
+      ["OCR Languages",(hardware?.ocr_languages || []).join(", ") || t("Unavailable")]];
     $("hardware").replaceChildren(...info.map(([label,value,unit]) => {
       const box = element("div");
       box.append(element("small",t(label)),element("strong",["number","string"].includes(typeof value) ? value + (unit || "") : "—"));
@@ -1272,15 +1284,14 @@
   let graphLog = [];
   const graphEdits = new Map();
   const svgNS = "http://www.w3.org/2000/svg";
-  const providers = {auto:"Auto",local:"Local",openai:"OpenAI",anthropic:"Anthropic",gemini:"Gemini",custom:"Other",linked:"Linked IDE Models"};
-  const agentProviders = {codex:"openai",antigravity:"gemini",gemini_cli:"gemini",claude_code:"anthropic"};
-  const fallbackModels = [
-    ["auto","Auto","auto"],["local","Local","local"],["qwen3-vl-2b","Qwen3-VL 2B","local"],["gui-owl-4b","GUI-Owl 4B","local"],
-    ...["gpt-5.4","gpt-5.3-codex","gpt-4.1","o4-mini","gpt-4o-mini"].map(id => [id,id,"openai"]),
-    ...["claude-opus-4-6","claude-sonnet-4-6","claude-haiku-4-5"].map(id => [id,id,"anthropic"]),
-    ...["gemini-2.5-pro","gemini-2.5-flash"].map(id => [id,id,"gemini"])
-  ].map(([id,label,provider]) => ({id,label,provider}));
-  let modelCatalog = fallbackModels;
+  const modelGroupLabels = {
+    codex:"Codex CLI",agy_cli:"Antigravity",claude_code:"Claude Code",gemini_cli:"Gemini CLI",
+    opencode:"OpenCode CLI",goose_cli:"Goose CLI",auggie_cli:"Auggie CLI",ollama:"Ollama",lmstudio:"LM Studio",
+    openai:"OpenAI (API Key)",anthropic:"Anthropic (API Key)",gemini:"Gemini (API Key)"
+  };
+  const byokProviders = new Set(["openai","anthropic","gemini"]);
+  const modelOptions = new WeakMap();
+  let modelCatalog = [];
   let catalogProviders = [];
   let statusProviders = [];
 
@@ -1314,117 +1325,128 @@
   }
   async function loadModels() {
     const [catalog,state] = await Promise.all([optional("model.catalog"),optional("assistant.status")]);
-    const data = catalog ?? state?.model_catalog;
-    const grouped = Object.entries(data?.groups || {}).flatMap(([provider,models]) =>
-      asList(models,"models").map(model => ({provider,...model})));
-    const models = grouped.length ? grouped : asList(data,"models","catalog");
-    modelCatalog = models.length ? models : fallbackModels;
+    const data = catalog?.groups ? catalog : state?.model_catalog;
+    modelCatalog = Object.entries(data?.groups || {}).flatMap(([group,models]) =>
+      asList(models).filter(model => model?.id && !["auto","_custom","_mixed"].includes(model.id))
+        .map(model => ({...model,group})));
     catalogProviders = configuredKeys(data?.configured_providers);
     statusProviders = configuredKeys(state?.configured_providers);
     renderDockModel();
     renderInspector();
   }
-  function inferProvider(model) {
-    if (/^(gpt-|o4)/i.test(model)) return "openai";
-    if (/^claude-/i.test(model)) return "anthropic";
-    if (/^gemini-/i.test(model)) return "gemini";
-    if (["local","qwen3-vl-2b","gui-owl-4b"].includes(model)) return "local";
-    return modelCatalog.find(item => item.id === model)?.provider || "";
+  function canonicalAgent(id) { return id === "antigravity" ? "agy_cli" : id; }
+  function belongsToAgent(item,agent) {
+    const id = canonicalAgent(agent);
+    return canonicalAgent(item.agent) === id ||
+      (id === "agy_cli" && item.provider === "antigravity") ||
+      (!item.agent && (canonicalAgent(item.group) === id || canonicalAgent(item.provider) === id));
+  }
+  function catalogModel({model,agent,provider} = {}) {
+    const matches = modelCatalog.filter(item => item.id === model);
+    if (agent) {
+      const owned = matches.filter(item => belongsToAgent(item,agent));
+      return owned.find(item => item.provider === provider) || owned[0];
+    }
+    return matches.find(item => !item.agent && item.group === provider && item.provider === provider) ||
+      matches.find(item => item.provider === provider) || matches[0];
   }
   function agentName(id) {
     if (!id) return t("Auto");
-    if (id === "local") return t("Local Offline Engine");
-    return ideTargets.find(ide => ide.id === id)?.name || id;
+    const key = canonicalAgent(id);
+    return ideTargets.find(ide => canonicalAgent(ide.id) === key)?.name || t(modelGroupLabels[key] || id);
   }
   function selectedNode() { return graph?.nodes.find(node => node.id === selectedNodeId); }
   function nodeTitle(node) {
     if (node.label) return defaultNodeLabels.has(node.label) ? t(node.label) : node.label;
     return t(nodeType(node)[1]);
   }
-  function buildModelOptions(select,priority = "",includeMixed = false) {
+  function buildModelOptions(select,agent = "") {
     const groups = new Map();
-    const models = new Map(modelCatalog.map(item => [item.id,item]));
-    if (!models.has("auto")) models.set("auto",fallbackModels[0]);
-    if (!models.has("local")) models.set("local",fallbackModels[1]);
-    for (const {configured_model:id} of ideTargets) {
-      if (id && !models.has(id)) models.set(id,{id,label:id,provider:inferProvider(id) || "linked"});
-    }
-    for (const [id,item] of models) {
-      const provider = item.provider || inferProvider(id) || "custom";
-      if (!groups.has(provider)) {
+    for (const item of modelCatalog) {
+      if (agent && !belongsToAgent(item,agent)) continue;
+      if (!groups.has(item.group)) {
         const group = element("optgroup");
-        group.label = t(providers[provider] || provider);
-        groups.set(provider,group);
+        group.label = t(modelGroupLabels[item.group] || item.group);
+        groups.set(item.group,group);
       }
-      groups.get(provider).append(new Option(t(item.label || item.name || id),id));
+      const option = new Option(item.label || item.id,item.id);
+      modelOptions.set(option,item);
+      groups.get(item.group).append(option);
     }
-    const order = ["auto",priority,"local","openai","anthropic","gemini","linked","custom"];
-    const rank = provider => order.includes(provider) ? order.indexOf(provider) : order.length;
-    const ordered = [...groups].sort(([a],[b]) => rank(a) - rank(b));
-    const auto = groups.get("auto");
-    const items = [
-      ...(auto?.children || []),
-      ...ordered.filter(([key]) => key !== "auto").map(([,group]) => group),
-      new Option(t("Custom model ID…"),"_custom")
-    ];
-    if (includeMixed) {
-      const mixed = new Option(t("Mixed models"),"_mixed");
-      mixed.hidden = true;
-      items.push(mixed);
-    }
-    select.replaceChildren(...items);
+    select.replaceChildren(new Option(t("Auto (Follow Agent)"),"auto"),...groups.values(),
+      new Option(t("Custom model ID…"),"_custom"));
   }
-  function renderModelPresets(node,rebuild = true) {
-    const select = $("inspector-model-preset");
-    if (rebuild) {
-      const priority = agentProviders[node.config?.agent] || (node.config?.agent === "local" ? "local" : "");
-      buildModelOptions(select,priority,false);
+  function selectModelOption(select,config) {
+    if (!config?.model || config.model === "auto") {
+      select.value = "auto";
+      return;
     }
-    const id = node.config?.model || "auto";
-    select.value = [...select.options].some(option => option.value === id) ? id : "_custom";
+    const item = catalogModel(config);
+    const index = item ? [...select.options].findIndex(option => modelOptions.get(option) === item) : -1;
+    if (index >= 0) select.selectedIndex = index;
+    else select.value = "_custom";
+  }
+  function renderModelPresets(node) {
+    const select = $("inspector-model-preset");
+    buildModelOptions(select,node.config?.agent);
+    selectModelOption(select,node.config);
+    const custom = $("inspector-model-custom");
+    custom.value = node.config?.model === "auto" ? "" : node.config?.model || "";
+    custom.hidden = select.value !== "_custom";
   }
   function renderDockModel() {
     const select = $("dock-model");
-    buildModelOptions(select,"",true);
-    const mixed = [...select.options].find(opt => opt.value === "_mixed");
-    const models = [...new Set((graph?.nodes || []).map(node => (node.config?.model || "auto").trim() || "auto"))];
-    if (models.length > 1) {
-      if (mixed) mixed.hidden = false;
+    buildModelOptions(select);
+    const configs = (graph?.nodes || []).map(node => node.config || {});
+    const identity = config => !config.model || config.model === "auto" ? "auto" :
+      catalogModel(config) ?? JSON.stringify([config.model,config.agent,config.provider]);
+    if (new Set(configs.map(identity)).size > 1) {
+      select.add(new Option(t("Mixed models"),"_mixed"));
       select.value = "_mixed";
     } else {
-      const common = models[0] || "auto";
-      if (![...select.options].some(opt => opt.value === common)) {
-        const customOpt = new Option(common,common);
-        const customAnchor = [...select.options].find(opt => opt.value === "_custom");
-        select.insertBefore(customOpt,customAnchor || null);
-      }
-      select.value = common;
+      selectModelOption(select,configs[0]);
     }
     select.disabled = graphBusy;
   }
   change("dock-model",async () => {
     if (!graph || graphBusy) return;
-    let model = val("dock-model");
+    const active = graph;
+    const select = $("dock-model");
+    const item = modelOptions.get(select.selectedOptions[0]);
+    let model = select.value;
     if (model === "_mixed") return;
     if (model === "_custom") {
-      const current = [...new Set(graph.nodes.map(node => node.config?.model || ""))];
-      const seed = current.length === 1 && !["auto","local"].includes(current[0]) ? current[0] : "";
+      const current = [...new Set(active.nodes.map(node => node.config?.model || ""))];
+      const seed = current.length === 1 && current[0] !== "auto" ? current[0] : "";
       const entered = await askText("Custom Model ID",seed);
+      if (graph !== active || graphBusy) return;
       if (!entered?.trim()) { renderDockModel(); return; }
       model = entered.trim();
     }
-    const provider = inferProvider(model);
-    for (const node of graph.nodes) node.config = {...node.config,model,provider};
+    for (const node of active.nodes) {
+      const agent = item?.agent || (model === "auto" || item ? "" : node.config?.agent || "");
+      node.config = {...node.config,model:model === "auto" ? "" : model,agent,provider:item?.provider || ""};
+    }
     graph.dirty = true;
     renderGraph();
   });
+  function directModelProvider(config,item) {
+    if (!config?.model || config.model === "auto" || config.agent || item?.agent) return "";
+    const provider = item?.provider || config.provider;
+    return byokProviders.has(provider) && (!item || item.group === provider) ? provider : "";
+  }
   function renderKeyStatus(node) {
-    const provider = inferProvider(node.config?.model || "");
-    const cloud = ["openai","anthropic","gemini"].includes(provider);
-    $("inspector-key-row").hidden = !cloud;
-    if (!cloud) return;
-    const ready = catalogProviders.includes(provider) || statusProviders.includes(provider);
-    show("inspector-key-status", providers[provider] + " · " + t(ready ? "API key configured" : "API key required"));
+    const item = catalogModel(node.config);
+    const provider = directModelProvider(node.config,item);
+    const claude = node.config?.agent === "claude_code" || node.config?.provider === "claude_code" ||
+      (item && belongsToAgent(item,"claude_code"));
+    const offline = claude && (ideTargets.find(ide => ide.id === "claude_code")?.endpoint_reachable === false ||
+      item?.reachable === false);
+    const keyRequired = provider && !catalogProviders.includes(provider) && !statusProviders.includes(provider);
+    $("inspector-key-row").hidden = !offline && !keyRequired;
+    $("inspector-key-row").classList.toggle("warning",Boolean(offline));
+    $("inspector-key-btn").hidden = offline || !keyRequired;
+    show("inspector-key-status",offline ? t("Local proxy offline") : keyRequired ? t("API key required") : "");
   }
   function positionPopover() {
     const popover = $("node-popover");
@@ -1481,23 +1503,24 @@
     $("popover-fields").disabled = graphBusy;
     $("inspector-label").value = node.label ? (defaultNodeLabels.has(node.label) ? t(node.label) : node.label) : "";
     const agent = node.config?.agent || "";
-    const choices = [{id:"",name:t("Default / Auto")},{id:"local",name:agentName("local")}];
+    const choices = [{id:"",name:t("Default / Auto")}];
     for (const ide of ideTargets) {
-      if (!ide.detected && !ide.linked && !ide.connected && !ide.running && !ide.live && ide.id !== agent) continue;
-      const state = ide.linked || ide.connected ? "Connected" : ide.running || ide.live ? "Live" : "";
-      const name = [ide.name || ide.id,state && t(state),ide.configured_model].filter(Boolean).join(" · ");
+      if (ide.installed !== true) continue;
+      const name = [ide.name || ide.id,t(ideState(ide)),ide.configured_model].filter(Boolean).join(" · ");
       choices.push({id:ide.id,name});
     }
-    if (!choices.some(item => item.id === agent)) choices.push({id:agent,name:agentName(agent)});
-    choose("inspector-agent",choices,item => item.id,item => item.name,agent);
+    const installedAgent = choices.find(item => canonicalAgent(item.id) === canonicalAgent(agent));
+    if (!installedAgent) choices.push({id:agent,name:agentName(agent)});
+    choose("inspector-agent",choices,item => item.id,item => item.name,installedAgent?.id || agent);
     renderModelPresets(node);
-    const customInput = $("inspector-model-custom");
-    customInput.value = node.config?.model || "";
-    customInput.hidden = val("inspector-model-preset") !== "_custom";
     $("inspector-prompt").value = node.config?.prompt || "";
     $("inspector-gate").checked = Boolean(node.requires_gate);
     $("inspector-delete").disabled = graph.nodes.length <= 1;
     renderKeyStatus(node);
+    const output = graph.node_outputs?.[node.id];
+    const text = typeof output === "string" ? output : output == null ? "" : JSON.stringify(output,null,2);
+    $("popover-output-wrap").hidden = !text.trim();
+    show("popover-output",text);
     positionPopover();
   }
   let inspectorTrigger;
@@ -1535,6 +1558,7 @@
     }
   }
   click("popover-close",closeInspector);
+  click("popover-copy-output",() => copy($("popover-output").textContent));
   $("node-more-options").addEventListener("toggle",positionPopover);
   function editNode(update) {
     const node = selectedNode();
@@ -1552,21 +1576,20 @@
   $("inspector-prompt").addEventListener("input",() => editNode(node => { node.config = {...node.config,prompt:val("inspector-prompt")}; }));
   change("inspector-gate",() => editNode(node => { node.requires_gate = on("inspector-gate"); }));
   change("inspector-agent",() => editNode(node => {
-    node.config = {...node.config,agent:val("inspector-agent")};
+    const agent = val("inspector-agent");
+    const current = catalogModel(node.config);
+    const known = modelCatalog.some(item => item.id === node.config?.model);
+    const compatible = agent && catalogModel({...node.config,agent});
+    if (agent && known && (current ? !belongsToAgent(current,agent) : !compatible)) {
+      node.config = {...node.config,agent,model:"",provider:""};
+    } else {
+      node.config = {...node.config,agent,provider:compatible?.provider || current?.provider || ""};
+    }
     renderModelPresets(node);
-    $("inspector-model-custom").hidden = val("inspector-model-preset") !== "_custom";
   }));
-  function editModel(model,fromCustom = false) {
-    editNode(node => {
-      node.config = {...node.config,model,provider:inferProvider(model)};
-      if (!fromCustom) {
-        renderModelPresets(node,false);
-        $("inspector-model-custom").hidden = val("inspector-model-preset") !== "_custom";
-      }
-    });
-  }
   change("inspector-model-preset",() => {
-    const model = val("inspector-model-preset");
+    const select = $("inspector-model-preset");
+    const model = select.value;
     const customInput = $("inspector-model-custom");
     if (model === "_custom") {
       customInput.hidden = false;
@@ -1575,15 +1598,20 @@
       customInput.select();
       return;
     }
-    customInput.hidden = true;
-    customInput.value = model;
-    editModel(model);
+    const item = modelOptions.get(select.selectedOptions[0]);
+    editNode(node => {
+      const agent = node.config?.agent || item?.agent || "";
+      node.config = {...node.config,model:model === "auto" ? "" : model,agent,provider:item?.provider || ""};
+      renderInspector();
+    });
   });
-  $("inspector-model-custom").addEventListener("input",() => editModel(val("inspector-model-custom").trim(),true));
+  $("inspector-model-custom").addEventListener("input",() => editNode(node => {
+    node.config = {...node.config,model:val("inspector-model-custom").trim(),provider:""};
+  }));
   click("inspector-apply-all",() => {
     const node = selectedNode();
     if (!node || graphBusy) return;
-    const {agent = "",model = "",provider = inferProvider(model)} = node.config || {};
+    const {agent = "",model = "",provider = ""} = node.config || {};
     for (const step of graph.nodes) step.config = {...step.config,agent,model,provider};
     graph.dirty = true;
     closeInspector();
@@ -1591,8 +1619,9 @@
     notify("Model settings applied to all steps.");
   });
   click("inspector-key-btn",() => {
-    const model = selectedNode()?.config?.model;
-    if (model) return openKeys({source:"byok",provider:inferProvider(model),model});
+    const config = selectedNode()?.config;
+    const provider = directModelProvider(config,catalogModel(config));
+    if (provider) return openKeys({source:"byok",provider,model:config.model});
   });
   function newGraph(name = defaultName,seed = true) {
     const nodes = seed ? nodeDefaults.map(([kind,label],index) => ({id:graphId(),kind,label,config:{x:positions[index][0],y:positions[index][1]}})) : [];
@@ -1647,6 +1676,9 @@
   }
   const nodeTokens = node => graph.node_meta?.[node.id]?.tokens ?? node.tokens ?? 0;
   function renderGraph() {
+    const submit = $("workflow-form").querySelector('button[type="submit"]');
+    submit.disabled = graphBusy;
+    submit.querySelector("span").textContent = t(graphBusy ? "Running…" : "Send");
     if (!graph) return;
     for (const id of ["workflows","workflow-new","workflow-rename","workflow-delete","add-node","workflow-rollback","dock-model"]) $(id).disabled = graphBusy;
     const nodes = graph.nodes.map((node,i) => {
@@ -1900,7 +1932,7 @@
   }
   async function approveGate() {
     if (!graph?.paused_node_id || graphBusy) return;
-    graphBusy = true;
+    graphBusy = true; renderGraph();
     try { syncGraph(await ipc("workflow.approve_gate",{id:graph.id,node_id:graph.paused_node_id})); }
     finally { graphBusy = false; renderGraph(); }
   }
@@ -1917,7 +1949,7 @@
     const project = graph.project || "";
     const loop_limit = on("unlimited-loops") ? null : Number(val("loop-limit"));
     const auto_approve = on("auto-approve");
-    graphBusy = true; $("workflow-form").querySelector("button").disabled = true; renderGraph();
+    graphBusy = true; renderGraph();
     try {
       if (!graph.id || graph.dirty || task || (graph.loop_limit === undefined ? 3 : graph.loop_limit) !== loop_limit ||
           (graph.auto_approve !== false) !== auto_approve) {
@@ -1935,9 +1967,7 @@
         try { if (result === undefined) result = await ipc("workflow.create",params); }
         catch (error) {
           if (!error.message.includes("text, redact, gate, or output nodes")) throw error;
-          if (nodes.some(node => !["text","redact","gate","output","coordinator","agent"].includes(node.kind))) throw new Error(t("The installed backend cannot execute this node type."));
-          result = await ipc("workflow.create",{...params,nodes:nodes.map(node => ["coordinator","agent"].includes(node.kind) ? {...node, kind:"output",config:{...node.config,visual_kind:node.kind}} : node)});
-          graphLog.push(["This backend forwards coordinator and agent inputs through the local workflow."]);
+          throw new Error(t("The installed backend cannot execute this node type."));
         }
         graph.id = result?.id ?? graph.id; graph.dirty = false;
         graph.nodes = nodes;
@@ -1952,7 +1982,7 @@
         approved++;
         syncGraph(await ipc("workflow.approve_gate",{id:graph.id,node_id:graph.paused_node_id}));
       }
-    } finally { graphBusy = false; $("workflow-form").querySelector("button").disabled = false; renderGraph(); }
+    } finally { graphBusy = false; renderGraph(); }
   }
   $("workflow-form").addEventListener("submit",guarded(runGraph));
 
@@ -1972,18 +2002,19 @@ Step Name|Tên bước|Nom de l’étape|Schrittname|ステップ名|단계 이�
 Agent / Executor|Tác tử / Trình thực thi|Agent / Exécuteur|Agent / Ausführung|エージェント / 実行担当|에이전트 / 실행기|智能体 / 执行器
 Default / Auto|Mặc định / Tự động|Par défaut / Auto|Standard / Automatisch|既定 / 自動|기본 / 자동|默认 / 自动
 Auto (Follow Agent)|Tự động (theo tác tử)|Auto (selon l’agent)|Automatisch (nach Agent)|自動（エージェントに従う）|자동 (에이전트에 따름)|自动（跟随智能体）
-Local Offline Engine|Công cụ ngoại tuyến cục bộ|Moteur local hors ligne|Lokale Offline-Engine|ローカルオフラインエンジン|로컬 오프라인 엔진|本地离线引擎
-Qwen3-VL 2B (Vision)|Qwen3-VL 2B (Thị giác)|Qwen3-VL 2B (Vision)|Qwen3-VL 2B (Bilderkennung)|Qwen3-VL 2B（画像認識）|Qwen3-VL 2B (비전)|Qwen3-VL 2B（视觉）
-GUI-Owl 4B (Desktop)|GUI-Owl 4B (Màn hình nền)|GUI-Owl 4B (Bureau)|GUI-Owl 4B (Desktop)|GUI-Owl 4B（デスクトップ）|GUI-Owl 4B (데스크톱)|GUI-Owl 4B（桌面）
 Model Preset|Mô hình có sẵn|Modèle prédéfini|Modellvorgabe|モデルプリセット|모델 프리셋|预设模型
 Custom Model ID|ID mô hình tùy chỉnh|ID de modèle personnalisé|Benutzerdefinierte Modell-ID|カスタムモデルID|사용자 지정 모델 ID|自定义模型 ID
 Custom model ID…|ID mô hình tùy chỉnh…|ID de modèle personnalisé…|Benutzerdefinierte Modell-ID…|カスタムモデルID…|사용자 지정 모델 ID…|自定义模型 ID…
-e.g. gpt-5.4, claude-opus-4-6, deepseek-r1|Ví dụ gpt-5.4, claude-opus-4-6, deepseek-r1|Ex. gpt-5.4, claude-opus-4-6, deepseek-r1|Z. B. gpt-5.4, claude-opus-4-6, deepseek-r1|例 gpt-5.4、claude-opus-4-6、deepseek-r1|예 gpt-5.4, claude-opus-4-6, deepseek-r1|例如 gpt-5.4、claude-opus-4-6、deepseek-r1
+Enter model ID…|Nhập ID mô hình…|Saisir l’ID du modèle…|Modell-ID eingeben…|モデルIDを入力…|모델 ID 입력…|输入模型 ID…
 Apply Model to All Nodes|Áp dụng mô hình cho mọi bước|Appliquer le modèle à tous les nœuds|Modell auf alle Knoten anwenden|モデルをすべてのノードに適用|모든 노드에 모델 적용|将模型应用到所有节点
 Model settings applied to all steps.|Đã áp dụng cài đặt mô hình cho mọi bước.|Paramètres du modèle appliqués à toutes les étapes.|Modelleinstellungen auf alle Schritte angewendet.|モデル設定をすべてのステップに適用しました。|모든 단계에 모델 설정을 적용했습니다.|模型设置已应用到所有步骤。
 Linked IDE Models|Mô hình từ IDE đã liên kết|Modèles des IDE associés|Modelle verknüpfter IDEs|連携IDEのモデル|연동된 IDE 모델|已关联 IDE 的模型
 API key configured|Đã cấu hình khóa API|Clé API configurée|API-Schlüssel eingerichtet|APIキー設定済み|API 키 설정됨|已配置 API 密钥
 API key required|Cần khóa API|Clé API requise|API-Schlüssel erforderlich|APIキーが必要|API 키 필요|需要 API 密钥
+Local proxy offline|Proxy cục bộ ngoại tuyến|Proxy local hors ligne|Lokaler Proxy offline|ローカルプロキシがオフライン|로컬 프록시 오프라인|本地代理离线
+OpenAI (API Key)|OpenAI (khóa API)|OpenAI (clé API)|OpenAI (API-Schlüssel)|OpenAI（APIキー）|OpenAI (API 키)|OpenAI（API 密钥）
+Anthropic (API Key)|Anthropic (khóa API)|Anthropic (clé API)|Anthropic (API-Schlüssel)|Anthropic（APIキー）|Anthropic (API 키)|Anthropic（API 密钥）
+Gemini (API Key)|Gemini (khóa API)|Gemini (clé API)|Gemini (API-Schlüssel)|Gemini（APIキー）|Gemini (API 키)|Gemini（API 密钥）
 Configure API Key|Cấu hình khóa API|Configurer la clé API|API-Schlüssel einrichten|APIキーを設定|API 키 설정|配置 API 密钥
 Step Prompt / Instruction|Yêu cầu / Hướng dẫn cho bước|Prompt / Instruction de l’étape|Prompt / Anweisung für den Schritt|ステップのプロンプト / 指示|단계 프롬프트 / 지시|步骤提示词 / 指令
 Require approval before continuing|Yêu cầu phê duyệt trước khi tiếp tục|Exiger une approbation avant de continuer|Vor dem Fortfahren Genehmigung anfordern|続行する前に承認を求める|계속하기 전에 승인 필요|继续前需要批准
@@ -2035,6 +2066,8 @@ Connected|Đã kết nối|Connecté|Verbunden|接続済み|연결됨|已连接
 Live|Đang chạy|En cours|Läuft|実行中|실행 중|运行中
 Detected|Đã phát hiện|Détecté|Erkannt|検出済み|감지됨|已检测
 Closed|Đã đóng|Fermé|Geschlossen|終了|닫힘|已关闭
+Not installed|Chưa cài đặt|Non installé|Nicht installiert|未インストール|설치되지 않음|未安装
+Installed · Closed|Đã cài đặt · Đã đóng|Installé · Fermé|Installiert · Geschlossen|インストール済み・終了|설치됨 · 닫힘|已安装 · 已关闭
 Workspace|Không gian làm việc|Espace de travail|Arbeitsbereich|ワークスペース|작업 공간|工作区
 Remote Desktop|Màn hình Từ xa|Bureau à distance|Remotedesktop|リモートデスクトップ|원격 데스크톱|远程桌面
 Share this PC|Chia sẻ PC này|Partager ce PC|Diesen PC freigeben|この PC を共有|이 PC 공유|共享此电脑
@@ -2139,6 +2172,8 @@ Total|Tổng|Total|Gesamt|合計|합계|总计
 Assign a task or chat…|Giao nhiệm vụ hoặc nhắn tin…|Assigner une tâche ou discuter…|Aufgabe zuweisen oder chatten…|タスクを割り当てるかチャット…|작업을 지정하거나 대화하기…|分配任务或聊天…
 Done|Đã xong|Terminé|Fertig|完了|완료|完成
 Running|Đang chạy|En cours|Läuft|実行中|실행 중|运行中
+Running…|Đang chạy…|En cours…|Läuft…|実行中…|실행 중…|运行中…
+Output|Đầu ra|Sortie|Ausgabe|出力|출력|输出
 Gate|Chờ duyệt|Validation|Freigabe|承認待ち|승인 대기|待审批
 Idle|Đang chờ|Inactif|Inaktiv|待機中|대기 중|空闲
 Model|Mô hình|Modèle|Modell|モデル|모델|模型
@@ -2156,8 +2191,8 @@ Use Agent Directly|Dùng tác tử trực tiếp|Utiliser directement l’agent|
 Custom API Key|Dùng khóa API riêng|Clé API personnalisée|Eigener API-Schlüssel|独自 API キー|사용자 API 키|自定义 API 密钥
 Compute Mode|Chế độ xử lý|Mode de calcul|Rechenmodus|計算モード|연산 모드|计算模式
 Auto|Tự động|Auto|Automatisch|自動|자동|自动
-Local Vision Model|Mô hình thị giác cục bộ|Modèle de vision local|Lokales Bildmodell|ローカル画像認識モデル|로컬 비전 모델|本地视觉模型
-Auto by Task|Tự chọn theo tác vụ|Auto selon la tâche|Automatisch je Aufgabe|タスクに応じて自動選択|작업에 따라 자동|按任务自动选择
+OCR Languages|Ngôn ngữ OCR|Langues OCR|OCR-Sprachen|OCR言語|OCR 언어|OCR 语言
+Unavailable|Không khả dụng|Indisponible|Nicht verfügbar|利用不可|사용할 수 없음|不可用
 Vision Compatibility Scan|Kiểm tra khả năng xử lý hình ảnh|Vérification de compatibilité vision|Kompatibilitätsprüfung für Bildmodelle|画像認識の互換性チェック|비전 호환성 검사|视觉兼容性检查
 Re-scan Hardware|Quét lại phần cứng|Relancer la détection matérielle|Hardware erneut prüfen|ハードウェアを再スキャン|하드웨어 다시 검사|重新扫描硬件
 FREE DISK|Ổ ĐĨA CÒN TRỐNG|DISQUE LIBRE|FREIER SPEICHER|空き容量|남은 디스크|可用磁盘

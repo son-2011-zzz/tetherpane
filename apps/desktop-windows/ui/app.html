@@ -176,7 +176,7 @@
       <fieldset id="popover-fields">
         <label>Agent<select id="inspector-agent"></select></label>
         <label>Model<select id="inspector-model-preset"></select></label>
-        <input id="inspector-model-custom" placeholder="e.g. gpt-5.4, claude-opus-4-6, deepseek-r1" spellcheck="false" hidden>
+        <input id="inspector-model-custom" placeholder="Enter model ID…" spellcheck="false" hidden>
         <div id="inspector-key-row" class="row inspector-key" hidden><output id="inspector-key-status"></output><button type="button" id="inspector-key-btn">Configure API Key</button></div>
         <button type="button" id="inspector-apply-all" class="primary">Apply to All Steps</button>
         <details id="node-more-options">
@@ -187,6 +187,10 @@
           <div class="row"><button type="button" id="inspector-add-next">+ <span>Add Next Step</span></button><button type="button" id="inspector-delete" class="danger">Delete Step</button></div>
         </details>
       </fieldset>
+      <div id="popover-output-wrap" class="popover-output" hidden>
+        <div class="spread"><small>Output</small><button type="button" id="popover-copy-output">Copy</button></div>
+        <pre id="popover-output"></pre>
+      </div>
     </div>
     <aside id="workflow-log" class="card graph-log" hidden><h2>Execution log</h2><div id="log-lines"></div></aside>
     <div class="zoom row"><button id="zoom-out" aria-label="Zoom out">−</button><output id="zoom-value">100%</output><button id="zoom-in" aria-label="Zoom in">+</button></div>
@@ -198,7 +202,6 @@
       <div class="panel"><h3>Talk mode</h3><div class="segments" id="talk-mode"><button data-value="assistant">Talk with Assistant</button><button data-value="agent">Direct with Agent</button></div></div>
       <div class="panel"><h3>Assistant Brain / API Source</h3><div class="segments" id="brain-mode"><button data-value="agent">Use Agent Directly</button><button data-value="byok">Custom API Key</button></div><button id="open-keys" data-dialog="keys" hidden>API &amp; Keys</button></div>
       <div class="panel"><h3>Compute Mode</h3><div class="segments" id="compute-mode"><button data-value="auto">Auto</button><button data-value="gpu">GPU</button><button data-value="cpu">CPU</button></div></div>
-      <div class="panel"><h3>Local Vision Model</h3><div class="segments" id="vision-model"><button data-value="auto">Auto by Task</button><button data-value="qwen3_vl_2b">Qwen3-VL 2B</button><button data-value="gui_owl_4b">GUI-Owl 4B</button></div></div>
       <header class="spread"><h3>Vision Compatibility Scan</h3><button id="hardware-refresh">Re-scan Hardware</button></header>
       <div id="hardware" class="hardware"></div><div class="row"><button id="test-ocr">Test Screen OCR</button></div><output id="ocr-text"></output>
     </article>
