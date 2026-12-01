@@ -108,7 +108,7 @@
   const languageNames = {en:"English",vi:"Tiếng Việt",fr:"Français",de:"Deutsch",ja:"日本語",ko:"한국어",zh:"简体中文"};
   const systemTheme = matchMedia("(prefers-color-scheme: light)");
   const asList = (data, ...keys) => Array.isArray(data) ? data : keys.map(key => data?.[key]).find(Array.isArray) || [];
-  const missingMethod = error => /unknown|unsupported|unrecognized|not found|not implemented/i.test(error.message);
+  const missingMethod = error => /^(?:unknown|unsupported|unrecognized) (?:IPC |assistant )?(?:method|action)\b|^method (?:not found|not implemented)\b/i.test(error.message);
   async function optional(method, params) {
     try { return await ipc(method, params); } catch (error) { if (!missingMethod(error)) throw error; return undefined; }
   }
@@ -122,6 +122,7 @@
     const label = recording ? "Listening…" : speaking ? "Speaking…" : stream.connected ? "Viewing" : statusText;
     show("pc-indicator", t(label));
     $("pc-indicator").classList.toggle("online", label !== "Paused");
+    $("pc-indicator").setAttribute("aria-pressed", String(sharingEnabled));
   }
   function shareIndicator(enabled) {
     statusText = enabled ? "Ready" : "Paused";
@@ -173,6 +174,7 @@
         }
       }
       await savePrefs({[key]:value});
+      if (id === "brain-mode" && value === "byok") await openKeys({source:"byok"});
     });
   }
   document.querySelectorAll("[data-pref]").forEach(node => node.addEventListener("change",guarded(() => savePrefs({[node.dataset.pref]:node.checked}))));
@@ -206,19 +208,38 @@
     if (page === "chat") await loadChats(selectedChat);
     if (page === "assistant") await Promise.all([loadVoices(),loadAssistant(),loadHardware(),loadPlaybooks()]);
     if (page === "appearance") $("startup").checked = Boolean((await ipc("account.startup")).enabled);
-    if (page === "acp") { if (!graphBusy) await loadGraphs(); fitGraph(); }
+    if (page === "acp") {
+      await Promise.all([graphBusy ? undefined : loadGraphs(),loadIdes(),loadModels()]);
+      fitGraph();
+    }
     if (page === "connect") void pollViewer();
   }
   document.querySelectorAll("[data-page],[data-go]").forEach(node => node.addEventListener("click",guarded(() => openPage(node.dataset.page || node.dataset.go))));
   click("brand", event => { event.preventDefault(); return openPage("connect"); });
   function openDialog(id) { if (!$(id).open) $(id).showModal(); }
-  document.querySelectorAll("[data-dialog]").forEach(node => node.addEventListener("click",() => {
-    if (node.dataset.dialog === "keys") void guarded(loadBrain)();
-    openDialog(node.dataset.dialog);
-  }));
+  document.querySelectorAll("[data-dialog]").forEach(node => node.addEventListener("click",guarded(() =>
+    node.dataset.dialog === "keys" ? openKeys() : openDialog(node.dataset.dialog))));
   document.querySelectorAll("[data-close]").forEach(node => node.addEventListener("click",() => node.closest("dialog").close()));
+  function modalResult(id) {
+    const dialog = $(id);
+    dialog.returnValue = "";
+    openDialog(id);
+    return new Promise(resolve => dialog.addEventListener("close",() => resolve(dialog.returnValue === "accept"),{once:true}));
+  }
+  async function askText(label,value) {
+    showLocalized("prompt-title",label);
+    $("prompt-value").value = value;
+    const result = modalResult("prompt-dialog");
+    $("prompt-value").select();
+    return await result ? val("prompt-value") : null;
+  }
+  function askConfirm(message) {
+    showLocalized("confirm-message",message);
+    return modalResult("confirm-dialog");
+  }
   document.addEventListener("keydown",event => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
+    if (page === "acp" && !$("node-inspector").hidden) closeInspector();
     setDrawer(false);
     $("node-picker").hidden = true;
     $("languages").hidden = true;
@@ -232,6 +253,12 @@
   click("pc-refresh",loadShare);
   click("share-refresh",loadShare);
   click("open-viewer",() => { $("viewer-panel").hidden = !$("viewer-panel").hidden; if (!$("viewer-panel").hidden) void pollViewer(); });
+  click("quick-loopback",async () => {
+    $("viewer-panel").hidden = false;
+    $("viewer-panel").scrollIntoView({block:"start"});
+    await connect("loopback");
+  });
+  click("pc-indicator",() => page === "connect" ? toggleSharing() : openPage("connect"));
   click("control-pc",async () => {
     const target = val("control-address").trim();
     if (!target) return;
@@ -252,11 +279,16 @@
     $("ticket").focus();
   });
 
+  let workspacePath = "";
   async function loadIdes() {
     const scan = await optional("ide.scan") || await ipc("ide.detect");
     ideTargets = asList(scan,"targets","ides");
-    show("workspace", scan.workspace || scan.cwd ? t("Workspace") + " · " + (scan.workspace || scan.cwd) : "");
-    renderIdes();
+    workspacePath = scan.workspacePath || scan.workspace_path || scan.workspace || scan.cwd || "";
+    renderWorkspace();
+    renderIdes(); renderGraph();
+  }
+  function renderWorkspace() {
+    show("workspace", workspacePath ? t("Workspace") + " · " + workspacePath : "");
   }
   function renderIdes() {
     function ideButton(ide) {
@@ -317,7 +349,7 @@
   let displayState = {};
   let pairedDevices = [];
   let relayState = {};
-  async function loadShare() {
+  async function loadShare(prepareInvite = true) {
     const [state, displays, kvm, discovery] = await Promise.all([getOverview(), ipc("share.displays"), ipc("share.kvm.get"), optional("share.discovery")]);
     displayState = displays;
     localPcId = state.pc_id;
@@ -326,25 +358,24 @@
     renderSharingButtons();
     $("lan-address").value = discovery?.lan_address || state.lan_addrs?.[0] ||
       (state.lan_addresses?.[0] ? state.lan_addresses[0] + ":19420" : "");
-    for (const id of ["generate-qr", "virtual-enable", "virtual-disable", "toggle-privacy", "clip-push", "clip-pull"]) $(id).disabled = !state.sharing;
+    $("copy-lan").disabled = !val("lan-address");
+    for (const id of ["virtual-enable", "virtual-disable", "toggle-privacy", "clip-push", "clip-pull"]) $(id).disabled = !state.sharing;
     if (!state.sharing) {
       invite = null;
       $("qr").hidden = true;
-      $("copy-qr").disabled = true;
       show("lan-addresses", "");
     }
     shareIndicator(state.sharing);
     show("share-state", state.sharing ? t("Active") : state.sharing_error || t("Paused"));
     show("pc-caption", state.pc_name || "");
-    $("qr-empty").hidden = Boolean(invite?.qr_svg);
-    show("qr-empty", t(state.sharing ? "Preparing invite…" : "Sharing is off"));
+    renderQr();
     $("pair-lan-check").hidden = !state.sharing || !$("lan-address").value;
     $("pair-pc-id").hidden = !localPcId;
     show("pair-pc-id", localPcId ? t("PC ID") + " · " + localPcId.slice(0,8) : "");
     const digits = String(state.pc_code_9digit ?? state.pc_code ?? "").replace(/\D/g, "");
     show("pc-code", /^\d{9}$/.test(digits) ? digits.match(/.{3}/g).join("  ") : "—");
     $("copy-code").disabled = !/^\d{9}$/.test(digits);
-    if (state.sharing && (!invite || Date.parse(invite.expires_at) <= Date.now())) await makeQr();
+    if (prepareInvite !== false && state.sharing && (!invite || Date.parse(invite.expires_at) <= Date.now())) await makeQr();
     choose("local-display", (displays.displays || []).filter(item => !item.is_virtual), item => item.id, displayLabel, displays.active_display_id);
     renderDisplays();
     const mesh = kvm.mesh ?? kvm;
@@ -353,18 +384,35 @@
     kvmLinks = mesh.peers || [];
     renderLinks();
   }
-  async function makeQr() {
-    invite = await ipc("share.invite", { ttl_sec: 300 });
-    $("qr-empty").hidden = Boolean(invite.qr_svg);
-    $("qr").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(invite.qr_svg);
-    $("qr").hidden = !invite.qr_svg;
-    $("copy-qr").disabled = !invite.qr_payload;
-    renderInvite();
+  let qrRequest;
+  let shareToggle;
+  function makeQr() {
+    if (qrRequest) return qrRequest;
+    qrRequest = (async () => {
+      if (!sharingEnabled) {
+        await ipc("share.set", {enabled:true});
+        sharingEnabled = true;
+        await loadShare(false);
+      }
+      invite = await ipc("share.invite", {ttl_sec:300});
+      renderQr(); renderInvite();
+    })().finally(() => { qrRequest = undefined; });
+    return qrRequest;
+  }
+  function renderQr() {
+    $("qr").hidden = !invite?.qr_svg;
+    if (invite?.qr_svg) $("qr").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(invite.qr_svg);
+    else $("qr").removeAttribute("src");
+    $("qr-placeholder").hidden = !$("qr").hidden;
+    $("qr-start-sharing").hidden = sharingEnabled || !$("qr").hidden;
+    showLocalized("qr-empty", sharingEnabled ? "Preparing invite…" : "Sharing is off");
   }
   click("generate-qr", makeQr);
+  click("qr-start-sharing",makeQr);
+  click("copy-lan",() => copy(val("lan-address")));
   click("copy-qr", async () => {
-    if (!invite?.qr_payload || Date.parse(invite.expires_at) <= Date.now()) await makeQr();
-    if (invite.qr_payload) await copy(invite.qr_payload);
+    if (!sharingEnabled || !invite?.qr_payload || Date.parse(invite.expires_at) <= Date.now()) await makeQr();
+    if (invite?.qr_payload) await copy(invite.qr_payload);
   });
   function renderSharingButtons() {
     show("toggle-sharing", t(sharingEnabled ? "Pause sharing" : "Start sharing"));
@@ -380,13 +428,19 @@
     const expires = Date.parse(invite.expires_at);
     show("lan-addresses", [(invite.lan_addrs || []).join(" · "), Number.isFinite(expires) ? t("Expires") + " " + new Date(expires).toLocaleTimeString(language) : ""].filter(Boolean).join(" · "));
     if (!$("lan-address").value) $("lan-address").value = invite.lan_addrs?.[0] || "";
+    $("copy-lan").disabled = !val("lan-address");
     $("pair-lan-check").hidden = !sharingEnabled || !$("lan-address").value;
   }
-  click("toggle-sharing", async () => {
-    try { await ipc("share.toggle"); }
-    catch (error) { if (!missingMethod(error)) throw error; await ipc("share.set", {enabled:!sharingEnabled}); }
-    finally { await loadShare(); }
-  });
+  async function toggleSharing() {
+    if (qrRequest || shareToggle) return;
+    shareToggle = true;
+    try {
+      try { await ipc("share.toggle"); }
+      catch (error) { if (!missingMethod(error)) throw error; await ipc("share.set", {enabled:!sharingEnabled}); }
+      finally { await loadShare(); }
+    } finally { shareToggle = false; }
+  }
+  click("toggle-sharing",toggleSharing);
   click("toggle-privacy", async () => {
     try { await ipc("share.privacy.toggle"); }
     catch (error) { if (!missingMethod(error)) throw error; await ipc("share.privacy", {enabled:!privacyEnabled}); }
@@ -625,6 +679,7 @@
   }
   change("language", voiceOptions);
   click("speak", async () => {
+    if (!val("speech-text").trim()) $("speech-text").value = t("Hello! I’m your TetherPane assistant. How can I help?",val("language") || language);
     const result = await speakText(val("speech-text"), on("speech-muted"));
     const card = result.transcript_card || {display_text:redactText(val("speech-text")),redacted:true};
     show("transcript", card.display_text);
@@ -784,11 +839,11 @@
         open,
         button(t(item.pinned ? "Unpin" : "Pin"),async () => { await ipc("chat.pin",{id,enabled:!item.pinned}); await loadSessions(); }),
         button(t("Rename"),async () => {
-          const title = prompt(t("Conversation name"),item.title || "");
+          const title = await askText("Conversation name",item.title || "");
           if (title?.trim()) { await ipc("chat.rename",{id,title:title.trim()}); await loadSessions(); if (page === "chat") await loadChats(); }
         }),
         button(t("Delete"),async () => {
-          if (!confirm(t("Delete this conversation?"))) return;
+          if (!await askConfirm("Delete this conversation?")) return;
           await ipc("chat.delete",{id}); await loadSessions(); if (page === "chat") await loadChats();
         }),
         button(t(item.starred ? "Unstar" : "Star"),async () => { await ipc("chat.star",{id,enabled:!item.starred}); await loadSessions(); }),
@@ -824,7 +879,15 @@
       line.setAttribute("d","M6 32h8l5-13 8 25 8-30 8 27 6-9h9");
       line.setAttribute("fill","none"); line.setAttribute("stroke","currentColor"); line.setAttribute("stroke-width","2"); line.setAttribute("stroke-linecap","round");
       wave.append(line); orb.append(wave);
-      blank.append(orb,element("p",t("Ready to assist — Tap Mic, speak, or type a message below")));
+      const starters = element("div",undefined,"row chat-starters");
+      for (const prompt of ["Summarize what’s on screen (OCR)","Check PC hardware & connected IDEs","Draft a step-by-step plan for my task"]) {
+        starters.append(button(t(prompt),async () => {
+          if (sending) return;
+          $("message").value = t(prompt);
+          await sendChat();
+        }));
+      }
+      blank.append(orb,element("p",t("Ready to assist — Tap Mic, speak, or type a message below")),starters);
       target.append(blank);
     }
     target.scrollTop = target.scrollHeight;
@@ -908,7 +971,7 @@
   }
   click("send-chat",sendChat);
   $("message").addEventListener("keydown",guarded(async event => {
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); await sendChat(); }
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); await sendChat(); }
   }));
   async function transcribeChat(bytes) {
     const result = await ipc("voice.stt",{audio_wav_b64:base64(bytes),lang:language,hint_text:recognitionHint});
@@ -985,12 +1048,18 @@
     finally { event.target.value = ""; }
     await showChat();
   });
-  async function loadBrain() {
+  async function loadBrain(overrides = {}) {
     const state = await ipc("assistant.status");
+    statusProviders = configuredKeys(state.configured_providers);
     const brain = state.brain ?? {};
-    $("brain-source").value = prefs.brain_mode === "byok" ? "byok" : brain.source || "local";
-    $("brain-provider").value = brain.provider || "gemini";
-    $("brain-model").value = brain.model || "";
+    $("brain-source").value = overrides.source ?? (prefs.brain_mode === "byok" ? "byok" : brain.source || "local");
+    $("brain-provider").value = overrides.provider ?? brain.provider ?? "gemini";
+    $("brain-model").value = overrides.model ?? brain.model ?? "";
+    $("brain-key").value = "";
+  }
+  async function openKeys(overrides) {
+    await loadBrain(overrides);
+    openDialog("keys");
   }
   click("brain-save",async () => {
     const source = val("brain-source");
@@ -1000,6 +1069,7 @@
     press("brain-mode",source === "byok" ? "byok" : "agent");
     $("open-keys").hidden = source !== "byok";
     await savePrefs({brain_mode:source === "byok" ? "byok" : "agent"});
+    if (page === "acp") await loadModels();
   });
   let hardware;
   async function loadHardware() {
@@ -1115,7 +1185,7 @@
         await ipc("share.device.lock", { id: device.device_id, enabled: !device.device_lock_enforced }); await loadAccount();
       }),
       button(t("Revoke"), async () => {
-        if (!confirm(t("Revoke this device’s access?"))) return;
+        if (!await askConfirm("Revoke this device’s access?")) return;
         await ipc("share.device.revoke", { id: device.device_id }); await loadAccount();
       }),
     ], t("No devices paired."));
@@ -1172,11 +1242,182 @@
   let graph;
   let graphBusy = false;
   let graphDrag;
+  let selectedNodeId;
   let view = {x:0,y:0,scale:1};
   let graphLog = [];
-  let project = "";
   const graphEdits = new Map();
   const svgNS = "http://www.w3.org/2000/svg";
+  const providers = {auto:"Auto",local:"Local",openai:"OpenAI",anthropic:"Anthropic",gemini:"Gemini",custom:"Other",linked:"Linked IDE Models"};
+  const agentProviders = {codex:"openai",antigravity:"gemini",gemini_cli:"gemini",claude_code:"anthropic"};
+  const fallbackModels = [
+    ["auto","Auto","auto"],["local","Local","local"],["qwen3-vl-2b","Qwen3-VL 2B","local"],["gui-owl-4b","GUI-Owl 4B","local"],
+    ...["gpt-5.4","gpt-5.3-codex","gpt-4.1","o4-mini","gpt-4o-mini"].map(id => [id,id,"openai"]),
+    ...["claude-opus-4-6","claude-sonnet-4-6","claude-haiku-4-5"].map(id => [id,id,"anthropic"]),
+    ...["gemini-2.5-pro","gemini-2.5-flash"].map(id => [id,id,"gemini"])
+  ].map(([id,label,provider]) => ({id,label,provider}));
+  let modelCatalog = fallbackModels;
+  let catalogProviders = [];
+  let statusProviders = [];
+
+  function configuredKeys(value) {
+    if (Array.isArray(value)) return value;
+    return Object.keys(value || {}).filter(key => value[key] === true);
+  }
+  async function loadModels() {
+    const [catalog,state] = await Promise.all([optional("model.catalog"),optional("assistant.status")]);
+    const data = catalog ?? state?.model_catalog;
+    const grouped = Object.entries(data?.groups || {}).flatMap(([provider,models]) =>
+      asList(models,"models").map(model => ({provider,...model})));
+    const models = grouped.length ? grouped : asList(data,"models","catalog");
+    modelCatalog = models.length ? models : fallbackModels;
+    catalogProviders = configuredKeys(data?.configured_providers);
+    statusProviders = configuredKeys(state?.configured_providers);
+    renderInspector();
+  }
+  function inferProvider(model) {
+    if (/^(gpt-|o4)/i.test(model)) return "openai";
+    if (/^claude-/i.test(model)) return "anthropic";
+    if (/^gemini-/i.test(model)) return "gemini";
+    if (["local","qwen3-vl-2b","gui-owl-4b"].includes(model)) return "local";
+    return modelCatalog.find(item => item.id === model)?.provider || "";
+  }
+  function agentName(id) {
+    if (!id) return t("Auto");
+    if (id === "local") return t("Local Offline Engine");
+    return ideTargets.find(ide => ide.id === id)?.name || id;
+  }
+  function selectedNode() { return graph?.nodes.find(node => node.id === selectedNodeId); }
+  function nodeTitle(node) { return node.label || t(nodeType(node)[1]); }
+  function renderModelPresets(node,rebuild = true) {
+    const select = $("inspector-model-preset");
+    if (rebuild) {
+      const groups = new Map();
+      const models = new Map(modelCatalog.map(item => [item.id,item]));
+      if (!models.has("auto")) models.set("auto",fallbackModels[0]);
+      if (!models.has("local")) models.set("local",fallbackModels[1]);
+      for (const {configured_model:id} of ideTargets) {
+        if (id && !models.has(id)) models.set(id,{id,label:id,provider:inferProvider(id) || "linked"});
+      }
+      for (const [id,item] of models) {
+        const provider = item.provider || inferProvider(id) || "custom";
+        if (!groups.has(provider)) {
+          const group = element("optgroup");
+          group.label = t(providers[provider] || provider);
+          groups.set(provider,group);
+        }
+        groups.get(provider).append(new Option(t(item.label || item.name || id),id));
+      }
+      const priority = agentProviders[node.config?.agent] || (node.config?.agent === "local" ? "local" : "");
+      const order = ["auto",priority,"local","openai","anthropic","gemini","linked","custom"];
+      const rank = provider => order.includes(provider) ? order.indexOf(provider) : order.length;
+      const ordered = [...groups].sort(([a],[b]) => rank(a) - rank(b));
+      const auto = groups.get("auto");
+      select.replaceChildren(...(auto?.children || []),...ordered.filter(([key]) => key !== "auto").map(([,group]) => group),
+        new Option(t("Custom model ID…"),"_custom"));
+    }
+    const id = node.config?.model || "auto";
+    select.value = [...select.options].some(option => option.value === id) ? id : "_custom";
+  }
+  function renderKeyStatus(node) {
+    const provider = inferProvider(node.config?.model || "");
+    const cloud = ["openai","anthropic","gemini"].includes(provider);
+    $("inspector-key-row").hidden = !cloud;
+    if (!cloud) return;
+    const ready = catalogProviders.includes(provider) || statusProviders.includes(provider);
+    show("inspector-key-status", providers[provider] + " · " + t(ready ? "API key configured" : "API key required"));
+  }
+  function renderInspector() {
+    const node = selectedNode();
+    $("node-inspector").hidden = !node;
+    $("acp").classList.toggle("inspecting",Boolean(node));
+    if (!node) return;
+    show("inspector-title",nodeTitle(node));
+    $("inspector-fields").disabled = graphBusy;
+    $("inspector-label").value = node.label || "";
+    const agent = node.config?.agent || "";
+    const choices = [{id:"",name:t("Default / Auto")},{id:"local",name:agentName("local")}];
+    for (const ide of ideTargets) {
+      if (!ide.detected && !ide.linked && !ide.connected && !ide.running && !ide.live && ide.id !== agent) continue;
+      const state = ide.linked || ide.connected ? "Connected" : ide.running || ide.live ? "Live" : "";
+      const name = [ide.name || ide.id,state && t(state),ide.configured_model].filter(Boolean).join(" · ");
+      choices.push({id:ide.id,name});
+    }
+    if (!choices.some(item => item.id === agent)) choices.push({id:agent,name:agentName(agent)});
+    choose("inspector-agent",choices,item => item.id,item => item.name,agent);
+    renderModelPresets(node);
+    $("inspector-model-custom").value = node.config?.model || "";
+    $("inspector-prompt").value = node.config?.prompt || "";
+    $("inspector-gate").checked = Boolean(node.requires_gate);
+    $("inspector-delete").disabled = graph.nodes.length <= 1;
+    renderKeyStatus(node);
+  }
+  let inspectorTrigger;
+  function openInspector(node,field,trigger) {
+    if (trigger) inspectorTrigger = {id:node.id,field};
+    const opening = $("node-inspector").hidden;
+    selectedNodeId = node.id;
+    for (const card of $("nodes").children) card.classList.toggle("selected",card.dataset.nodeId === node.id);
+    renderInspector();
+    if (opening && trigger) revealNode(trigger);
+    if (field === "model") {
+      $(val("inspector-model-preset") === "_custom" ? "inspector-model-custom" : "inspector-model-preset").focus();
+    } else if (field) {
+      $(field).focus();
+    }
+  }
+  function closeInspector() {
+    selectedNodeId = undefined;
+    renderGraph();
+    if (inspectorTrigger) {
+      const card = [...$("nodes").children].find(item => item.dataset.nodeId === inspectorTrigger.id);
+      (card?.querySelector(inspectorTrigger.field === "model" ? ".node-model" : ".node-agent") || $("graph")).focus({preventScroll:true});
+    }
+    inspectorTrigger = undefined;
+  }
+  click("inspector-close",closeInspector);
+  function editNode(update) {
+    const node = selectedNode();
+    if (!node || graphBusy) return;
+    update(node);
+    graph.dirty = true;
+    show("inspector-title",nodeTitle(node));
+    const card = [...$("nodes").children].find(item => item.dataset.nodeId === node.id);
+    if (card) updateNodeCard(card,node);
+    renderKeyStatus(node);
+  }
+  $("inspector-label").addEventListener("input",() => editNode(node => { node.label = val("inspector-label"); }));
+  $("inspector-prompt").addEventListener("input",() => editNode(node => { node.config = {...node.config,prompt:val("inspector-prompt")}; }));
+  change("inspector-gate",() => editNode(node => { node.requires_gate = on("inspector-gate"); }));
+  change("inspector-agent",() => editNode(node => {
+    node.config = {...node.config,agent:val("inspector-agent")};
+    renderModelPresets(node);
+  }));
+  function editModel(model) {
+    editNode(node => {
+      node.config = {...node.config,model,provider:inferProvider(model)};
+      renderModelPresets(node,false);
+    });
+  }
+  change("inspector-model-preset",() => {
+    const model = val("inspector-model-preset");
+    if (model === "_custom") { $("inspector-model-custom").focus(); $("inspector-model-custom").select(); return; }
+    $("inspector-model-custom").value = model;
+    editModel(model);
+  });
+  $("inspector-model-custom").addEventListener("input",() => editModel(val("inspector-model-custom").trim()));
+  click("inspector-apply-all",() => {
+    const node = selectedNode();
+    if (!node || graphBusy) return;
+    const {agent = "",model = "",provider = inferProvider(model)} = node.config || {};
+    for (const step of graph.nodes) step.config = {...step.config,agent,model,provider};
+    graph.dirty = true;
+    renderGraph();
+    notify("Model settings applied to all steps.");
+  });
+  click("inspector-key-btn",() => {
+    const model = selectedNode()?.config?.model;
+    if (model) return openKeys({source:"byok",provider:inferProvider(model),model});
+  });
   function newGraph(name = defaultName,seed = true) {
     const nodes = seed ? nodeDefaults.map((kind,index) => ({id:graphId(),kind,config:{x:positions[index][0],y:positions[index][1]}})) : [];
     const edges = nodes.slice(1).map((node,i) => ({source:nodes[i].id,target:node.id}));
@@ -1185,15 +1426,20 @@
   }
   async function loadGraphs() {
     const backend = asList(await ipc("workflow.list"),"workflows");
-    const selected = graph?.draftId || graph?.id;
+    if (graphBusy) return;
+    const selected = graph?.id || graph?.draftId;
     const local = graphCache.filter(item => !item.id || item.dirty);
     graphCache = [...backend.filter(item => !local.some(draft => draft.id === item.id)).map(item => ({...item,...graphEdits.get(item.id)})),...local];
     if (!graphCache.length) graphCache.push(newGraph());
-    graph = graphCache.find(item => (item.draftId || item.id) === selected) || graphCache[0];
+    graph = graphCache.find(item => (item.id || item.draftId) === selected) || graphCache[0];
     updateGraphs();
   }
   function updateGraphs() {
     choose("workflows",graphCache,item => item.draftId || item.id,item => item.name === defaultName ? t(defaultName) : item.name,graph.draftId || graph.id);
+    $("auto-approve").checked = Boolean(graph.auto_approve);
+    $("unlimited-loops").checked = graph.loop_limit === null;
+    $("loop-limit").value = graph.loop_limit ?? 3;
+    $("loop-limit").disabled = on("unlimited-loops");
     renderGraph();
   }
   function nodePosition(node,i) {
@@ -1202,51 +1448,78 @@
   function nodeType(node) {
     return nodeKinds.find(item => item[0] === (node.config?.visual_kind || node.kind)) || [node.kind,node.label || node.kind,"◇","#9899bd"];
   }
+  function updateNodeCard(card,node) {
+    const [, ,glyph] = nodeType(node);
+    card.querySelector("h3").textContent = glyph + " " + nodeTitle(node);
+    for (const [key,value] of [["agent",agentName(node.config?.agent)],["model",node.config?.model || t("Auto")]]) {
+      const chip = card.querySelector(".node-" + key);
+      const label = t(key === "agent" ? "Agent" : "Model") + " · " + value;
+      chip.textContent = label;
+      chip.title = label;
+    }
+    const result = graph.node_outputs?.[node.id];
+    card.querySelector("p").textContent = typeof result === "string" ? result : result != null ? JSON.stringify(result) :
+      node.config?.prompt || node.config?.text || t("Awaiting input");
+    showNodeBadge(card,node);
+  }
+  function showNodeBadge(card,node) {
+    const waiting = graph.paused_node_id === node.id;
+    const done = (graph.executed_nodes || []).includes(node.id);
+    const badge = waiting ? "Gate" : done ? "Done" : graphBusy ? "Running" : node.kind === "gate" || node.requires_gate ? "Gate" : "Idle";
+    const status = card.querySelector(".badge");
+    status.textContent = t(badge);
+    status.classList.toggle("online",done);
+  }
+  const nodeTokens = node => graph.node_meta?.[node.id]?.tokens ?? node.tokens ?? 0;
   function renderGraph() {
     if (!graph) return;
     for (const id of ["workflows","workflow-new","workflow-rename","workflow-delete","add-node","workflow-rollback"]) $(id).disabled = graphBusy;
     const nodes = graph.nodes.map((node,i) => {
-      const [kind,label,glyph,color] = nodeType(node);
+      const [kind,,,color] = nodeType(node);
       const pos = nodePosition(node,i);
       const card = element("article",undefined,"graph-node");
       card.dataset.nodeId = node.id;
+      card.classList.toggle("selected",node.id === selectedNodeId);
       card.style.setProperty("--node-color",color);
       card.style.left = pos.x + "px"; card.style.top = pos.y + "px";
       const head = element("header",undefined,"spread");
       const waiting = graph.paused_node_id === node.id;
-      const done = (graph.executed_nodes || []).includes(node.id);
-      const badge = waiting ? "Gate" : done ? "Done" : graphBusy ? "Running" : kind === "gate" ? "Gate" : "Idle";
-      head.append(element("h3",glyph + " " + (node.label || t(label))),element("span",t(badge),"badge" + (done ? " online" : "")));
+      head.append(element("h3"),element("span",undefined,"badge"));
       head.addEventListener("pointerdown",event => {
         if (event.button !== 0) return;
-        graphDrag = {node,i,x:event.clientX,y:event.clientY,origin:pos,card};
+        graphDrag = {node,x:event.clientX,y:event.clientY,origin:pos,card};
         $("graph").setPointerCapture(event.pointerId);
         event.preventDefault();
       });
-      card.append(head);
-      for (const [key,values] of [["agent",ideTargets.map(item => [item.id,item.name])],["model",[["auto","Auto"],["local","Local"],["gemini","Gemini"],["openai","OpenAI"],["anthropic","Anthropic"]]]]) {
-        const field = element("label",t(key === "agent" ? "Agent" : "Model"));
-        const select = element("select");
-        select.add(new Option(t("Default"),""));
-        for (const [value,name] of values) select.add(new Option(t(name || value),value));
-        select.value = node.config?.[key] || "";
-        select.addEventListener("change",() => { node.config = {...node.config,[key]:select.value}; graph.dirty = true; });
-        field.append(select); card.append(field);
+      card.addEventListener("click",event => {
+        if (!event.target.closest("header,button")) openInspector(node,undefined,card);
+      });
+      const chips = element("div",undefined,"node-chips");
+      for (const [key,field] of [["agent","inspector-agent"],["model","model"]]) {
+        const chip = button("",() => openInspector(node,field,card));
+        chip.type = "button";
+        chip.className = "node-chip node-" + key;
+        chip.setAttribute("aria-controls","node-inspector");
+        chips.append(chip);
       }
-      const result = graph.node_outputs?.[node.id];
-      card.append(element("p",typeof result === "string" ? result : node.config?.text || t("Awaiting input")));
-      if (waiting) card.append(button(t("Approve Gate"),approveGate));
+      card.append(head,chips,element("p"));
+      if (waiting) {
+        const approve = button(t("Approve Gate"),approveGate);
+        approve.disabled = graphBusy;
+        card.append(approve);
+      }
       if (kind === "redact") {
         const ports = element("div",undefined,"row");
         ports.append(element("span",t("Approved") + " ○","port approved"),element("span",t("Reject (Loop)") + " ○","port loop"));
         card.append(ports);
       }
-      card.append(element("footer",String(node.tokens || 0) + " tok"));
+      card.append(element("footer",String(nodeTokens(node)) + " " + t("tok")));
+      updateNodeCard(card,node);
       return card;
     });
     $("nodes").replaceChildren(...nodes);
-    show("token-count",t("Total") + " · " + (graph.total_tokens ?? graph.nodes.reduce((sum,node) => sum + Number(node.tokens || 0),0)) + " tok");
-    renderEdges(); renderLog();
+    show("token-count",t("Total") + " · " + (graph.total_tokens ?? graph.nodes.reduce((sum,node) => sum + Number(nodeTokens(node)),0)) + " " + t("tok"));
+    renderEdges(); renderLog(); renderInspector();
   }
   function renderEdges() {
     const byId = new Map(graph.nodes.map((node,i) => [node.id,{...nodePosition(node,i),kind:nodeType(node)[0]}]));
@@ -1273,7 +1546,20 @@
     $("world").style.transform = "translate(" + view.x + "px," + view.y + "px) scale(" + view.scale + ")";
     show("zoom-value",Math.round(view.scale * 100) + "%");
   }
+  function revealNode(card) {
+    const viewport = $("graph").getBoundingClientRect();
+    const bounds = card.getBoundingClientRect();
+    const top = document.querySelector(".graph-toolbar").getBoundingClientRect().bottom + 14;
+    const compact = matchMedia("(max-width: 925px)").matches;
+    const bottom = viewport.bottom - (compact ? 14 : 74);
+    if (compact && bounds.height > bottom - top) { fitGraph(); return; }
+    view.x += Math.max(viewport.left + 14 - bounds.left, Math.min(0,viewport.right - 14 - bounds.right));
+    view.y += Math.max(top - bounds.top, Math.min(0,bottom - bounds.bottom));
+    renderView();
+  }
   function fitGraph() {
+    const toolbar = document.querySelector(".graph-toolbar");
+    $("acp").style.setProperty("--toolbar-bottom",toolbar.offsetTop + toolbar.offsetHeight + 12 + "px");
     const viewport = $("graph").getBoundingClientRect();
     if (!viewport.width) return;
     if (!graph?.nodes.length) { view = {x:35,y:150,scale:1}; renderView(); return; }
@@ -1282,9 +1568,10 @@
     const loY = Math.min(...coords.map(item => item.y)) - 72;
     const width = Math.max(...coords.map(item => item.x)) - loX + 222;
     const height = Math.max(...coords.map(item => item.y)) - loY + 207;
-    const reserved = document.querySelector(".graph-toolbar").offsetHeight + 28;
-    const scale = Math.max(.15,Math.min(1.1,(viewport.width - 52) / width,(viewport.height - reserved - 78) / height));
-    view = {x:(viewport.width - width * scale) / 2 - loX * scale,y:reserved + Math.max(5,(viewport.height - reserved - 78 - height * scale) / 2) - loY * scale,scale};
+    const reserved = toolbar.offsetHeight + 28;
+    const bottom = matchMedia("(max-width: 925px)").matches && selectedNode() ? 12 : 78;
+    const scale = Math.max(.15,Math.min(1.1,(viewport.width - 52) / width,(viewport.height - reserved - bottom) / height));
+    view = {x:(viewport.width - width * scale) / 2 - loX * scale,y:reserved + Math.max(5,(viewport.height - reserved - bottom - height * scale) / 2) - loY * scale,scale};
     renderView();
   }
   function zoomGraph(factor,x,y) {
@@ -1295,6 +1582,12 @@
   }
   for (const [id,factor] of [["zoom-out",.85],["zoom-in",1.18]]) click(id,() => zoomGraph(factor,$("graph").clientWidth / 2,$("graph").clientHeight / 2));
   click("fit",fitGraph);
+  const graphToolbar = document.querySelector(".graph-toolbar");
+  new ResizeObserver(() => {
+    if (page !== "acp") return;
+    $("acp").style.setProperty("--toolbar-bottom",graphToolbar.offsetTop + graphToolbar.offsetHeight + 12 + "px");
+    positionNodePicker();
+  }).observe(graphToolbar);
   $("graph").addEventListener("wheel",event => {
     if (event.target.closest(".graph-node p")) return;
     event.preventDefault();
@@ -1310,6 +1603,8 @@
     if (!graphDrag) return;
     const dx = event.clientX - graphDrag.x, dy = event.clientY - graphDrag.y, {node,origin,card} = graphDrag;
     if (node) {
+      if (graphBusy || (!graphDrag.moved && Math.hypot(dx,dy) < 4)) return;
+      graphDrag.moved = true;
       const x = origin.x + dx / view.scale, y = origin.y + dy / view.scale;
       node.config = {...node.config,x,y}; graph.dirty = true;
       card.style.left = x + "px"; card.style.top = y + "px";
@@ -1318,30 +1613,72 @@
       view.x = origin.x + dx; view.y = origin.y + dy; renderView();
     }
   });
-  for (const type of ["pointerup","pointercancel","lostpointercapture"]) $("graph").addEventListener(type,() => { graphDrag = undefined; });
+  $("graph").addEventListener("pointerup",() => {
+    const drag = graphDrag;
+    graphDrag = undefined;
+    if (drag?.node && !drag.moved) openInspector(drag.node,undefined,drag.card);
+  });
+  for (const type of ["pointercancel","lostpointercapture"]) $("graph").addEventListener(type,() => { graphDrag = undefined; });
+  function addStep(kind,source) {
+    const origin = source ? nodePosition(source,graph.nodes.indexOf(source)) : {x:0,y:-245};
+    let y = origin.y + 245;
+    const occupied = graph.nodes.map(nodePosition);
+    while (occupied.some(pos => Math.abs(pos.x - origin.x) < 222 && Math.abs(pos.y - y) < 224)) y += 245;
+    const node = {id:graphId(),kind,config:{x:origin.x,y}};
+    if (source) graph.edges.push({source:source.id,target:node.id});
+    graph.nodes.push(node);
+    graph.dirty = true;
+    return node;
+  }
   function renderNodePicker() {
     $("node-picker").replaceChildren(...nodeKinds.map(([kind,label,glyph]) => button(glyph + "  " + t(label),() => {
-      if (!graph) return;
-      const source = graph.nodes.at(-1);
-      const origin = source ? nodePosition(source,graph.nodes.length - 1) : {x:0,y:-245};
-      const node = {id:graphId(),kind,config:{x:origin.x,y:origin.y + 245}};
-      if (source) graph.edges.push({source:source.id,target:node.id});
-      graph.nodes.push(node);
-      graph.dirty = true;
+      if (!graph || graphBusy) return;
+      const node = addStep(kind,selectedNode() || graph.nodes.at(-1));
       $("node-picker").hidden = true;
+      selectedNodeId = node.id;
       renderGraph(); fitGraph();
     })));
   }
-  click("add-node",() => { renderNodePicker(); $("node-picker").hidden = !$("node-picker").hidden; });
-  change("workflows",() => { graph = graphCache.find(item => (item.draftId || item.id) === val("workflows")); renderGraph(); fitGraph(); });
-  click("workflow-new",() => {
-    const name = prompt(t("Workflow name"),t("New workflow"));
+  function positionNodePicker() {
+    const picker = $("node-picker");
+    if (picker.hidden) return;
+    const anchor = $("add-node").getBoundingClientRect();
+    picker.style.left = Math.min(0,window.innerWidth - 12 - picker.offsetWidth - anchor.left) + "px";
+  }
+  click("inspector-add-next",() => {
+    const node = selectedNode();
+    if (!node || graphBusy) return;
+    selectedNodeId = addStep("agent",node).id;
+    renderGraph(); fitGraph();
+    $("inspector-label").focus();
+  });
+  click("inspector-delete",async () => {
+    const node = selectedNode();
+    if (!node || graphBusy || graph.nodes.length <= 1 || !await askConfirm("Delete this step?")) return;
+    graph.nodes = graph.nodes.filter(step => step !== node);
+    graph.edges = graph.edges.filter(edge => edge.source !== node.id && edge.target !== node.id);
+    graph.dirty = true;
+    closeInspector();
+  });
+  click("add-node",() => {
+    renderNodePicker();
+    $("node-picker").hidden = !$("node-picker").hidden;
+    positionNodePicker();
+  });
+  change("workflows",() => {
+    graph = graphCache.find(item => (item.draftId || item.id) === val("workflows"));
+    selectedNodeId = undefined;
+    updateGraphs(); fitGraph();
+  });
+  click("workflow-new",async () => {
+    const name = await askText("Workflow name",t("New workflow"));
     if (!name?.trim()) return;
+    selectedNodeId = undefined;
     graph = newGraph(name.trim(),false); graphCache.push(graph); updateGraphs(); fitGraph();
   });
   click("workflow-rename",async () => {
     if (!graph) return;
-    const name = prompt(t("Workflow name"),graph.name);
+    const name = await askText("Workflow name",graph.name);
     if (!name?.trim()) return;
     if (graph.id) await optional("workflow.rename",{id:graph.id,name:name.trim()});
     graph.name = name.trim();
@@ -1349,25 +1686,32 @@
     updateGraphs();
   });
   click("workflow-delete",async () => {
-    if (!graph || !confirm(t("Delete this workflow?"))) return;
+    if (!graph || !await askConfirm("Delete this workflow?")) return;
     if (graph.id) {
       const result = await optional("workflow.delete",{id:graph.id});
       if (!result) { notify(t("The installed backend cannot delete workflows."),true); return; }
     }
     graphCache = graphCache.filter(item => item !== graph);
+    selectedNodeId = undefined;
     graph = graphCache[0] || newGraph();
     if (!graphCache.length) graphCache.push(graph);
     updateGraphs(); fitGraph();
   });
-  click("project",() => { project = prompt(t("Project path"),project)?.trim() ?? project; });
+  click("project",async () => {
+    const active = graph;
+    if (!active) return;
+    if (!active.project && !workspacePath) await loadIdes();
+    const path = await askText("Project path",active.project || workspacePath);
+    if (path !== null) { active.project = path.trim(); active.dirty = true; }
+  });
   function renderLog() {
-    $("log-lines").replaceChildren(...graphLog.map(labels => element("p",labels.map(t).join(" · "))));
+    $("log-lines").replaceChildren(...graphLog.map(labels => element("p",labels.map(label => t(label)).join(" · "))));
   }
   click("workflow-log-toggle",() => { $("workflow-log").hidden = !$("workflow-log").hidden; });
   change("unlimited-loops",() => { $("loop-limit").disabled = on("unlimited-loops"); });
   function syncGraph(result) {
-    for (const key of ["status","paused_node_id","executed_nodes","node_outputs","total_tokens"]) if (key in result) graph[key] = result[key];
-    const statuses = new Map([["idle", "Idle"], ["running", "Running"], ["paused", "Paused"], ["completed", "Completed"]]);
+    for (const key of ["status","paused_node_id","executed_nodes","node_outputs","node_meta","total_tokens"]) if (key in result) graph[key] = result[key];
+    const statuses = new Map([["idle","Idle"],["running","Running"],["paused","Paused"],["paused_gate","Paused"],["completed","Completed"]]);
     graphLog.push(["Workflow", statuses.get(graph.status) ?? "Idle"]);
     renderGraph();
   }
@@ -1387,9 +1731,13 @@
     if (graph.paused_node_id) { await approveGate(); return; }
     const task = val("workflow-task").trim();
     if (!task && !graph.id) return;
+    const project = graph.project || "";
+    const loop_limit = on("unlimited-loops") ? null : Number(val("loop-limit"));
+    const auto_approve = on("auto-approve");
     graphBusy = true; $("workflow-form").querySelector("button").disabled = true; renderGraph();
     try {
-      if (!graph.id || graph.dirty || task) {
+      if (!graph.id || graph.dirty || task || (graph.loop_limit === undefined ? 3 : graph.loop_limit) !== loop_limit ||
+          Boolean(graph.auto_approve) !== auto_approve) {
         if (!graph.nodes.length) {
           graph.nodes.push({id:graphId(),kind:"text",config:{x:0,y:0}});
         }
@@ -1399,21 +1747,25 @@
           root.config.text = task;
         }
         const edges = graph.edges.filter(edge => !edge.visualOnly);
-        const params = {name:graph.name,nodes,edges,project,loop_limit:on("unlimited-loops") ? null : Number(val("loop-limit")),auto_approve:on("auto-approve")};
-        let result;
-        try { result = await ipc("workflow.create",params); }
+        const params = {name:graph.name,nodes,edges,project,loop_limit,auto_approve};
+        let result = graph.id ? await optional("workflow.save",{id:graph.id,...params}) : undefined;
+        try { if (result === undefined) result = await ipc("workflow.create",params); }
         catch (error) {
           if (!error.message.includes("text, redact, gate, or output nodes")) throw error;
           if (nodes.some(node => !["text","redact","gate","output","coordinator","agent"].includes(node.kind))) throw new Error(t("The installed backend cannot execute this node type."));
           result = await ipc("workflow.create",{...params,nodes:nodes.map(node => ["coordinator","agent"].includes(node.kind) ? {...node, kind:"output",config:{...node.config,visual_kind:node.kind}} : node)});
           graphLog.push(["This backend forwards coordinator and agent inputs through the local workflow."]);
         }
-        graph.id = result.id; graph.dirty = false;
+        graph.id = result?.id ?? graph.id; graph.dirty = false;
+        graph.nodes = nodes;
+        graph.loop_limit = loop_limit; graph.auto_approve = auto_approve;
+        graphEdits.delete(graph.id);
+        updateGraphs();
         if (task) $("workflow-task").value = "";
       }
       syncGraph(await ipc("workflow.run",{id:graph.id,prompt:task,project}));
       let approved = 0;
-      while (graph.paused_node_id && on("auto-approve") && approved < graph.nodes.length) {
+      while (graph.paused_node_id && auto_approve && approved < graph.nodes.length) {
         approved++;
         syncGraph(await ipc("workflow.approve_gate",{id:graph.id,node_id:graph.paused_node_id}));
       }
@@ -1424,6 +1776,40 @@
 
   // English, Vietnamese, French, German, Japanese, Korean, Simplified Chinese.
   const translations = new Map(`
+Start sharing & show QR|Bắt đầu chia sẻ và hiện mã QR|Activer le partage et afficher le QR|Freigabe starten und QR-Code anzeigen|共有を開始してQRコードを表示|공유 시작 및 QR 표시|开始共享并显示二维码
+Preview This PC|Xem trước máy tính này|Afficher l’écran de ce PC|Vorschau dieses PCs|このPCをプレビュー|이 PC 미리보기|预览此电脑
+Enter to send · Shift+Enter for new line|Enter để gửi · Shift+Enter để xuống dòng|Entrée pour envoyer · Maj+Entrée pour un saut de ligne|Enter zum Senden · Umschalt+Enter für eine neue Zeile|Enterで送信 · Shift+Enterで改行|Enter로 전송 · Shift+Enter로 줄바꿈|Enter 发送 · Shift+Enter 换行
+Summarize what’s on screen (OCR)|Tóm tắt nội dung trên màn hình (OCR)|Résume ce qui est à l’écran (OCR)|Fasse den Bildschirminhalt zusammen (OCR)|画面の内容を要約して（OCR）|화면의 내용을 요약해 줘 (OCR)|总结屏幕上的内容（OCR）
+Check PC hardware & connected IDEs|Kiểm tra phần cứng và các IDE đã kết nối|Vérifie le matériel du PC et les IDE connectés|Prüfe die PC-Hardware und verbundene IDEs|PCのハードウェアと接続済みIDEを確認して|PC 하드웨어와 연결된 IDE를 확인해 줘|检查电脑硬件和已连接的 IDE
+Draft a step-by-step plan for my task|Lập kế hoạch từng bước cho nhiệm vụ của tôi|Propose un plan étape par étape pour ma tâche|Erstelle einen Schritt-für-Schritt-Plan für meine Aufgabe|タスクの手順を順番にまとめて|내 작업의 단계별 계획을 작성해 줘|为我的任务拟定分步计划
+Hello! I’m your TetherPane assistant. How can I help?|Xin chào! Tôi là trợ lý TetherPane của bạn. Tôi có thể giúp gì cho bạn?|Bonjour ! Je suis votre assistant TetherPane. Comment puis-je vous aider ?|Hallo! Ich bin dein TetherPane-Assistent. Wie kann ich dir helfen?|こんにちは！TetherPaneアシスタントです。何をお手伝いしましょうか？|안녕하세요! TetherPane 도우미입니다. 무엇을 도와드릴까요?|你好！我是你的 TetherPane 助手。有什么可以帮你？
+Node Inspector|Cài đặt bước|Paramètres du nœud|Knoteneinstellungen|ノードインスペクター|노드 설정|节点检查器
+Close inspector|Đóng cài đặt bước|Fermer les paramètres du nœud|Knoteneinstellungen schließen|インスペクターを閉じる|노드 설정 닫기|关闭检查器
+Step Name|Tên bước|Nom de l’étape|Schrittname|ステップ名|단계 이름|步骤名称
+Agent / Executor|Tác tử / Trình thực thi|Agent / Exécuteur|Agent / Ausführung|エージェント / 実行担当|에이전트 / 실행기|智能体 / 执行器
+Default / Auto|Mặc định / Tự động|Par défaut / Auto|Standard / Automatisch|既定 / 自動|기본 / 자동|默认 / 自动
+Auto (Follow Agent)|Tự động (theo tác tử)|Auto (selon l’agent)|Automatisch (nach Agent)|自動（エージェントに従う）|자동 (에이전트에 따름)|自动（跟随智能体）
+Local Offline Engine|Công cụ ngoại tuyến cục bộ|Moteur local hors ligne|Lokale Offline-Engine|ローカルオフラインエンジン|로컬 오프라인 엔진|本地离线引擎
+Qwen3-VL 2B (Vision)|Qwen3-VL 2B (Thị giác)|Qwen3-VL 2B (Vision)|Qwen3-VL 2B (Bilderkennung)|Qwen3-VL 2B（画像認識）|Qwen3-VL 2B (비전)|Qwen3-VL 2B（视觉）
+GUI-Owl 4B (Desktop)|GUI-Owl 4B (Màn hình nền)|GUI-Owl 4B (Bureau)|GUI-Owl 4B (Desktop)|GUI-Owl 4B（デスクトップ）|GUI-Owl 4B (데스크톱)|GUI-Owl 4B（桌面）
+Model Preset|Mô hình có sẵn|Modèle prédéfini|Modellvorgabe|モデルプリセット|모델 프리셋|预设模型
+Custom Model ID|ID mô hình tùy chỉnh|ID de modèle personnalisé|Benutzerdefinierte Modell-ID|カスタムモデルID|사용자 지정 모델 ID|自定义模型 ID
+Custom model ID…|ID mô hình tùy chỉnh…|ID de modèle personnalisé…|Benutzerdefinierte Modell-ID…|カスタムモデルID…|사용자 지정 모델 ID…|自定义模型 ID…
+e.g. gpt-5.4, claude-opus-4-6, deepseek-r1|Ví dụ gpt-5.4, claude-opus-4-6, deepseek-r1|Ex. gpt-5.4, claude-opus-4-6, deepseek-r1|Z. B. gpt-5.4, claude-opus-4-6, deepseek-r1|例 gpt-5.4、claude-opus-4-6、deepseek-r1|예 gpt-5.4, claude-opus-4-6, deepseek-r1|例如 gpt-5.4、claude-opus-4-6、deepseek-r1
+Apply Model to All Nodes|Áp dụng mô hình cho mọi bước|Appliquer le modèle à tous les nœuds|Modell auf alle Knoten anwenden|モデルをすべてのノードに適用|모든 노드에 모델 적용|将模型应用到所有节点
+Model settings applied to all steps.|Đã áp dụng cài đặt mô hình cho mọi bước.|Paramètres du modèle appliqués à toutes les étapes.|Modelleinstellungen auf alle Schritte angewendet.|モデル設定をすべてのステップに適用しました。|모든 단계에 모델 설정을 적용했습니다.|模型设置已应用到所有步骤。
+Linked IDE Models|Mô hình từ IDE đã liên kết|Modèles des IDE associés|Modelle verknüpfter IDEs|連携IDEのモデル|연동된 IDE 모델|已关联 IDE 的模型
+API key configured|Đã cấu hình khóa API|Clé API configurée|API-Schlüssel eingerichtet|APIキー設定済み|API 키 설정됨|已配置 API 密钥
+API key required|Cần khóa API|Clé API requise|API-Schlüssel erforderlich|APIキーが必要|API 키 필요|需要 API 密钥
+Configure API Key|Cấu hình khóa API|Configurer la clé API|API-Schlüssel einrichten|APIキーを設定|API 키 설정|配置 API 密钥
+Step Prompt / Instruction|Yêu cầu / Hướng dẫn cho bước|Prompt / Instruction de l’étape|Prompt / Anweisung für den Schritt|ステップのプロンプト / 指示|단계 프롬프트 / 지시|步骤提示词 / 指令
+Require approval before continuing|Yêu cầu phê duyệt trước khi tiếp tục|Exiger une approbation avant de continuer|Vor dem Fortfahren Genehmigung anfordern|続行する前に承認を求める|계속하기 전에 승인 필요|继续前需要批准
+Add Next Step|Thêm bước tiếp theo|Ajouter l’étape suivante|Nächsten Schritt hinzufügen|次のステップを追加|다음 단계 추가|添加下一步骤
+Delete Step|Xóa bước|Supprimer l’étape|Schritt löschen|ステップを削除|단계 삭제|删除步骤
+Delete this step?|Xóa bước này?|Supprimer cette étape ?|Diesen Schritt löschen?|このステップを削除しますか？|이 단계를 삭제할까요?|删除此步骤？
+Confirm action|Xác nhận thao tác|Confirmer l’action|Aktion bestätigen|操作を確認|작업 확인|确认操作
+Confirm|Xác nhận|Confirmer|Bestätigen|確認|확인|确认
+tok|token|jetons|Token|トークン|토큰|词元
 Dashboard|Bảng điều khiển|Tableau de bord|Übersicht|ダッシュボード|대시보드|仪表板
 Connect & Devices|Kết nối & Thiết bị|Connexion et appareils|Verbindung und Geräte|接続とデバイス|연결 및 기기|连接与设备
 Chat & Files|Trò chuyện & Tệp|Chat et fichiers|Chat und Dateien|チャットとファイル|채팅 및 파일|聊天与文件
@@ -1737,7 +2123,7 @@ Attachment data is incomplete.|Dữ liệu tệp đính kèm chưa đầy đủ.
 Local data cleared.|Đã xóa dữ liệu cục bộ.|Données locales effacées.|Lokale Daten gelöscht.|ローカルデータを消去しました。|로컬 데이터를 지웠습니다.|已清除本地数据。
 `.trim().split("\n").map(line => {const [key,...values] = line.split("|"); return [key,values];}));
   const langOrder = ["vi","fr","de","ja","ko","zh"];
-  function t(text) { return translations.get(text)?.[langOrder.indexOf(language)] || text; }
+  function t(text,locale = language) { return translations.get(text)?.[langOrder.indexOf(locale)] || text; }
   const localizedText = [];
   const localizedAttributes = [];
   const tree = document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
@@ -1759,10 +2145,10 @@ Local data cleared.|Đã xóa dữ liệu cục bộ.|Données locales effacées
     show("language-menu",language.toUpperCase() + " ▾");
     updateStatus();
     show("share-state",t(statusText === "Ready" ? "Active" : "Paused"));
-    show("qr-empty",t(statusText === "Ready" ? "Preparing invite…" : "Sharing is off"));
+    renderQr();
     renderSharingButtons(); renderDisplays(); renderInvite(); renderLinks(); renderDevices();
     renderPlaybooks(); renderLog(); renderScanResults();
-    renderIdes(); renderSessions(); renderMessages(); renderHardware(); renderGraph(); renderNodePicker();
+    renderIdes(); renderWorkspace(); renderSessions(); renderMessages(); renderHardware(); renderGraph(); renderNodePicker();
     if (!chats.length) choose("chats",[{id:"",title:t("New conversation")}],item => item.id,item => item.title);
   }
 
