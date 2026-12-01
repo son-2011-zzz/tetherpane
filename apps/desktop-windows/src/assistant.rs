@@ -139,10 +139,7 @@ impl Prefs {
                     matches!(selected, "agent" | "agent_direct" | "byok" | "custom_key")
                 }
                 "compute_mode" => matches!(selected, "auto" | "gpu" | "cpu"),
-                "vision_model" => matches!(
-                    selected,
-                    "auto" | "auto_task" | "qwen3_vl_2b" | "gui_owl_4b"
-                ),
+                "vision_model" => matches!(selected, "auto" | "auto_task"),
                 "active_ide" => automation::is_ide(selected),
                 "auto_speak" | "narrate_ide_tasks" | "passive_hotword" | "play_on_pc"
                 | "auto_dubbing" => value.is_boolean(),
@@ -250,7 +247,7 @@ impl Assistant {
     }
 
     pub fn status(&self) -> AppResult<Value> {
-        let catalog = self.model_catalog();
+        let catalog = self.model_catalog(false)?;
         self.with_state(false, |s| Ok(json!({
             "service": "TetherPane", "version": env!("CARGO_PKG_VERSION"),
             "tier": s.tier, "languages": voice::LANGUAGES.map(|item| item.0),
@@ -263,16 +260,50 @@ impl Assistant {
         })))
     }
 
-    fn model_catalog(&self) -> Value {
+    fn provider_keys(&self) -> BTreeMap<&'static str, Zeroizing<String>> {
         let keys = self.keys.lock().unwrap();
-        let configured: Vec<_> = automation::CLOUD_PROVIDERS
+        automation::CLOUD_PROVIDERS
             .into_iter()
-            .filter(|&provider| {
-                keys.get(provider).is_some_and(|key| !key.trim().is_empty())
-                    || automation::provider_env_key(provider).is_some()
+            .filter_map(|provider| {
+                let key = keys
+                    .get(provider)
+                    .filter(|key| !key.trim().is_empty())
+                    .cloned()
+                    .or_else(|| automation::provider_env_key(provider))?;
+                Some((provider, key))
             })
-            .collect();
-        json!({"groups": automation::model_groups(), "configured_providers": configured})
+            .collect()
+    }
+
+    fn model_catalog(&self, refresh: bool) -> AppResult<Value> {
+        let root = self.ide_root()?;
+        let brain = self.with_state(false, |s| Ok(s.brain.clone()))?;
+        if refresh && !self.headless {
+            automation::invalidate_agy_models(&root);
+        }
+        let keys = self.provider_keys();
+        let configured: Vec<_> = keys.keys().copied().collect();
+        Ok(automation::discover_model_catalog(
+            &root,
+            self.headless,
+            &configured,
+            &brain,
+        ))
+    }
+
+    async fn turn_catalog(
+        &self,
+        root: &Path,
+        brain: automation::BrainConfig,
+        keys: &BTreeMap<&'static str, Zeroizing<String>>,
+    ) -> AppResult<Value> {
+        let root = root.to_owned();
+        let headless = self.headless;
+        let configured: Vec<_> = keys.keys().copied().collect();
+        Ok(tokio::task::spawn_blocking(move || {
+            automation::discover_model_catalog(&root, headless, &configured, &brain)
+        })
+        .await?)
     }
 
     async fn run_workflow(
@@ -280,43 +311,29 @@ impl Assistant {
         id: &str,
         approved: Option<&str>,
         prompt: Option<&str>,
+        project: Option<&Path>,
     ) -> AppResult<Value> {
         let _run = self.workflow_run.lock().await;
-        let mut keys = BTreeMap::new();
-        if !self.headless {
-            let configured = self.keys.lock().unwrap();
-            for provider in automation::CLOUD_PROVIDERS {
-                if let Some(key) = configured
-                    .get(provider)
-                    .filter(|key| !key.trim().is_empty())
-                    .cloned()
-                    .or_else(|| automation::provider_env_key(provider))
-                {
-                    keys.insert(provider, key);
-                }
-            }
-        }
-        if keys.is_empty() {
-            return self.with_state(true, |s| {
-                let graph = s.workflows.get_mut(id).ok_or("Workflow not found")?;
-                match (approved, prompt) {
-                    (Some(node), _) => graph.approve(node)?,
-                    (None, Some(prompt)) => graph.run_with_prompt(Some(prompt))?,
-                    (None, None) => graph.run()?,
-                }
-                Ok(json!(graph))
-            });
-        }
-
+        let root = self.ide_root()?;
+        let keys = self.provider_keys();
         // Release the state file lock during provider calls, then check for intervening edits.
-        let original = self.with_state(false, |s| {
-            Ok(serde_json::to_value(
-                s.workflows.get(id).ok_or("Workflow not found")?,
-            )?)
+        let (original, brain) = self.with_state(false, |s| {
+            Ok((
+                serde_json::to_value(s.workflows.get(id).ok_or("Workflow not found")?)?,
+                s.brain.clone(),
+            ))
         })?;
+        let catalog = self.turn_catalog(&root, brain, &keys).await?;
+        let ctx = automation::AgentContext {
+            home_root: &root,
+            headless: self.headless,
+            catalog: &catalog,
+            client: &self.http,
+            keys: &keys,
+        };
         let mut graph: automation::Workflow = serde_json::from_value(original.clone())?;
         graph
-            .execute_with_models(approved, prompt, &self.http, &keys)
+            .execute_with_context(approved, prompt, project, &ctx)
             .await?;
         let result = serde_json::to_value(&graph)?;
         self.with_state(true, |s| {
@@ -341,7 +358,7 @@ impl Assistant {
     pub async fn dispatch(&self, method: &str, p: &Value) -> AppResult<Value> {
         match method {
             "assistant.status" => self.status(),
-            "model.catalog" => Ok(self.model_catalog()),
+            "model.catalog" => self.model_catalog(p["refresh"] == true),
             "prefs.get" => self.with_state(false, |s| Ok(json!(s.prefs))),
             "prefs.set" => self.with_state(true, |s| s.prefs.update(p.get("prefs").unwrap_or(p))),
             "prefs.feedback" => {
@@ -533,7 +550,8 @@ impl Assistant {
                 } else {
                     (Some(text(p, "node_id")?), None)
                 };
-                self.run_workflow(id, approved, prompt).await
+                let project = p["project"].as_str().map(str::trim).filter(|path| !path.is_empty()).map(Path::new);
+                self.run_workflow(id, approved, prompt, project).await
             }
             "workflow.rollback" => self.with_state(true, |s| {
                 let graph = s.workflows.get_mut(text(p, "id")?).ok_or("Workflow not found")?;
@@ -562,7 +580,8 @@ impl Assistant {
                 let root = self.ide_root()?;
                 let exe = std::env::current_exe()?;
                 let params = p.clone();
-                tokio::task::spawn_blocking(move || automation::link_ides(&root, &exe, &params, true)).await?
+                let headless = self.headless;
+                tokio::task::spawn_blocking(move || automation::link_ides(&root, &exe, &params, headless)).await?
             }
             "ide.sessions" => {
                 let chats = self.with_state(false, |s| Ok(json!(s.chats.values().map(|chat| {
@@ -594,15 +613,50 @@ impl Assistant {
     }
 
     pub async fn brain_reply(&self, p: &Value, source: Option<&str>) -> AppResult<Value> {
-        let mut cfg = self.with_state(false, |s| Ok(s.brain.clone()))?;
+        let (mut cfg, active_ide) =
+            self.with_state(false, |s| Ok((s.brain.clone(), s.prefs.active_ide.clone())))?;
         match source {
             None => {}
             Some("local_agent") => cfg.source = "local".into(),
             Some("byok_llm") => cfg.source = "byok".into(),
             Some(_) => return Err("Unknown brain source".into()),
         }
-        let key = self.keys.lock().unwrap().get(&cfg.provider).cloned();
-        automation::respond(&self.http, &cfg, key.as_deref().map(String::as_str), p).await
+        cfg.validate()?;
+        let keys = self.provider_keys();
+        if cfg.source == "byok" {
+            let reply = automation::respond(
+                &self.http,
+                &cfg,
+                keys.get(cfg.provider.as_str()).map(|key| key.as_str()),
+                p,
+            )
+            .await?;
+            return Ok(serde_json::to_value(reply)?);
+        }
+        let root = self.ide_root()?;
+        let catalog = self.turn_catalog(&root, cfg.clone(), &keys).await?;
+        let ctx = automation::AgentContext {
+            home_root: &root,
+            headless: self.headless,
+            catalog: &catalog,
+            client: &self.http,
+            keys: &keys,
+        };
+        let params = json!({
+            "prompt": text(p, "prompt")?,
+            "history": p["history"],
+            "active_ide": p["active_ide"].as_str().unwrap_or(&active_ide),
+        });
+        let result = automation::execute_agent_turn(
+            &ctx,
+            p["agent"].as_str().unwrap_or_default(),
+            &cfg.model,
+            &cfg.provider,
+            None,
+            &params,
+        )
+        .await?;
+        Ok(serde_json::to_value(result)?)
     }
 
     pub fn media_begin(&self, p: &Value, device_id: Option<&str>) -> AppResult<Value> {

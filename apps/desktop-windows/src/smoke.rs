@@ -624,8 +624,23 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
     checks["assistant_ultra"] = capabilities.clone();
     let models = ask(app, "model.catalog", json!({})).await?;
     require(
-        models["groups"]["openai"][0]["id"] == "gpt-5.4"
-            && models["configured_providers"].is_array()
+        models["groups"].as_object().is_some_and(|groups| {
+            groups.iter().all(|(provider, entries)| {
+                ["openai", "anthropic", "gemini"].contains(&provider.as_str())
+                    && entries.as_array().is_some_and(|entries| {
+                        !entries.is_empty()
+                            && entries.iter().all(|model| {
+                                model["id"].is_string()
+                                    && model["label"].is_string()
+                                    && model["provider"] == *provider
+                                    && model["agent"] == ""
+                                    && model["is_default"] == true
+                                    && model["reachable"] == true
+                            })
+                    })
+            })
+        }) && models["configured_providers"].is_array()
+            && status["configured_providers"] == models["configured_providers"]
             && status["model_catalog"] == models,
         "Assistant model catalog did not match status",
     )?;
@@ -871,6 +886,8 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
     require(
         hardware == overview["hardware"]
             && hardware["gpu_name"] == "CPU only"
+            && hardware["ocr_ready"] == true
+            && hardware.get("models").is_none()
             && ocr["mock"] == true
             && ocr["lines_count"] == 1,
         "Hardware or OCR fixtures were incorrect",
@@ -878,10 +895,8 @@ async fn exercise_assistant(app: &App, root: &Path, checks: &mut Value) -> AppRe
     require(
         ask(app, "ide.link", json!({})).await?["targets"]
             .as_array()
-            .is_some_and(|items| {
-                items.len() == 10 && items.iter().all(|ide| ide["linked"] == true)
-            }),
-        "Ten IDEs did not link",
+            .is_some_and(Vec::is_empty),
+        "Bulk link wrote config for uninstalled IDEs",
     )?;
     ask(app, "ide.detect", json!({})).await?;
     require(

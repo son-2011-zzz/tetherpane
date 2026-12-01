@@ -49,7 +49,7 @@ fn embedded_assets_and_exact_origin() -> AppResult<()> {
 }
 
 #[tokio::test]
-async fn model_catalog_reports_providers_without_keys() -> AppResult<()> {
+async fn model_catalog_reports_configured_providers_without_exposing_keys() -> AppResult<()> {
     let dir = tempfile::tempdir()?;
     let assistant = Assistant::open(dir.path().to_owned(), true)?;
     let key = "fixture-key-should-never-appear";
@@ -63,24 +63,12 @@ async fn model_catalog_reports_providers_without_keys() -> AppResult<()> {
         .await?;
     let catalog = assistant.dispatch("model.catalog", &Value::Null).await?;
     assert_eq!(
-        catalog["groups"]["auto"][0],
-        json!({
-            "id":"auto","label":"Auto (Follow Agent)","provider":"auto"
-        })
+        catalog["groups"]["openai"],
+        json!([{"id":"gpt-5.4","label":"gpt-5.4","provider":"openai","agent":"",
+            "is_default":true,"reachable":true}])
     );
-    for (group, count) in [
-        ("auto", 1),
-        ("local", 3),
-        ("openai", 5),
-        ("anthropic", 3),
-        ("gemini", 2),
-    ] {
-        let models = catalog["groups"][group].as_array().unwrap();
-        assert_eq!(models.len(), count);
-        assert!(models.iter().all(|model| model["provider"] == group
-            && model["id"].is_string()
-            && model["label"].is_string()));
-    }
+    assert!(catalog["groups"].get("auto").is_none());
+    assert!(catalog["groups"].get("local").is_none());
     assert!(catalog["configured_providers"]
         .as_array()
         .unwrap()
@@ -93,6 +81,250 @@ async fn model_catalog_reports_providers_without_keys() -> AppResult<()> {
     );
     assert!(!status.to_string().contains(key));
     assert!(!fs::read_to_string(dir.path().join("state.json"))?.contains(key));
+    Ok(())
+}
+
+#[test]
+fn reg_no_hardcoded_fake_models_in_empty_catalog() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("ide-config");
+    fs::create_dir(&home)?;
+    let catalog =
+        automation::discover_model_catalog(&home, true, &[], &automation::BrainConfig::default());
+    assert_eq!(catalog, json!({"groups":{},"configured_providers":[]}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn reg_uninstalled_ide_config_files_do_not_fake_installed_or_linked() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let assistant = Assistant::open(temp.path().to_owned(), true)?;
+    let home = temp.path().join("ide-config");
+    let fixtures = [
+        (
+            "cursor",
+            ".cursor/mcp.json",
+            r#"{"mcpServers":{"tetherpane":{"command":"TetherPane.exe"}}}"#,
+        ),
+        (
+            "gemini_cli",
+            ".gemini/settings.json",
+            r#"{"model":"fixture-model"}"#,
+        ),
+    ];
+    for (_, relative, contents) in fixtures {
+        let file = home.join(relative);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, contents)?;
+    }
+    let scan = assistant.dispatch("ide.scan", &Value::Null).await?;
+    assert_eq!(
+        assistant.dispatch("ide.link", &json!({})).await?["targets"],
+        json!([])
+    );
+    for (id, relative, contents) in fixtures {
+        let target = scan["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|target| target["id"] == id)
+            .unwrap();
+        for key in ["installed", "detected", "linked", "running"] {
+            assert_eq!(target[key], false, "{id} {key}");
+        }
+        assert_eq!(target["status_badge"], "Not installed");
+        assert_eq!(fs::read_to_string(home.join(relative))?, contents);
+    }
+    assert!(!home.join(".codex/config.toml").exists());
+    Ok(())
+}
+
+#[test]
+fn reg_model_id_with_slash_and_colon_validates() -> AppResult<()> {
+    let mut brain = automation::BrainConfig::default();
+    for model in ["token/deepseek-v4.1-flash:free", "vip/claude-haiku-5.5"] {
+        brain.model = model.into();
+        brain.validate()?;
+    }
+    brain.model = "../bad".into();
+    assert!(brain.validate().is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn reg_real_cli_subprocess_codex_and_agy_json_parsing_and_closed_stdin() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let assistant = Assistant::open(temp.path().to_owned(), true)?;
+    let home = temp.path().join("ide-config");
+    let bin = home.join("bin");
+    let project = temp.path().join("project folder");
+    fs::create_dir_all(&bin)?;
+    fs::create_dir(&project)?;
+    fs::write(project.join("workflow-project.marker"), [])?;
+    fs::create_dir(home.join(".codex"))?;
+    fs::write(home.join(".codex/config.toml"), "model = 'test-codex'\n")?;
+    fs::write(
+        home.join(".codex/models_cache.json"),
+        r#"{"models":[
+        {"slug":"test-codex","display_name":"Codex Fixture","visibility":"hide"},
+        {"slug":"internal","visibility":"hide"},
+        {"slug":"visible","visibility":"list"}
+    ]}"#,
+    )?;
+    fs::write(
+        bin.join("codex.cmd"),
+        r#"@echo off
+setlocal
+set /p "input="
+if not errorlevel 1 exit /b 10
+if "%~1" neq "exec" exit /b 11
+if not exist workflow-project.marker exit /b 12
+:args
+if "%~1"=="" exit /b 13
+if "%~1"=="-o" goto output
+shift
+goto args
+:output
+> "%~2" echo Codex file answer
+echo {"type":"item.completed","item":{"type":"agent_message","text":"Codex event answer"}}
+echo {"type":"turn.completed","usage":{"input_tokens":13,"output_tokens":7}}
+"#
+        .replace('\n', "\r\n"),
+    )?;
+    fs::write(
+        bin.join("agy.cmd"),
+        r#"@echo off
+setlocal
+set /p "input="
+if not errorlevel 1 exit /b 20
+if "%~1"=="models" goto models
+if "%~1" neq "--output-format" exit /b 21
+if "%~2" neq "json" exit /b 22
+:args
+if "%~1"=="" exit /b 23
+if "%~1"=="-p" goto prompt
+shift
+goto args
+:prompt
+set "prompt=%~2"
+if "%prompt%"=="Chat check" goto answer
+if not exist workflow-project.marker exit /b 24
+if "%prompt:Codex file answer=%"=="%prompt%" exit /b 25
+:answer
+echo {"response":"Antigravity answer","usage":{"total_tokens":31}}
+exit /b 0
+:models
+echo Fetching available models...
+echo test-agy	Antigravity Fixture
+"#
+        .replace('\n', "\r\n"),
+    )?;
+    let catalog = assistant.dispatch("model.catalog", &Value::Null).await?;
+    assert_eq!(
+        catalog["groups"]["codex"],
+        json!([
+            {"id":"test-codex","label":"Codex Fixture","provider":"codex","agent":"codex","is_default":true,"reachable":true},
+            {"id":"visible","label":"visible","provider":"codex","agent":"codex","is_default":false,"reachable":true},
+        ])
+    );
+    assert_eq!(
+        catalog["groups"]["agy_cli"][0],
+        json!(
+            {"id":"test-agy","label":"Antigravity Fixture","provider":"antigravity","agent":"agy_cli","is_default":false,"reachable":true}
+        )
+    );
+    let graph = assistant.dispatch("workflow.create", &json!({
+        "name":"Run provider scripts",
+        "nodes":[
+            {"id":"first","kind":"agent","config":{"agent":"auto","model":"test-codex","prompt":"Read"}},
+            {"id":"second","kind":"agent","requires_gate":true,"config":{"agent":"auto","model":"test-agy","prompt":"Summarize"}}
+        ],
+        "edges":[{"source":"first","target":"second"}]
+    })).await?;
+    let id = &graph["id"];
+    let paused = assistant
+        .dispatch(
+            "workflow.run",
+            &json!({"id":id,"project":project,"prompt":"Task"}),
+        )
+        .await?;
+    assert_eq!(paused["node_outputs"]["first"], "Codex file answer");
+    assert_eq!(
+        paused["node_meta"]["first"],
+        json!({
+            "agent":"codex","model":"test-codex","provider":"codex","source":"local","tokens":20
+        })
+    );
+    let complete = assistant
+        .dispatch(
+            "workflow.approve_gate",
+            &json!({"id":id,"node_id":"second"}),
+        )
+        .await?;
+    assert_eq!(complete["node_outputs"]["second"], "Antigravity answer");
+    assert_eq!(
+        complete["node_meta"]["second"],
+        json!({
+            "agent":"agy_cli","model":"test-agy","provider":"antigravity","source":"local","tokens":31
+        })
+    );
+    assert_eq!(complete["total_tokens"], 51);
+    let chat = assistant
+        .dispatch(
+            "brain.reply",
+            &json!({"prompt":"Chat check","active_ide":"antigravity"}),
+        )
+        .await?;
+    assert_eq!(chat["reply_text"], "Antigravity answer");
+    assert_eq!(chat["agent"], "agy_cli");
+    Ok(())
+}
+
+#[tokio::test]
+async fn reg_claude_offline_localhost_proxy_fails_fast() -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let assistant = Assistant::open(temp.path().to_owned(), true)?;
+    let home = temp.path().join("ide-config");
+    fs::create_dir_all(home.join("bin"))?;
+    fs::write(home.join("bin/claude.exe"), [])?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/v1", listener.local_addr()?);
+    drop(listener);
+    fs::create_dir(home.join(".claude"))?;
+    fs::write(home.join(".claude/settings.json"), json!({
+        "model":"sonnet",
+        "env":{"ANTHROPIC_BASE_URL":url, "ANTHROPIC_DEFAULT_SONNET_MODEL":"token/deepseek-v4.1-flash:free"},
+    }).to_string())?;
+    let scan = assistant.dispatch("ide.scan", &Value::Null).await?;
+    let claude = scan["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|target| target["id"] == "claude_code")
+        .unwrap();
+    assert_eq!(claude["installed"], true);
+    assert_eq!(claude["endpoint_reachable"], false);
+    assert_eq!(claude["endpoint_url"], url);
+    let catalog = assistant.dispatch("model.catalog", &Value::Null).await?;
+    let aliases = catalog["groups"]["claude_code"].as_array().unwrap();
+    assert!(aliases.contains(&json!({
+        "id":"sonnet","label":"token/deepseek-v4.1-flash:free (sonnet)","provider":"claude_code",
+        "agent":"claude_code","is_default":true,"reachable":false
+    })));
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        assistant.dispatch(
+            "brain.reply",
+            &json!({"agent":"claude_code","prompt":"Check proxy"}),
+        ),
+    )
+    .await?
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("Claude Code local proxy ({url}) is not running")
+    );
     Ok(())
 }
 
@@ -427,8 +659,8 @@ async fn preferences_and_feedback_persist_and_reset() -> AppResult<()> {
     for (brain, vision) in [
         ("agent", "auto"),
         ("byok", "auto_task"),
-        ("agent_direct", "qwen3_vl_2b"),
-        ("custom_key", "gui_owl_4b"),
+        ("agent_direct", "auto"),
+        ("custom_key", "auto_task"),
     ] {
         let patched = app
             .dispatch(
@@ -518,6 +750,9 @@ async fn ide_scan_link_and_sessions_use_local_fixtures() -> AppResult<()> {
     assert!(ides
         .iter()
         .all(|ide| ide["status_badge"] == "Not installed" && ide["running"] == false));
+    let bin = temp.path().join("ide-config/bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("goose.exe"), [])?;
     let config = temp.path().join("ide-config/.config/goose/config.yaml");
     std::fs::create_dir_all(config.parent().unwrap())?;
     std::fs::write(&config, "extensions:\n  existing:\n    enabled: true\n")?;
@@ -543,7 +778,11 @@ async fn ide_scan_link_and_sessions_use_local_fixtures() -> AppResult<()> {
         .as_array()
         .unwrap()
         .iter()
-        .all(|ide| ide["status_badge"] == "Connected"));
+        .all(|ide| if ide["id"] == "goose_cli" {
+            ide["status_badge"] == "Connected"
+        } else {
+            ide["status_badge"] == "Not installed"
+        }));
     let external = temp
         .path()
         .join("ide-config/.gemini/antigravity-cli/brain/session-a");
@@ -605,8 +844,8 @@ async fn dashboard_hardware_ocr_and_voice_fixtures() -> AppResult<()> {
     assert_eq!(hardware["ram_mb"].as_u64(), Some(8192));
     assert_eq!(hardware["free_disk_gb"].as_f64(), Some(20.0));
     assert_eq!(hardware["ocr_languages"], json!(["en-US"]));
-    assert!(hardware["models"]["qwen3_vl_2b"].is_object());
-    assert!(hardware["models"]["gui_owl_4b"].is_object());
+    assert_eq!(hardware["ocr_ready"], true);
+    assert!(hardware.get("models").is_none());
     let ocr = app.dispatch("desktop.ocr", &Value::Null).await?;
     assert_eq!(
         ocr,
@@ -1017,19 +1256,40 @@ fn ed25519_rfc8032_vector_and_canonical_manifest() -> AppResult<()> {
     Ok(())
 }
 
-#[test]
-fn dag_rejects_cycles_and_enforces_each_gate() -> AppResult<()> {
+#[tokio::test]
+async fn dag_rejects_cycles_and_enforces_each_gate() -> AppResult<()> {
     let definition = json!({"name":"Example","nodes":[{"id":"first","kind":"gate"},{"id":"second","kind":"gate"}],
         "edges":[{"source":"first","target":"second"}]});
-    let mut graph = automation::Workflow::create(&definition)?;
-    graph.run()?;
-    assert!(graph.approve("second").is_err());
-    graph.approve("first")?;
-    assert_eq!(json!(graph)["paused_node_id"], "second");
-    graph.approve("second")?;
-    assert_eq!(json!(graph)["status"], "completed");
-    graph.rollback()?;
-    assert_eq!(json!(graph)["status"], "idle");
+    let temp = tempfile::tempdir()?;
+    let assistant = Assistant::open(temp.path().to_owned(), true)?;
+    let graph = assistant.dispatch("workflow.create", &definition).await?;
+    let id = &graph["id"];
+    let paused = assistant
+        .dispatch("workflow.run", &json!({"id":id}))
+        .await?;
+    assert_eq!(paused["paused_node_id"], "first");
+    assert!(assistant
+        .dispatch(
+            "workflow.approve_gate",
+            &json!({"id":id,"node_id":"second"})
+        )
+        .await
+        .is_err());
+    let paused = assistant
+        .dispatch("workflow.approve_gate", &json!({"id":id,"node_id":"first"}))
+        .await?;
+    assert_eq!(paused["paused_node_id"], "second");
+    let complete = assistant
+        .dispatch(
+            "workflow.approve_gate",
+            &json!({"id":id,"node_id":"second"}),
+        )
+        .await?;
+    assert_eq!(complete["status"], "completed");
+    let rolled_back = assistant
+        .dispatch("workflow.rollback", &json!({"id":id}))
+        .await?;
+    assert_eq!(rolled_back["status"], "idle");
     let mut cyclic = definition;
     cyclic["edges"]
         .as_array_mut()
@@ -1045,7 +1305,10 @@ fn mcp_handles_newline_and_content_length_with_notifications() -> AppResult<()> 
     let assistant = Assistant::open(dir.path().to_owned(), true)?;
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}});
     let list = json!({"jsonrpc":"2.0","id":"tools","method":"tools/list"}).to_string();
-    let input = format!("{init}\n{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{list}", list.len());
+    let input = format!(
+        "{init}\n{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{list}",
+        list.len()
+    );
     let mut bytes = Vec::new();
     mcp::serve(&assistant, Cursor::new(input), &mut bytes)?;
     let reply = String::from_utf8(bytes)?;
