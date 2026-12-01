@@ -152,6 +152,12 @@ impl<'a> Pcm<'a> {
             })
     }
 
+    fn samples_i16(&self) -> Vec<i16> {
+        self.samples()
+            .map(|x| (x * 32768.).round().clamp(-32768., 32767.) as i16)
+            .collect()
+    }
+
     pub fn rms(&self) -> f64 {
         (self.samples().map(|x| x * x).sum::<f64>()
             / (self.data.len() / self.width as usize) as f64)
@@ -175,6 +181,47 @@ impl<'a> Pcm<'a> {
             .chain([self.rms(), transitions as f64 / count as f64])
             .collect()
     }
+}
+
+/// Number of waveform bars reported with synthesized speech.
+pub const WAVEFORM_BINS: usize = 64;
+
+/// Level reported for digital silence: the dynamic range of 16-bit PCM.
+const SILENCE_DB: f64 = -96.;
+
+fn level_db(amplitude: f64) -> f64 {
+    if amplitude <= 0. {
+        return SILENCE_DB;
+    }
+    ((20. * amplitude.log10()).max(SILENCE_DB) * 100.).round() / 100.
+}
+
+/// Measures the acoustic envelope of 16-bit PCM samples (interleaved channels
+/// are measured together). Levels are dBFS, floored at -96 dB for silence.
+/// `waveform_bins` holds `bins` bars, each the peak magnitude of an equal slice
+/// of the samples as a percentage of full scale (0..=100).
+pub fn compute_pcm_envelope(pcm_i16: &[i16], bins: usize) -> Value {
+    let magnitude = |sample: &i16| f64::from(sample.unsigned_abs()) / 32768.;
+    let peak = pcm_i16.iter().map(magnitude).fold(0., f64::max);
+    let rms = if pcm_i16.is_empty() {
+        0.
+    } else {
+        (pcm_i16
+            .iter()
+            .map(|sample| magnitude(sample).powi(2))
+            .sum::<f64>()
+            / pcm_i16.len() as f64)
+            .sqrt()
+    };
+    let waveform: Vec<u8> = (0..bins)
+        .map(|bin| {
+            let start = bin * pcm_i16.len() / bins;
+            let end = (bin + 1) * pcm_i16.len() / bins;
+            let peak = pcm_i16[start..end].iter().map(magnitude).fold(0., f64::max);
+            (peak * 100.).round().min(100.) as u8
+        })
+        .collect();
+    json!({"peak_db": level_db(peak), "rms_db": level_db(rms), "waveform_bins": waveform})
 }
 
 pub fn wav_input(params: &Value) -> AppResult<Zeroizing<Vec<u8>>> {
@@ -446,9 +493,17 @@ pub fn speak(params: &Value, headless: bool, personal: Option<&Value>) -> AppRes
         .transpose()?
         .unwrap_or(false);
     let card = json!({"spoken_text": spoken, "display_text": spoken, "redacted": spoken != input, "voice_id": id});
-    let duration_ms = Pcm::parse(&wav).map_or(0, |pcm| pcm.duration_ms());
+    let (duration_ms, envelope) = match Pcm::parse(&wav) {
+        Ok(pcm) => (
+            pcm.duration_ms(),
+            compute_pcm_envelope(&pcm.samples_i16(), WAVEFORM_BINS),
+        ),
+        Err(_) => (0, compute_pcm_envelope(&[], WAVEFORM_BINS)),
+    };
     let mut result = json!({"transcript_card": card, "wav_b64": STANDARD.encode(wav),
-        "duration_ms": duration_ms, "played": audio, "engine": engine});
+        "duration_ms": duration_ms, "played": audio, "engine": engine,
+        "peak_db": envelope["peak_db"], "rms_db": envelope["rms_db"],
+        "waveform_bins": envelope["waveform_bins"]});
     if !headless {
         result["native_lang_matched"] = json!(matched);
         result["voice_name"] = json!(voice_name);
@@ -825,5 +880,82 @@ mod playback {
     }
     pub fn stop() -> AppResult<bool> {
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bins(envelope: &Value) -> Vec<u64> {
+        envelope["waveform_bins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bar| bar.as_u64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn envelope_of_silence_is_flat_at_the_floor() {
+        let envelope = compute_pcm_envelope(&[0; 100], 10);
+        assert_eq!(bins(&envelope), vec![0; 10]);
+        assert_eq!(envelope["peak_db"], -96.0);
+        assert_eq!(envelope["rms_db"], -96.0);
+        let empty = compute_pcm_envelope(&[], 4);
+        assert_eq!(bins(&empty), vec![0; 4]);
+        assert_eq!(empty["peak_db"], -96.0);
+    }
+
+    #[test]
+    fn envelope_measures_sine_and_square_waves() {
+        let sine: Vec<i16> = (0..1600)
+            .map(|i| (16384. * (std::f64::consts::TAU * 440. * i as f64 / 16_000.).sin()) as i16)
+            .collect();
+        let envelope = compute_pcm_envelope(&sine, 16);
+        let bars = bins(&envelope);
+        assert_eq!(bars.len(), 16);
+        assert!(bars.iter().all(|bar| (45..=50).contains(bar)), "{bars:?}");
+        let peak = envelope["peak_db"].as_f64().unwrap();
+        let rms = envelope["rms_db"].as_f64().unwrap();
+        assert!((peak + 6.02).abs() < 0.05, "{peak}");
+        assert!((rms + 9.03).abs() < 0.1, "{rms}");
+
+        let square: Vec<i16> = (0..100)
+            .map(|i| if i % 10 < 5 { i16::MAX } else { i16::MIN })
+            .collect();
+        let envelope = compute_pcm_envelope(&square, 5);
+        assert_eq!(bins(&envelope), vec![100; 5]);
+        assert_eq!(envelope["peak_db"], 0.0);
+        assert!(envelope["rms_db"].as_f64().unwrap() <= 0.);
+    }
+
+    #[test]
+    fn envelope_bars_follow_the_signal_over_time() {
+        let mut pcm = vec![0i16; 50];
+        pcm.extend(std::iter::repeat_n(8192i16, 50));
+        let envelope = compute_pcm_envelope(&pcm, 4);
+        assert_eq!(bins(&envelope), vec![0, 0, 25, 25]);
+        assert_eq!(bins(&compute_pcm_envelope(&[16384, -16384], 5)).len(), 5);
+        assert!(bins(&compute_pcm_envelope(&pcm, 0)).is_empty());
+    }
+
+    #[test]
+    fn synthesized_speech_reports_its_envelope() -> AppResult<()> {
+        let speech = speak(&json!({"text": "Hello there", "voice_id": "en_aria"}), true, None)?;
+        let wav = STANDARD.decode(speech["wav_b64"].as_str().unwrap())?;
+        let pcm = Pcm::parse(&wav)?;
+        assert_eq!(
+            speech["waveform_bins"],
+            compute_pcm_envelope(&pcm.samples_i16(), WAVEFORM_BINS)["waveform_bins"]
+        );
+        let bars = bins(&speech);
+        assert_eq!(bars.len(), WAVEFORM_BINS);
+        assert!(bars.iter().all(|bar| *bar <= 100) && bars.iter().any(|bar| *bar > 0));
+        let peak = speech["peak_db"].as_f64().unwrap();
+        assert!((-96.0..=0.0).contains(&peak) && peak > -20.0, "{peak}");
+        assert!(speech["rms_db"].as_f64().unwrap() < peak);
+        assert!(speech["duration_ms"].as_u64().unwrap() > 0);
+        Ok(())
     }
 }
