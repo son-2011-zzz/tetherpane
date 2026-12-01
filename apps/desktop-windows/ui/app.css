@@ -102,6 +102,8 @@ body[data-page=acp] .rail {display:none}
 #generate-qr {padding:.24rem .61rem;color:var(--muted);font-size:.82rem}
 .qr-frame {display:grid;place-items:center;width:min(228px,100%);aspect-ratio:1;background:#fff;color:#566078;border-radius:20px;padding:14px;text-align:center}
 .qr-frame img {width:100%;height:100%;object-fit:contain}
+#qr-placeholder {display:grid;justify-items:center;gap:10px}
+#qr-placeholder p {color:#566078}
 .pill-grid {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:.55rem 0}
 .ide-pill {display:inline-flex;align-items:center;border-radius:999px;padding:.24rem .56rem;font-size:.81rem;max-width:100%;text-align:left}
 .pc-code {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.65rem;border-color:var(--blue-line);background:var(--blue-bg)}
@@ -128,7 +130,11 @@ body[data-page=acp] .rail {display:none}
 .chat-top h1 {font-size:1.13rem}
 #chats {padding:.22rem .42rem;margin-top:3px;max-width:250px}
 .messages {overflow:auto;display:flex;flex-direction:column;gap:12px;padding:17px}
-.blank-chat {margin:auto;display:grid;gap:32px;justify-items:center;text-align:center}
+.blank-chat {margin:auto;display:grid;gap:14px;justify-items:center;text-align:center;padding:16px 0}
+.blank-chat .orb {margin-bottom:17px}
+.chat-starters {justify-content:center}
+.chat-starters button {border-radius:20px;font-size:.85rem}
+.chat-hint {display:block;margin-top:.45rem;color:var(--quiet);font-size:.75rem}
 .orb {width:112px;aspect-ratio:1;display:grid;place-items:center;border-radius:50%;color:var(--accent);border:1px solid currentColor;background:radial-gradient(circle,#f1aa5a30,transparent 75%);box-shadow:0 0 0 12px #e59c5920,0 0 0 24px #e59c5910,0 0 42px #e59c592b;animation:breathe 4s ease-in-out infinite}
 .orb svg {width:55%;height:55%}
 @keyframes breathe {50% {transform:scale(1.08);box-shadow:0 0 0 13px #e59c5925,0 0 0 28px #e59c5914,0 0 48px #e59c5940}}
@@ -146,8 +152,12 @@ body[data-page=acp] .rail {display:none}
 dialog {color:var(--text);background:var(--card);border:1px solid var(--line);padding:18px;border-radius:15px;width:min(540px,calc(100vw - 28px));max-height:calc(100% - 30px);box-shadow:var(--shadow)}
 dialog::backdrop {background:#0009}
 dialog header {margin-bottom:.65rem}
+#prompt-value {width:100%;margin:.65rem 0 .9rem}
+#confirm-message {margin:.6rem 0 .9rem}
 .acp-page,#graph {height:100%;position:relative;overflow:hidden}
+.acp-page {--toolbar-bottom:114px;--inspector-width:clamp(310px, 29%, 365px)}
 #graph {background:radial-gradient(var(--dot) .9px,transparent 1px) 0 0 / 17px 17px;touch-action:none;cursor:grab}
+.inspecting #graph {width:calc(100% - var(--inspector-width) - 24px)}
 #graph:active {cursor:grabbing}
 #world {position:absolute;transform-origin:0 0}
 #edges {position:absolute;overflow:visible;pointer-events:none}
@@ -158,24 +168,49 @@ dialog header {margin-bottom:.65rem}
 .graph-toolbar {inset:12px 12px auto;z-index:2;padding:7px 8px;display:grid;gap:4px}
 .graph-toolbar h1 {font-size:1rem;margin:0 .45rem}
 .graph-toolbar button,.graph-toolbar select,.graph-toolbar label {font-size:.82rem}
+.graph-toolbar #workflows {max-width:min(240px,100%)}
 .graph-toolbar #node-picker {right:auto;left:0;width:245px;max-height:45vh;overflow:auto}
 .graph-dock {display:flex;padding:.45rem;gap:.45rem;left:50%;bottom:14px;transform:translateX(-50%);width:min(500px,calc(100% - 26px))}
 .graph-dock input {flex:1}
+.inspecting .graph-dock {left:max(142px,calc((100% - var(--inspector-width) - 24px) / 2 - 250px));transform:none;width:min(500px,calc(100% - var(--inspector-width) - 178px))}
 .zoom {left:12px;bottom:14px;padding:4px;font-size:.82rem}
-.graph-log {right:13px;top:112px;max-width:min(330px,88vw);max-height:50vh;overflow:auto;z-index:1}
-.graph-node {position:absolute;width:222px;min-height:160px;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--node-color,var(--accent));border-radius:12px;padding:10px;box-shadow:var(--shadow);cursor:default}
+.graph-log {right:13px;top:var(--toolbar-bottom);max-width:min(330px,88vw);max-height:50vh;overflow:auto;z-index:1}
+.inspecting .graph-log {right:calc(var(--inspector-width) + 24px)}
+.graph-inspector {position:absolute;inset:var(--toolbar-bottom) 12px 14px auto;width:var(--inspector-width);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;box-shadow:var(--shadow);z-index:1}
+.graph-inspector header {flex-wrap:nowrap}
+.graph-inspector h2 {overflow-wrap:anywhere}
+#inspector-close {flex:none;padding:.12rem .55rem;font-size:1.15rem}
+#inspector-fields {border:0;margin:0;padding:0;min-width:0}
+#inspector-fields select {min-width:0}
+.inspector-key {margin:.55rem 0;font-size:.85rem}
+.graph-node {position:absolute;width:222px;min-height:160px;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--node-color,var(--accent));border-radius:12px;padding:10px;box-shadow:var(--shadow);cursor:pointer}
+.graph-node.selected {border-color:var(--node-color);box-shadow:0 0 0 2px var(--node-color),var(--shadow);z-index:1}
 .graph-node header {cursor:grab;flex-wrap:nowrap;margin-bottom:7px}
-.graph-node h3 {font-size:.92rem}
-.graph-node label,.graph-node footer {font-size:.76rem}
-.graph-node label {margin:3px 0}
-.graph-node select {padding:2px 4px}
+.graph-node h3 {font-size:.92rem;overflow-wrap:anywhere}
+.node-chips {display:grid;justify-items:start;gap:4px;margin-bottom:6px}
+.node-chip {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:999px;padding:.16rem .53rem;text-align:left;font-size:.76rem}
 .graph-node p {font-size:.8rem;white-space:pre-wrap;max-height:56px;overflow:auto}
-.graph-node footer {margin-top:4px;color:var(--quiet)}
+.graph-node footer {margin-top:4px;color:var(--quiet);font-size:.76rem}
 .port.approved {color:var(--mint)}
 .port.loop {color:var(--accent)}
 .sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:1030px) {.top-center [data-go=acp] .nav-title{display:none}}
 @media(max-width:925px) {.zoom{bottom:76px}.remote-layout{grid-template-columns:1fr}:root{--rail:201px}.stack{padding-inline:15px}}
+@media(max-width:925px) {
+  .acp-page {--inspector-height:clamp(150px, 39%, 320px)}
+  .graph-toolbar button,.graph-toolbar select,.graph-toolbar input[type=number] {padding:.26rem .49rem}
+  .graph-toolbar label {margin:.22rem 0}
+  .inspecting #graph {width:100%;height:calc(100% - var(--inspector-height) - 74px)}
+  .graph-inspector {inset:auto 12px 66px;width:auto;height:var(--inspector-height);max-height:calc(100% - var(--toolbar-bottom) - 66px);padding:10px 13px}
+  .inspecting .graph-dock {left:auto;right:12px;transform:none;width:min(500px,calc(100% - 154px))}
+  .inspecting .zoom {bottom:14px}
+  .inspecting .graph-log {right:13px;max-height:calc(100% - var(--toolbar-bottom) - var(--inspector-height) - 78px)}
+  #inspector-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 .8rem}
+  #inspector-fields label {margin:.28rem 0}
+  #inspector-fields :is(input:not([type=checkbox]),select,textarea) {padding:.36rem .55rem}
+  #inspector-apply-all {justify-self:start;align-self:start;margin:.35rem 0}
+  #inspector-fields > .check,#inspector-fields > label:has(textarea),#inspector-fields > .row:last-child {grid-column:1 / -1}
+}
 @media(max-width:690px) {:root{--rail:55px}.rail{padding:9px 4px}.rail button{padding:9px;justify-content:center}.rail nav button span,.rail footer{display:none}.topbar{padding-inline:8px;gap:4px}.card{padding:13px}.hardware{grid-template-columns:1fr 1fr}.chat-page{padding:5px}}
 @media(max-width:650px) {.top-left,.top-actions{gap:3px}.top-center{padding:2px;gap:1px}.top-center button{padding:.26rem .34rem}.top-center .nav-title{display:none}.nav-glyph{display:inline}.drawer-toggle,#theme-toggle{width:28px;height:28px}#language-menu{padding:.28rem .38rem}.brand{font-size:1rem}#pc-indicator{max-width:102px;white-space:normal;justify-content:center;text-align:center}#pc-indicator::before{flex:none}}
 @media(prefers-reduced-motion:reduce) {.orb{animation:none}}

@@ -19,7 +19,7 @@
   </div>
   <div class="top-brand">
     <a class="brand" href="#" id="brand"><span>Tether<strong>Pane</strong></span><span class="brand-sparkle" aria-hidden="true">✦</span></a>
-    <output id="pc-indicator" class="badge" aria-live="polite">Ready</output>
+    <button type="button" id="pc-indicator" class="badge" aria-live="polite" aria-pressed="false">Ready</button>
   </div>
   <div class="row top-actions"><button id="theme-toggle" aria-label="Change theme">☾</button><button id="language-menu" aria-expanded="false">EN ▾</button><div class="popover" id="languages" hidden></div></div>
 </header>
@@ -46,7 +46,7 @@
     <article class="card pair-card">
       <header class="spread"><h2>Pair Your Phone</h2><div class="segments" id="pair-mode"><button data-value="qr">Scan QR</button><button data-value="manual">Manual Setup</button></div></header>
       <div id="pair-qr" class="pair-layout">
-        <div class="qr-frame"><img id="qr" alt="Pairing QR code" hidden><span id="qr-empty">Sharing is off</span></div>
+        <div class="qr-frame"><img id="qr" alt="Pairing QR code" hidden><div id="qr-placeholder"><p id="qr-empty">Sharing is off</p><button type="button" id="qr-start-sharing" class="primary">Start sharing &amp; show QR</button></div></div>
         <div class="row pair-status">
           <span class="badge">Wi-Fi LAN <span id="pair-lan-check" aria-hidden="true" hidden>✓</span></span>
           <span class="badge">E2EE: AES-256-GCM</span>
@@ -56,16 +56,16 @@
         <p id="lan-addresses"></p>
         <button id="generate-qr">Regenerate invite</button>
       </div>
-      <div id="pair-manual" hidden><p id="relay-state"></p><label>LAN address<input id="lan-address" readonly></label><label>Remote URL<input id="relay-url" placeholder="https://relay.example.com"></label>
+      <div id="pair-manual" hidden><p id="relay-state"></p><label for="lan-address">LAN address</label><div class="input-row"><input id="lan-address" readonly><button type="button" id="copy-lan">Copy</button></div><label>Remote URL<input id="relay-url" placeholder="https://relay.example.com"></label>
           <label>Sharing ticket<input id="relay-ticket" type="password" autocomplete="off"></label>
           <div class="row"><button class="primary" id="relay-attach">Save &amp; Refresh</button><button id="relay-detach">Detach</button></div>
 
-      <div class="row"><button id="copy-qr" disabled>Copy pairing code</button><button id="manual-invite">Regenerate invite</button></div></div>
+      <div class="row"><button id="copy-qr">Copy pairing code</button><button id="manual-invite">Regenerate invite</button></div></div>
     </article>
     <article class="card"><header class="spread"><h2>Connect with Agent / IDE</h2><button id="ide-link">+ <span>Link IDEs</span></button></header><div id="ide-list" class="pill-grid"></div><p id="workspace"></p></article>
     <article class="card">
       <header class="spread"><h2>Remote Desktop</h2><output class="badge" id="share-state"></output></header>
-      <div class="row"><button id="toggle-sharing" class="primary">Start sharing</button><button id="toggle-privacy" aria-pressed="false">Privacy: Off</button><button id="share-refresh">Refresh</button><button id="open-viewer">Open Live Viewer</button></div>
+      <div class="row"><button id="toggle-sharing" class="primary">Start sharing</button><button type="button" id="quick-loopback">Preview This PC</button><button id="toggle-privacy" aria-pressed="false">Privacy: Off</button><button id="share-refresh">Refresh</button><button id="open-viewer">Open Live Viewer</button></div>
       <div id="viewer-panel" hidden><div class="split remote-layout">
         <article class="card">
           <h2>Connect to a PC</h2>
@@ -135,6 +135,7 @@
         <label class="sr-only" for="message">Message</label><textarea id="message" rows="2" placeholder="Message TetherPane…"></textarea>
         <div class="spread"><div class="row"><button data-file="image/*">Image</button><button data-file="video/*">Video</button><button data-file="">File</button><small>File and video size: Unlimited</small></div>
         <div class="row"><button id="chat-mic" class="mic" aria-label="Microphone">🎙</button><button class="primary" id="send-chat">Send</button></div></div>
+        <small class="chat-hint">Enter to send · Shift+Enter for new line</small>
         <input id="chat-file" type="file" hidden><input id="chat-wav" type="file" accept=".wav,audio/wav" hidden>
       </div>
     </article>
@@ -147,6 +148,20 @@
       <div class="row"><h1>Command Center (ACP)</h1><select id="workflows" aria-label="Workflow"></select><button id="workflow-new">+ <span>New</span></button><button id="workflow-rename">Rename</button><button id="workflow-delete">Delete</button><div class="relative"><button id="add-node" class="gradient">+ <span>Add Node</span></button><div id="node-picker" class="popover" hidden></div></div></div>
       <div class="row"><button id="project">Project</button><button data-dialog="keys">API &amp; Keys</button><button id="fit">Fit View</button><label class="check"><input id="auto-approve" type="checkbox">Auto-approve</label><label class="check">Loops <input id="loop-limit" type="number" min="1" max="100" value="3"></label><label class="check"><input id="unlimited-loops" type="checkbox">Unlimited</label><output id="token-count" class="badge"></output><button id="workflow-log-toggle">Log</button><button id="workflow-rollback">Reset</button></div>
     </header>
+    <aside id="node-inspector" class="card graph-inspector" aria-labelledby="inspector-title" hidden>
+      <header class="spread"><h2 id="inspector-title">Node Inspector</h2><button type="button" id="inspector-close" aria-label="Close inspector">×</button></header>
+      <fieldset id="inspector-fields">
+        <label>Step Name<input id="inspector-label"></label>
+        <label>Agent / Executor<select id="inspector-agent"></select></label>
+        <label>Model Preset<select id="inspector-model-preset"></select></label>
+        <label>Custom Model ID<input id="inspector-model-custom" placeholder="e.g. gpt-5.4, claude-opus-4-6, deepseek-r1" spellcheck="false"></label>
+        <button type="button" id="inspector-apply-all">Apply Model to All Nodes</button>
+        <div id="inspector-key-row" class="row inspector-key" hidden><output id="inspector-key-status"></output><button type="button" id="inspector-key-btn">Configure API Key</button></div>
+        <label>Step Prompt / Instruction<textarea id="inspector-prompt" rows="3"></textarea></label>
+        <label class="check"><input id="inspector-gate" type="checkbox">Require approval before continuing</label>
+        <div class="row"><button type="button" id="inspector-add-next">+ <span>Add Next Step</span></button><button type="button" id="inspector-delete" class="danger">Delete Step</button></div>
+      </fieldset>
+    </aside>
     <aside id="workflow-log" class="card graph-log" hidden><h2>Execution log</h2><div id="log-lines"></div></aside>
     <div class="zoom row"><button id="zoom-out" aria-label="Zoom out">−</button><output id="zoom-value">100%</output><button id="zoom-in" aria-label="Zoom in">+</button></div>
     <form id="workflow-form" class="graph-dock"><input id="workflow-task" placeholder="Assign a task or chat…" aria-label="Task"><button class="gradient" type="submit">▷ <span>Send</span></button></form>
@@ -203,6 +218,20 @@
           <button id="playbook-stage">Scrub and stage</button>
 </dialog>
 <dialog id="clear-dialog"><header class="spread"><h2>Clear Local Data</h2><button data-close aria-label="Close">×</button></header><p>Clear conversations, voices, workflows, paired devices, and local settings?</p><div class="row"><button data-close>Cancel</button><button class="danger" id="clear">Clear Local Data</button></div></dialog>
+<dialog id="prompt-dialog" aria-labelledby="prompt-title">
+  <form method="dialog">
+    <h2 id="prompt-title"></h2>
+    <input id="prompt-value" aria-labelledby="prompt-title" autofocus>
+    <div class="row"><button type="submit" class="primary" value="accept">Save</button><button type="button" data-close>Cancel</button></div>
+  </form>
+</dialog>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <form method="dialog">
+    <h2 id="confirm-title">Confirm action</h2>
+    <p id="confirm-message"></p>
+    <div class="row"><button type="submit" class="danger" value="accept" autofocus>Confirm</button><button type="button" data-close>Cancel</button></div>
+  </form>
+</dialog>
 <dialog id="legal"><header class="spread"><h2>Information</h2><button data-close aria-label="Close">×</button></header><div id="legal-copy"></div></dialog>
 <dialog id="tool-sheet"><header class="spread"><h2>MCP Tool</h2><button data-close aria-label="Close">×</button></header><p id="tool-description"></p><form id="mcp-form"><div id="tool-parameters"></div><div class="row"><button type="button" id="copy-mcp">Copy command</button><button class="primary">Run Tool</button></div></form><output id="tool-result"></output></dialog>
 </body>
