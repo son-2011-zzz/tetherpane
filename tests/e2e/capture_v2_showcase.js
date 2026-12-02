@@ -109,7 +109,7 @@ async function captureArena(page, outDir, liveCli) {
   const badge = winningCard.locator('.tp-lab-badge.win');
   assert.equal(await winningCard.count(), 1, 'Exactly one contestant must win the run');
   assert((await winningCard.locator('strong').innerText()).includes(result.winner_model), 'Winner must match the backend');
-  assert((await badge.innerText()).includes('Chiến thắng'), 'Winner badge must be localized');
+  assert.equal((await badge.textContent()).trim(), '🏆 Chiến thắng', 'Winner badge must be localized');
   const winnerBadgeVisible = await badge.isVisible();
   assert(winnerBadgeVisible, 'Winner badge must be visible');
   let warning;
